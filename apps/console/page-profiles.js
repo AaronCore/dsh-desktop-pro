@@ -43,7 +43,7 @@ const API_LABEL = { 'openai-completions': t('OpenAI 兼容（Chat Completions）
 function contentSummary(spec) {
   const parts = []
   const routes = Object.keys(spec.models?.providers ?? {}).length
-  if (routes) parts.push(badge(tf('{n} 个模型网关', { n: routes }), 'plain'))
+  if (routes) parts.push(badge(tf('{n} 个模型路由', { n: routes }), 'plain'))
   const plugins = (spec.plugins?.required?.length ?? 0) + (spec.plugins?.indexes?.length ?? 0)
   if (plugins) parts.push(badge(tf('插件 {n}', { n: plugins }), 'plain'))
   if (spec.skills?.length) parts.push(badge('Skill ' + spec.skills.length, 'plain'))
@@ -63,12 +63,13 @@ export async function renderList(ctx) {
   const [profiles, bindings, departments, users] = await Promise.all([
     api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/users'),
   ])
-  const specs = new Map(await Promise.all(profiles.map(async profile => [profile.id, (await api('GET', '/admin/api/profiles/' + profile.id)).versions[0]?.spec ?? {}])))
+  // The list response carries each profile's current spec — no per-profile round trips.
+  const specs = new Map(profiles.map(profile => [profile.id, profile.spec ?? {}]))
   const writable = ctx.canWrite()
   ctx.render([{ label: t('场景包') }], [
     pageHead({
       title: t('场景包'),
-      description: t('场景包描述一类人应该拿到的 DSH 环境：用哪些模型、装哪些插件和 Skill、哪些工具不能用。分配给全员、部门或个人后，一个人收到的是所有适用场景包合并的结果。'),
+      description: t('场景包 = 把模型、插件、Skill 和工具权限打包下发给一组成员：员工只有被分配了场景包，客户端才会收到配置。一个人收到的是所有适用场景包合并的结果。'),
       actions: writable ? [button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createDialog() })] : [],
     }),
     callout('info', t('合并规则：全员 → 部门（从上级到下级）→ 个人，越具体越优先；禁用的工具和禁止的插件只会累加，更具体的场景包也取消不了。')),
@@ -102,6 +103,7 @@ function createDialog() {
   drawChoices()
   return openDialog({
     title: t('新建场景包'),
+    isDirty: () => name.value !== '' || description.value !== '' || template !== TEMPLATES[1],
     build: (close) => {
       const save = button(t('新建并编辑'), { kind: 'primary', onclick: () => busy(save, async () => {
         const created = await api('POST', '/admin/api/profiles', { name: name.value, description: description.value, spec: template.spec })
@@ -145,6 +147,11 @@ export async function renderDetail(ctx, id, tab = 'config') {
       ctx.setDirty(false)
       toast(tf('已保存为 v{n}，在线设备几秒内就会用上', { n: profile.current_version + 1 }))
       ctx.refresh()
+      // A profile nobody is assigned to delivers nothing: offer the next step.
+      if (mine.length === 0) {
+        void confirmAction({ title: t('已保存。现在分配给成员？'), text: t('场景包只有分配给全员、部门或个人后，员工客户端才会收到配置。'), confirmLabel: t('去分配'), danger: false })
+          .then((yes) => { if (yes && location.hash !== scope + '/assign') location.hash = scope + '/assign' })
+      }
     }) }))
   const changed = () => {
     const value = isDirty()
@@ -207,6 +214,7 @@ function renameDialog(draft, changed) {
   const description = h('input', { value: draft.description })
   return openDialog({
     title: t('重命名场景包'),
+    isDirty: () => name.value !== draft.name || description.value !== draft.description,
     build: (close) => ({
       body: [field(t('名称'), name), field(t('说明'), description)],
       actions: [button(t('取消'), { onclick: () => close() }), button(t('完成'), { kind: 'primary', onclick: () => {
@@ -254,7 +262,7 @@ function configTab(ctx, draft, changed, writable) {
     panel({
       title: t('模型'),
       description: t('员工在 DSH 里能选的模型，和新会话默认用哪一个。设置后，官方 DeepSeek 账号和 API Key 入口会关闭，所有请求都走这里的网关。'),
-      actions: writable ? [ctx.me.gateway === 'direct' && button(t('从模型目录选择'), { kind: 'small', iconName: 'cpu', onclick: () => pickFromCatalog(ctx, spec, gatewayCredential, redraw) }), button(t('添加模型网关'), { kind: 'small', iconName: 'plus', onclick: () => {
+      actions: writable ? [ctx.me.gateway === 'direct' && button(t('从模型目录选择'), { kind: 'small', iconName: 'cpu', onclick: () => pickFromCatalog(ctx, spec, gatewayCredential, redraw) }), button(t('添加模型路由'), { kind: 'small', iconName: 'plus', onclick: () => {
         spec.models ??= { providers: {} }
         let key = 'org-gateway'
         for (let n = 2; spec.models.providers[key]; n += 1) key = 'org-gateway-' + n
@@ -308,7 +316,7 @@ function configTab(ctx, draft, changed, writable) {
     panel({
       title: t('插件'),
       body: [
-        h('div', { class: 'section-title' }, t('插件订阅')),
+        h('div', { class: 'section-title' }, t('插件索引')),
         h('p', { class: 'section-desc' }, t('员工在插件页「发现」里能看到的插件列表。公司插件市场上架了插件时，会自动排在最前面，不用在这里添加。')),
         chips(spec.plugins?.indexes ?? [], (url) => { spec.plugins.indexes = spec.plugins.indexes.filter(item => item !== url); redraw() }, writable),
         addRow('https://example.com/index.json', (url) => { spec.plugins ??= {}; spec.plugins.indexes = [...new Set([...(spec.plugins.indexes ?? []), url])]; redraw() }, writable,
@@ -396,12 +404,19 @@ function installSpec(plugin) {
   return 'git+' + source.url + '.git#' + source.commit + (source.path ? '&path:/' + source.path : '')
 }
 
+/** Same members, order aside — for the dirty check on checkbox pickers. */
+function sameMembers(a, b) {
+  return a.size === b.size && [...a].every(value => b.has(value))
+}
+
 async function pickFromMarket(spec, redraw) {
   const market = await api('GET', '/admin/api/market')
   const approved = market.plugins.filter(plugin => plugin.status === 'approved' && plugin.version)
   const chosen = new Set((spec.plugins?.required ?? []).map(plugin => plugin.name))
+  const initial = new Set(chosen)
   const picked = await openDialog({
     title: t('从插件市场选择必装插件'),
+    isDirty: () => !sameMembers(chosen, initial),
     build: (close) => ({
       body: approved.length === 0
         ? empty({ iconName: 'store', title: t('插件市场还没有上架插件'), text: t('先在插件市场审核并上架插件。'), action: h('a', { class: 'btn', href: '#/market', onclick: () => close() }, t('去插件市场')) })
@@ -435,8 +450,10 @@ async function pickFromCatalog(ctx, spec, gatewayCredential, redraw) {
   const routes = Object.entries(spec.models?.providers ?? {})
   const existing = routes.find(([, route]) => route.credential === gatewayCredential)
   const chosen = new Set(existing ? existing[1].models.map(model => model.id) : [])
+  const initial = new Set(chosen)
   const picked = await openDialog({
     title: t('从模型目录选择'),
+    isDirty: () => !sameMembers(chosen, initial),
     build: (close) => ({
       body: catalog.models.length === 0
         ? empty({ iconName: 'cpu', title: t('模型目录是空的'), text: t('先在模型目录里登记模型和价格。'), action: h('a', { class: 'btn', href: '#/models', onclick: () => close() }, t('去模型目录')) })
@@ -533,11 +550,33 @@ function assignTab(ctx, profile, mine, departments, users, devices, reach) {
 }
 
 function assignDialog(ctx, profile, departments, users) {
-  let kind = 'department'
+  // Everyone is the safe default: a new organisation usually has no departments
+  // yet, and late-joining members then receive the profile automatically.
+  let kind = 'tenant'
+  let closeDialog = () => {}
+  const activeUsers = users.filter(user => user.status === 'active')
   const target = h('div')
-  const drawTarget = () => target.replaceChildren(kind === 'tenant' ? h('p', { class: 'muted' }, t('组织里的所有人都会收到。'))
-    : kind === 'department' ? field(t('部门'), select(departments.map(dep => [dep.id, dep.name]), departments[0]?.id ?? '', () => {}, t('部门')), t('下级部门也会收到。'))
-    : field(t('成员'), select(users.filter(user => user.status === 'active').map(user => [user.id, user.name + '（' + (user.email ?? '') + '）']), '', () => {}, t('成员'))))
+  const save = button(t('分配'), { kind: 'primary', onclick: () => busy(save, async () => {
+    const chosen = target.querySelector('select')?.value ?? ''
+    await api('POST', '/admin/api/bindings', { profileId: profile.id, targetType: kind, targetId: chosen })
+    toast(t('已分配，在线设备几秒内就会用上'))
+    closeDialog(true)
+    ctx.refresh()
+  }) })
+  // Links out of the dialog close it first, or the modal stays above the page it sent you to.
+  const linkOut = (href, label) => h('a', { href, onclick: () => closeDialog() }, label)
+  const drawTarget = () => {
+    const missingDepartment = kind === 'department' && departments.length === 0
+    const missingMember = kind === 'user' && activeUsers.length === 0
+    save.disabled = missingDepartment || missingMember
+    target.replaceChildren(kind === 'tenant' ? h('p', { class: 'muted' }, t('组织里的所有人都会收到。'))
+      : kind === 'department' ? (missingDepartment
+        ? h('p', { class: 'muted' }, t('还没有部门。'), ' ', linkOut('#/departments', t('去新建部门')))
+        : field(t('部门'), select(departments.map(dep => [dep.id, dep.name]), departments[0]?.id ?? '', () => {}, t('部门')), t('下级部门也会收到。')))
+      : (missingMember
+        ? h('p', { class: 'muted' }, t('还没有在职成员。'), ' ', linkOut('#/members', t('去添加成员')))
+        : field(t('成员'), select(activeUsers.map(user => [user.id, user.name + '（' + (user.email ?? '') + '）']), '', () => {}, t('成员')))))
+  }
   const kinds = h('div', { class: 'checks' })
   const drawKinds = () => kinds.replaceChildren(...[['tenant', t('全员')], ['department', t('部门')], ['user', t('个人')]].map(([value, label]) => h('label', { class: 'check' + (kind === value ? ' on' : '') },
     h('input', { type: 'radio', name: 'kind', checked: kind === value, onchange: () => { kind = value; drawKinds(); drawTarget() } }), h('div', { class: 'check-title' }, label))))
@@ -545,14 +584,9 @@ function assignDialog(ctx, profile, departments, users) {
   drawTarget()
   return openDialog({
     title: tf('分配「{name}」', { name: profile.name }),
+    isDirty: () => kind !== 'tenant',
     build: (close) => {
-      const save = button(t('分配'), { kind: 'primary', onclick: () => busy(save, async () => {
-        const chosen = target.querySelector('select')?.value ?? ''
-        await api('POST', '/admin/api/bindings', { profileId: profile.id, targetType: kind, targetId: chosen })
-        toast(t('已分配，在线设备几秒内就会用上'))
-        close(true)
-        ctx.refresh()
-      }) })
+      closeDialog = close
       return { body: [h('div', { class: 'field' }, h('div', { class: 'label' }, t('分配给')), kinds), target], actions: [button(t('取消'), { onclick: () => close() }), save] }
     },
   })

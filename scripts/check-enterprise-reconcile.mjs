@@ -49,6 +49,10 @@ try {
     assert.match(credentials, /MY_OWN_KEY: mine/, 'the person\'s own credential stays')
     assert.match(credentials, /client-connection\/browser-session/, 'records stay')
     assert.ok(JSON.parse(read(dir, 'profiles', 'web', 'package.json')).dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-plugin-market-bundle'))
+    const managedPatch = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    for (const row of ['ui-settings-account', 'ui-account-notifications', 'deepseek-account']) {
+      assert.match(managedPatch, new RegExp('id: "?' + row + '"?[\\s\\S]{0,80}disabled: true'), row + ' is disabled')
+    }
     assert.equal(read(dir, 'skills', 'acme', 'ref', 'notes.md'), 'notes')
 
     // Drift: a hand edit inside the block and a deleted skill come back.
@@ -68,7 +72,9 @@ try {
     assert.equal(existsSync(join(dir, 'skills', 'acme', 'ref')), false, 'stale skill files go')
     assert.equal(read(dir, 'skills', 'acme', 'SKILL.md'), 'v2')
     assert.equal(JSON.parse(read(dir, 'profiles', 'web', 'package.json')).dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-plugin-market-bundle'), false)
-    assert.doesNotMatch(read(dir, 'profiles', 'web', 'cordis.patch.yml'), new RegExp(MANAGED_BLOCK_START.slice(2, 20)))
+    const narrowerPatch = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    assert.match(narrowerPatch, /id: ui-settings-account[\s\S]{0,80}disabled: true/, 'account rows stay hidden while managed')
+    assert.doesNotMatch(narrowerPatch, /llm-deepseek|plugin-market|dsh-desktop-pro-policy/, 'document-specific rows are removed')
 
     removeManagedConfiguration({ dshHome: dir })
     assert.equal(existsSync(join(dir, 'skills', 'acme')), false)

@@ -2,7 +2,7 @@
 import { createRuntimeLineReader, parseReadiness, appendRuntimeOutputTail, sanitizeRuntimeOutput, runtimeStartupDiagnostic, runtimeDiagnosticSummary } from './runtime-output.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { clearRuntimeLock, writeRuntimeLock, readRuntimeLock, recordRuntimeLockUrl } from './runtime-lock.ts'
+import { clearRuntimeLock, writeRuntimeLock, readRuntimeLock, recordRuntimeLockUrl, isProcessAlive } from './runtime-lock.ts'
 import { terminateWindowsTree } from './process-tree.ts'
 import { readProcessIdentity } from './runtime-process.ts'
 import { NoEnabledSmartRuntimeError, type DshCommand } from './runtime-types.ts'
@@ -105,7 +105,7 @@ export class WebUiManager {
     try {
       mkdirSync(this.options.home(), { recursive: true })
       writeRuntimeLock(this.options.home(), {
-        childPid: process.pid, desktopPid: process.pid, startedAt: Date.now(), launchPending: true,
+        childPid: process.pid, desktopPid: process.pid, startedAt: Date.now(), launchPending: true, pendingPhase: 'launch',
       })
     } catch (error) {
       // The spawn callers above are timers and callbacks: a synchronous throw
@@ -172,7 +172,7 @@ export class WebUiManager {
     const lockReady = (async () => {
       if (child.pid === undefined) return
       writeRuntimeLock(this.options.home(), {
-        childPid: child.pid, desktopPid: process.pid, startedAt: Date.now(), source: dsh.source,
+        childPid: child.pid, desktopPid: process.pid, startedAt: Date.now(), source: dsh.source, shellWrapper: dsh.shell === true,
       })
     })()
     // Readiness waits for the PID record above and not for this. On Windows the
@@ -344,7 +344,7 @@ export class WebUiManager {
       const lock = readRuntimeLock(this.options.home())
       try {
         writeRuntimeLock(this.options.home(), {
-          childPid: pid, desktopPid: process.pid, startedAt: Date.now(), ...lock, launchPending: true,
+          ...lock, childPid: pid, desktopPid: process.pid, startedAt: lock?.startedAt ?? Date.now(), launchPending: true, pendingPhase: 'shutdown',
         })
       } catch (error) {
         // A pre-spawn reservation already covers failure to persist the child.
@@ -359,7 +359,7 @@ export class WebUiManager {
           if (!await waitForExit(gen.child, 1000)) throw new Error('Could not confirm runtime exit; restart is blocked')
         }
       }
-      if (!await waitForExit(gen.child, 1000)) throw new Error('Runtime still running after tree termination')
+      if (!await waitForExitOrProcessGone(gen.child, pid, 3000)) throw new Error('Runtime still running after tree termination')
       gen.stopUnconfirmed = false
       if (this.generation === gen) this.generation = undefined
       clearRuntimeLock(this.options.home())
@@ -376,6 +376,19 @@ export class WebUiManager {
       if (this.stopping === stopping) this.stopping = undefined
     }
   }
+}
+
+async function waitForExitOrProcessGone(child: ChildProcess, pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) return true
+    if (!isProcessAlive(pid)) {
+      await waitForExit(child, 500)
+      return true
+    }
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  return child.exitCode !== null || child.signalCode !== null || !isProcessAlive(pid)
 }
 
 function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {

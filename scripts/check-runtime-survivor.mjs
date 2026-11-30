@@ -17,7 +17,7 @@ try {
     contents: "export * from './src/main/runtime-survivor.ts'; export * from './src/main/runtime-lock.ts'; export * from './src/main/runtime-process.ts';",
     resolveDir: root, loader: 'ts',
   }, bundle: true, platform: 'node', format: 'esm', outfile })
-  const { createRuntimeSurvivor, writeRuntimeLock, readRuntimeLock, isProcessAlive, readProcessIdentity } = await import(pathToFileURL(outfile).href)
+  const { createRuntimeSurvivor, writeRuntimeLock, readRuntimeLock, clearRuntimeLock, isProcessAlive, readProcessIdentity } = await import(pathToFileURL(outfile).href)
   const fixture = join(home, 'server.mjs')
   writeFileSync(fixture, `import { createServer } from 'node:http'
 const server = createServer((_req, res) => { res.end('survivor-fixture') })
@@ -45,16 +45,38 @@ server.listen(0, '127.0.0.1', () => process.send({ url: 'http://127.0.0.1:' + se
   assert.equal(isProcessAlive(child.pid), true, 'a recycled PID must not be killed')
   assert.equal(readRuntimeLock(home), undefined)
 
-  writeRuntimeLock(home, { childPid: child.pid, desktopPid: process.pid, startedAt, processIdentity: await readProcessIdentity(child.pid), source: 'bundled', url })
+  const processIdentity = await readProcessIdentity(child.pid)
+  writeRuntimeLock(home, { childPid: child.pid, desktopPid: process.pid, startedAt, processIdentity, source: 'bundled', shellWrapper: false, url })
   assert.equal(survivor.canAttemptRuntimeRestart(), true, 'recorded adopted runtime may offer an attempt')
   assert.deepEqual(await survivor.adoptOrClearSurvivingRuntime(), { kind: 'adopt', url })
   assert.equal(isProcessAlive(child.pid), true)
+
+  writeRuntimeLock(home, { childPid: child.pid, desktopPid: process.pid, startedAt, processIdentity, source: 'bundled', shellWrapper: false, url, launchPending: true, pendingPhase: 'shutdown' })
+  assert.deepEqual(await survivor.adoptOrClearSurvivingRuntime(), { kind: 'adopt', url })
+  const adoptedPending = readRuntimeLock(home)
+  assert.equal(adoptedPending.launchPending, undefined, 'adopting a serving interrupted shutdown settles the reservation')
+  assert.equal(adoptedPending.pendingPhase, undefined)
+  assert.equal(isProcessAlive(child.pid), true)
+
   await survivor.stopAdoptedRuntimeForRestart()
   await exited
   assert.equal(isProcessAlive(child.pid), false, 'restart must stop the verified adopted child')
   assert.equal(readRuntimeLock(home), undefined)
   assert.equal(survivor.canAttemptRuntimeRestart(), false)
-  console.log('✓ unowned and recycled processes survive; verified leftover is adopted and stopped on restart — ' + url)
+
+  writeRuntimeLock(home, { childPid: child.pid, desktopPid: process.pid, startedAt, processIdentity, source: 'bundled', shellWrapper: false, url, launchPending: true, pendingPhase: 'shutdown' })
+  assert.deepEqual(await survivor.adoptOrClearSurvivingRuntime(), { kind: 'spawn' })
+  assert.equal(readRuntimeLock(home), undefined, 'a dead direct runtime confirms its interrupted shutdown and clears itself')
+
+  writeRuntimeLock(home, { childPid: child.pid, desktopPid: process.pid, startedAt, processIdentity, source: 'bundled', url, launchPending: true })
+  assert.deepEqual(await survivor.adoptOrClearSurvivingRuntime(), { kind: 'spawn' })
+  assert.equal(readRuntimeLock(home), undefined, 'a legacy bundled shutdown reservation infers its phase and clears itself')
+
+  writeRuntimeLock(home, { childPid: child.pid, desktopPid: process.pid, startedAt, processIdentity, source: 'installed', shellWrapper: true, url, launchPending: true, pendingPhase: 'shutdown' })
+  assert.deepEqual(await survivor.adoptOrClearSurvivingRuntime(), { kind: 'blocked', pid: child.pid, uncertain: true })
+  assert.notEqual(readRuntimeLock(home), undefined, 'a shell-wrapped shutdown stays blocked because descendants cannot be ruled out')
+  clearRuntimeLock(home)
+  console.log('✓ unowned and recycled processes survive; verified leftover is adopted and interrupted shutdowns settle by evidence — ' + url)
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) {
     const exited = once(child, 'exit')

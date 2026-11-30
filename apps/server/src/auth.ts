@@ -337,7 +337,7 @@ export function createAuth(store: Store, config: ServerConfig, connectors: reado
 
   return {
     signInMethods, callbackUrl, startFlow, flow, redirectTo, callback, devLogin, issueCode, token, logout, revokeUserSessions,
-    authenticate, consoleSession, consolePerson, consoleLogout, bootstrapSession, bootstrapValid,
+    authenticate, consoleSession, consolePerson, consoleLogout, bootstrapSession, bootstrapValid, bootstrapOpen,
   }
 }
 

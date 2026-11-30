@@ -28,7 +28,7 @@ export function rolloutPanel(devices, revision, { compact = false, caption } = {
     h('i', { class: DEVICE_STATE[state].segment }), h('span', { class: 'legend-label' }, DEVICE_STATE[state].label), h('b', {}, counts[state]))))
   if (total === 0) {
     return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
-      h('div', { class: 'muted' }, t('还没有设备注册。把注册文件分发给员工电脑后，这里会显示配置的生效进度。')))
+      h('div', { class: 'muted' }, t('还没有设备注册。把注册文件分发给员工电脑后，这里会显示配置的生效进度。'), ' ', h('a', { href: '#/distribution' }, t('去员工接入'))))
   }
   return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
     !compact && h('div', { class: 'rollout-top' },

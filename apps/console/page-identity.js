@@ -139,8 +139,8 @@ export async function render(ctx) {
     ], directory.runs, { emptyState: empty({ iconName: 'history', title: t('还没有同步记录'), text: t('服务端启动后几秒内会做第一次同步，也可以点「立即同步」。') }) }),
   })
 
-  ctx.render([{ label: t('身份源') }], [
-    pageHead({ title: t('身份源'), description: t('员工怎么登录，成员从哪里来。接入通讯录后，入职、调岗、离职由通讯录决定；角色、停用和场景包仍在这里管理。') }),
+  ctx.render([{ label: t('登录方式') }], [
+    pageHead({ title: t('登录方式'), description: t('员工怎么登录，成员从哪里来。接入通讯录后，入职、调岗、离职由通讯录决定；角色、停用和场景包仍在这里管理。') }),
     signIn,
     sync,
     history,

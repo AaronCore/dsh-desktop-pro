@@ -92,8 +92,8 @@ export const connection = {
     ipcRenderer.invoke('desktop:enterprise:join', server) as Promise<{ saved: boolean; error?: string }>,
   enterpriseSkills: (): Promise<{ ok: boolean; skills?: CompanySkillItem[]; error?: string }> =>
     ipcRenderer.invoke('desktop:enterprise:skills') as Promise<{ ok: boolean; skills?: CompanySkillItem[]; error?: string }>,
-  setEnterpriseSkill: (skill: { id: string; installed: boolean }): Promise<{ saved: boolean; skills?: CompanySkillItem[]; error?: string }> =>
-    ipcRenderer.invoke('desktop:enterprise:skill', skill) as Promise<{ saved: boolean; skills?: CompanySkillItem[]; error?: string }>,
+  setEnterpriseSkill: (skill: { id: string; installed: boolean }): Promise<{ saved: boolean; skills?: CompanySkillItem[]; synced?: boolean; error?: string }> =>
+    ipcRenderer.invoke('desktop:enterprise:skill', skill) as Promise<{ saved: boolean; skills?: CompanySkillItem[]; synced?: boolean; error?: string }>,
   setBundledMarketEnabled: (enabled: boolean): Promise<{ enabled: boolean }> =>
     ipcRenderer.invoke('desktop:market:set', enabled) as Promise<{ enabled: boolean }>,
   /** An official Web UI answering on the default port right now, if any. */

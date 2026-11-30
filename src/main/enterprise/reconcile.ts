@@ -38,6 +38,16 @@ export interface ReconcileOptions {
   dshHome: string
   /** Absolute path of the tool-policy plugin shipped with the client. */
   policyPluginPath?: string
+  /** Employee-facing problem copy follows the host UI language. */
+  chinese?(): boolean
+}
+
+function zh(options: Pick<ReconcileOptions, 'chinese'>, chineseText: string, englishText: string): string {
+  return options.chinese?.() === true ? chineseText : englishText
+}
+
+function errorDetail(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 export interface ReconcileResult {
@@ -96,6 +106,15 @@ function writeLedger(dshHome: string, ledger: Ledger): boolean {
 /** The patch rows this document asks for, in the order they are written. */
 export function managedPatchEntries(state: DesiredState, policyPluginPath?: string, dshHome?: string): unknown[] {
   const entries: unknown[] = []
+  // A managed data home must not offer a personal DeepSeek account as a way
+  // around the organisation. Disabling the provider alone leaves the settings
+  // launcher entry mounted, and the notification row injects the same account
+  // UI, so all three rows are disabled together.
+  entries.push(
+    { id: 'ui-settings-account', disabled: true },
+    { id: 'ui-account-notifications', disabled: true },
+    { id: 'deepseek-account', disabled: true },
+  )
   if (state.models !== undefined && Object.keys(state.models.providers).length > 0) {
     const providers: Record<string, unknown> = {}
     for (const [key, route] of Object.entries(state.models.providers)) {
@@ -186,23 +205,29 @@ function reconcilePatch(dshHome: string, state: DesiredState | undefined, option
   if (entries.length === 0 && !source.includes(MANAGED_BLOCK_START)) return
   const next = patchWithManagedBlock(source, entries)
   if (next === undefined) {
-    result.problems.push('the profile patch layer is not a YAML list; managed settings were not written to it')
+    result.problems.push(zh(options,
+      '企业配置没有完全应用：本机 DSH 配置补丁的格式无法安全修改，已保留原样。请联系管理员/IT 重新下发或修复配置。（the profile patch layer is not a YAML list）',
+      'Some organisation settings were not applied: the local DSH profile patch layer is not in a format this client can safely edit, so it was left unchanged. Contact your administrator/IT. (the profile patch layer is not a YAML list)'))
     return
   }
   if (writeAtomic(file, next)) result.changed = true
   if ((state?.tools?.deny?.length ?? 0) > 0 && options.policyPluginPath === undefined) {
-    result.problems.push('the tool policy plugin is not available in this build; denied tools are not enforced')
+    result.problems.push(zh(options,
+      '企业工具限制没有生效：此客户端安装包缺少策略插件。请联系管理员/IT 重新安装或升级客户端。（the tool policy plugin is not available in this build）',
+      'Organisation tool restrictions are not enforced: this client build does not include the policy plugin. Contact your administrator/IT to reinstall or upgrade the client. (the tool policy plugin is not available in this build)'))
   }
 }
 
-function reconcileBundles(dshHome: string, state: DesiredState | undefined, ledger: Ledger, result: ReconcileResult): void {
+function reconcileBundles(dshHome: string, state: DesiredState | undefined, ledger: Ledger, result: ReconcileResult, options: ReconcileOptions): void {
   const file = join(profileDir(dshHome), 'package.json')
   if (!existsSync(file)) return
   let manifest: { dsh?: { profile?: { bundles?: unknown } } } & Record<string, unknown>
   try {
     manifest = JSON.parse(readFileSync(file, 'utf8')) as typeof manifest
   } catch {
-    result.problems.push('the web profile manifest could not be read')
+    result.problems.push(zh(options,
+      '企业配置没有完全应用：无法读取 Web Profile 清单，已保留原样。请联系管理员/IT。（the web profile manifest could not be read）',
+      'Some organisation settings were not applied: the web profile manifest could not be read, so it was left unchanged. Contact your administrator/IT. (the web profile manifest could not be read)'))
     return
   }
   const bundles = manifest.dsh?.profile?.bundles
@@ -228,7 +253,7 @@ function reconcileBundles(dshHome: string, state: DesiredState | undefined, ledg
 
 interface CredentialDocument { version?: unknown; refs?: Record<string, unknown> | null; [key: string]: unknown }
 
-function reconcileCredentials(dshHome: string, state: DesiredState | undefined, ledger: Ledger, result: ReconcileResult): void {
+function reconcileCredentials(dshHome: string, state: DesiredState | undefined, ledger: Ledger, result: ReconcileResult, options: ReconcileOptions): void {
   const desired = state?.credentials ?? {}
   if (Object.keys(desired).length === 0 && ledger.credentials.length === 0) return
   const file = join(dshHome, '.credentials.yaml')
@@ -242,7 +267,9 @@ function reconcileCredentials(dshHome: string, state: DesiredState | undefined, 
       }
     } catch {
       // Never overwrite a credential file DSH itself would refuse to read.
-      result.problems.push('the DSH credential file could not be parsed; managed credentials were not written')
+      result.problems.push(zh(options,
+        '企业凭据没有写入：现有 DSH 凭据文件无法解析，为避免破坏它已保留原样。请联系管理员/IT。（the DSH credential file could not be parsed）',
+        'Organisation credentials were not written: the existing DSH credential file could not be parsed, so it was left unchanged rather than damaged. Contact your administrator/IT. (the DSH credential file could not be parsed)'))
       return
     }
   }
@@ -283,7 +310,7 @@ function sameFiles(a: Record<string, string> | undefined, b: Record<string, stri
   return Object.keys(a).length === keys.length && keys.every(key => a[key] === b[key])
 }
 
-function reconcileSkills(dshHome: string, state: DesiredState | undefined, ledger: Ledger, result: ReconcileResult): void {
+function reconcileSkills(dshHome: string, state: DesiredState | undefined, ledger: Ledger, result: ReconcileResult, options: ReconcileOptions): void {
   const root = join(dshHome, 'skills')
   const desired = new Map((state?.skills ?? []).map(skill => [skill.name, skill.files]))
   for (const name of [...ledger.skills]) {
@@ -295,7 +322,9 @@ function reconcileSkills(dshHome: string, state: DesiredState | undefined, ledge
   for (const [name, files] of desired) {
     const dir = join(root, name)
     if (existsSync(dir) && !readMarker(dir)) {
-      result.problems.push('skill "' + name + '" already exists and was not created by DSH Desktop Pro; it was left as is')
+      result.problems.push(zh(options,
+        '公司 Skill「' + name + '」没有安装：本机已有同名 Skill，而且不是客户端创建的，已保留原样。请改用自己的名称，或联系管理员/IT。',
+        'Company skill "' + name + '" was not installed: a skill with the same name already exists and was not created by DSH Desktop Pro, so it was left unchanged. Rename your own skill or contact your administrator/IT.'))
       continue
     }
     if (!ledger.skills.includes(name)) ledger.skills.push(name)
@@ -330,15 +359,17 @@ function reconcile(state: DesiredState | undefined, options: ReconcileOptions): 
   const ledger = readLedger(options.dshHome)
   const steps: Array<[string, () => void]> = [
     ['profile patch layer', () => { reconcilePatch(options.dshHome, state, options, result) }],
-    ['profile bundles', () => { reconcileBundles(options.dshHome, state, ledger, result) }],
-    ['credentials', () => { reconcileCredentials(options.dshHome, state, ledger, result) }],
-    ['skills', () => { reconcileSkills(options.dshHome, state, ledger, result) }],
+    ['profile bundles', () => { reconcileBundles(options.dshHome, state, ledger, result, options) }],
+    ['credentials', () => { reconcileCredentials(options.dshHome, state, ledger, result, options) }],
+    ['skills', () => { reconcileSkills(options.dshHome, state, ledger, result, options) }],
   ]
   for (const [label, step] of steps) {
     try {
       step()
     } catch (error) {
-      result.problems.push(label + ': ' + (error instanceof Error ? error.message : String(error)))
+      result.problems.push(zh(options,
+        '企业配置没有完全应用。客户端会稍后重试；如果仍然失败，请联系管理员/IT。（' + label + ': ' + errorDetail(error) + '）',
+        'Some organisation settings were not applied. The client will retry; if this keeps happening, contact your administrator/IT. (' + label + ': ' + errorDetail(error) + ')'))
     }
   }
   if (state === undefined && ledger.credentials.length + ledger.skills.length + ledger.bundles.length === 0) {
@@ -347,7 +378,9 @@ function reconcile(state: DesiredState | undefined, options: ReconcileOptions): 
     try {
       if (existsSync(options.dshHome) && writeLedger(options.dshHome, ledger)) result.changed = true
     } catch (error) {
-      result.problems.push('ledger: ' + (error instanceof Error ? error.message : String(error)))
+      result.problems.push(zh(options,
+        '企业配置记录没有保存，下一次同步会重试；如果仍然失败，请联系管理员/IT。（ledger: ' + errorDetail(error) + '）',
+        'The organisation configuration record was not saved. The next sync will retry; if this keeps happening, contact your administrator/IT. (ledger: ' + errorDetail(error) + ')'))
     }
   }
   return result

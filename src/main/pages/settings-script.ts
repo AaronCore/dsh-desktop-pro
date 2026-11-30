@@ -167,12 +167,20 @@ export function renderSettingsPageScript(chinese: boolean): string {
     + 'skillStatus(installed?' + t('正在安装…', 'Installing…') + ':' + t('正在移除…', 'Removing…') + ');'
     + 'try{const r=await fetch("desktop/enterprise/skills",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({skill:{id:k.id,installed}})});const j=await r.json();'
     + 'if(!j.saved)throw new Error(j.error||' + t('操作失败', 'Failed') + ');paintSkills(j.skills);'
-    + 'skillStatus(installed?' + t('已安装「', 'Installed “') + '+k.title+' + t('」，新对话里就能用。', '”. Use it in a new conversation.') + ':' + t('已移除「', 'Removed “') + '+k.title+' + t('」。', '”.') + ')}'
+    + 'const synced=j.synced===true;const msg=installed?(synced?'
+    + t('已安装「$title」，已生效，新对话里就能用。', 'Installed “$title”. It is active in new conversations.')
+    + ':'
+    + t('「$title」的安装已保存，将在下次同步成功后可用。', 'The installation of “$title” has been saved and will be available after the next successful sync.')
+    + '):(synced?'
+    + t('已移除「$title」，已生效。', 'Removed “$title”. The change is active.')
+    + ':'
+    + t('「$title」的移除已保存，将在下次同步成功后生效。', 'The removal of “$title” has been saved and will take effect after the next successful sync.')
+    + ');skillStatus(msg.replaceAll("$title",()=>k.title))}'
     + 'catch(e){skillStatus(e.message,true);for(const b of $("skills-list").querySelectorAll("button"))b.disabled=false}}'
     + 'async function entAction(name,button){button.disabled=true;$("ent-problems").hidden=false;$("ent-problems").className="caption status-text";'
     + '$("ent-problems").textContent=name==="sync"?' + t('正在同步…', 'Syncing…') + ':"";'
     + 'try{const r=await fetch("desktop/enterprise/"+name,{method:"POST"});const j=await r.json();'
-    + 'if(!j.ok){$("ent-problems").className="caption status-text error";$("ent-problems").textContent=j.error||' + t('操作失败', 'Failed') + ';return}'
+    + 'if(!j.ok){if(name==="sync")await refresh();$("ent-problems").hidden=false;$("ent-problems").className="caption status-text error";$("ent-problems").textContent=j.error||' + t('操作失败', 'Failed') + ';return}'
     + 'if(name==="sync"){await refresh();$("ent-problems").hidden=false;$("ent-problems").className="caption status-text";$("ent-problems").textContent=' + t('已同步到最新配置。', 'Up to date.') + '}}'
     + 'catch(e){$("ent-problems").className="caption status-text error";$("ent-problems").textContent=e.message}finally{button.disabled=false}}'
     + '$("ent-sync").onclick=()=>entAction("sync",$("ent-sync"));'

@@ -558,7 +558,10 @@ export function injectEnhance(panel: Element): void {
       const result = await connection.setEnterpriseSkill({ id: skill.id, installed })
       if (!result.saved) throw new Error(result.error ?? '操作失败')
       paintSkills(result.skills ?? [])
-      setSkillsStatus(installed ? '已安装「' + skill.title + '」，新对话里就能用。' : '已移除「' + skill.title + '」。')
+      const synced = result.synced === true
+      setSkillsStatus(installed
+        ? synced ? '已安装「' + skill.title + '」，已生效，新对话里就能用。' : '「' + skill.title + '」的安装已保存，将在下次同步成功后可用。'
+        : synced ? '已移除「' + skill.title + '」，已生效。' : '「' + skill.title + '」的移除已保存，将在下次同步成功后生效。')
     } catch (error) {
       setSkillsStatus(error instanceof Error ? error.message : String(error), true)
       for (const btn of skillsListEl.querySelectorAll<HTMLButtonElement>('button')) btn.disabled = false
@@ -675,6 +678,9 @@ export function injectEnhance(panel: Element): void {
     try {
       const result = await connection.enterpriseAction(action)
       if (!result.ok) {
+        // A failed or partial sync still advances what it could: repaint first,
+        // then the note carries the problems instead of a stale panel.
+        if (action === 'sync') paintEnterprise(await connection.getStatus())
         entNoteEl.classList.add('is-error')
         entNoteEl.textContent = result.error ?? '操作失败'
         return

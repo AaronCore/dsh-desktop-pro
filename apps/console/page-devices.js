@@ -27,7 +27,11 @@ export async function render(ctx) {
       { label: t('最后在线'), cell: device => timeCell(device.last_seen_at) },
     ], rows, {
       onRow: device => deviceDrawer(ctx, device, revision),
-      emptyState: empty({ iconName: 'device', title: devices.length === 0 ? t('还没有设备') : t('没有符合条件的设备'), text: devices.length === 0 ? t('员工第一次用企业账号登录 DSH Desktop Pro 后，设备会出现在这里。') : t('换个筛选条件试试。') }),
+      emptyState: empty({
+        iconName: 'device', title: devices.length === 0 ? t('还没有设备') : t('没有符合条件的设备'),
+        text: devices.length === 0 ? t('员工第一次用企业账号登录 DSH Desktop Pro 后，设备会出现在这里。') : t('换个筛选条件试试。'),
+        action: devices.length === 0 ? h('a', { class: 'btn primary', href: '#/distribution' }, t('去员工接入')) : null,
+      }),
     }))
   }
   ctx.render([{ label: t('设备') }], [

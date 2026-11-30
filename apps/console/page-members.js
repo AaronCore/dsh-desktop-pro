@@ -56,6 +56,7 @@ export async function renderList(ctx) {
       { label: t('状态'), cell: user => statusBadge(user.status) },
       { label: t('设备'), className: 'right', cell: user => h('span', { class: 'num' }, deviceCount.get(user.id) ?? 0) },
       { label: t('最后在线'), cell: user => (lastSeen.has(user.id) ? timeCell(lastSeen.get(user.id)) : h('span', { class: 'faint' }, t('从未'))) },
+      { label: '', className: 'right', cell: user => h('a', { class: 'btn small ghost', href: '#/members/' + user.id }, t('查看配置')) },
     ], rows, {
       onRow: user => { location.hash = '#/members/' + user.id },
       emptyState: empty({ iconName: 'people', title: t('没有符合条件的成员'), text: t('换个筛选条件，或者导入成员。') }),
@@ -100,6 +101,7 @@ function memberDialog(ctx, departments, path, person) {
   return openDialog({
     title: person ? tf('修改 {name}', { name: person.name }) : t('添加成员'),
     drawer: true,
+    isDirty: () => name.value !== (person?.name ?? '') || email.value !== (person?.email ?? '') || department.value !== (person?.department_id ?? '') || role.value !== (person?.role ?? 'member'),
     build: (close) => {
       const save = button(person ? t('保存修改') : t('添加成员'), { kind: 'primary', onclick: () => busy(save, async () => {
         const body = managed !== null ? { role: role.value } : { name: name.value, role: role.value, departmentId: department.value }
@@ -158,6 +160,7 @@ function importDialog(ctx) {
   return openDialog({
     title: t('导入成员'),
     wide: true,
+    isDirty: () => text.value !== '',
     build: (close) => {
       const run = button(t('导入'), { kind: 'primary', disabled: true, onclick: () => busy(run, async () => {
         const result = await api('POST', '/admin/api/users/import', text.value)
@@ -247,6 +250,7 @@ export async function renderDetail(ctx, id) {
     person.status !== 'active' ? callout('warn', t('这个成员已停用：不能登录，网关 Key 已吊销，设备会清除企业配置。')) : null,
     h('div', { class: 'grid-2' },
       h('div', {},
+        panel({ title: t('当前会收到的配置'), description: t('按他的部门和个人分配合并后的结果，和设备下次拉取到的一致。密钥已隐藏。'), body: preview }),
         panel({
           title: t('设备'),
           description: t('这个人登录过的电脑，以及每台电脑用上的配置版本。'),
@@ -264,7 +268,6 @@ export async function renderDetail(ctx, id) {
           actions: [h('a', { class: 'btn small', href: '#/usage?user=' + encodeURIComponent(id) }, t('查看明细'))],
           body: usageHost,
         }),
-        panel({ title: t('当前会收到的配置'), description: t('按他的部门和个人分配合并后的结果，和设备下次拉取到的一致。密钥已隐藏。'), body: preview }),
         panel({
           title: t('最近活动'),
           flush: true,
@@ -338,7 +341,7 @@ export function summarizeState(state) {
     [t('模型'), routes.length === 0 ? t('未指定（员工自己配置）') : routes.map(([key, route]) => (route.displayName ?? key) + '：' + route.models.map(model => model.name ?? model.id).join('、')).join('；')],
     [t('默认模型'), state.models?.default ? state.models.default.model : '—'],
     [t('凭据'), Object.keys(state.credentials ?? {}).join('、') || '—'],
-    [t('插件订阅'), (state.plugins?.indexes ?? []).join('\n') || '—'],
+    [t('插件索引'), (state.plugins?.indexes ?? []).join('\n') || '—'],
     [t('必装插件'), (state.plugins?.required ?? []).map(plugin => plugin.spec).join('、') || '—'],
     [t('禁止的插件'), (state.plugins?.blocked ?? []).join('、') || '—'],
     ['Skill', (state.skills ?? []).map(skill => skill.name).join('、') || '—'],
@@ -397,6 +400,7 @@ function departmentDialog(ctx, parent) {
   const name = h('input', { autocomplete: 'off' })
   return openDialog({
     title: parent ? tf('在「{name}」下新建部门', { name: parent.name }) : t('新建部门'),
+    isDirty: () => name.value.trim() !== '',
     build: (close) => {
       const save = button(t('新建'), { kind: 'primary', onclick: () => busy(save, async () => {
         await api('POST', '/admin/api/departments', { name: name.value, parentId: parent?.id ?? '' })

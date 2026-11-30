@@ -1,7 +1,7 @@
 // Skill library: the organisation's skills, installed for everyone or chosen by each person in the client.
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { badge, busy, button, callout, confirmAction, empty, field, h, icon, pageHead, panel, table, timeCell, toast } from './ui.js'
+import { badge, busy, button, callout, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, table, timeCell, toast } from './ui.js'
 
 export const DISTRIBUTION = {
   everyone: { label: t('所有人'), help: t('每位员工的电脑都会装上，员工不能移除。') },
@@ -24,7 +24,7 @@ export async function renderList(ctx) {
   ctx.render([{ label: t('Skill 库') }], [
     pageHead({
       title: t('Skill 库'),
-      description: t('把公司的做事方法写成 Skill：周报格式、代码规范、合同审阅要点……员工在对话里直接用。可以给所有人装上，也可以放进库里让员工自己选。'),
+      description: t('把公司的做事方法写成 Skill：周报格式、代码规范、合同审阅要点……员工在对话里直接用。可以给所有人装上，也可以放进库里让员工自己选。场景包里也能内嵌 Skill 一起下发；同名时以场景包里的为准。'),
       actions: writable ? [button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } })] : [],
     }),
     panel({
@@ -39,10 +39,10 @@ export async function renderList(ctx) {
         { label: t('版本'), cell: skill => h('div', {}, 'v' + String(skill.version), h('div', { class: 'cell-sub' }, timeCell(skill.updatedAt))) },
       ], skills, {
         onRow: skill => { location.hash = '#/skills/' + encodeURIComponent(skill.id) },
-        emptyState: empty({ iconName: 'book', title: t('Skill 库还是空的'), text: t('Skill 是一个 SKILL.md 文件（可以附带参考文件），告诉模型某类事情怎么做。写好后保存，员工电脑在几秒内收到。'), action: writable && button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } }) }),
+        emptyState: empty({ iconName: 'book', title: t('Skill 库还是空的'), text: t('Skill 是一个 SKILL.md 文件（可以附带参考文件），告诉模型某类事情怎么做。给「所有人」的保存后自动下发到员工电脑；「员工自选」的，员工在客户端「设置 → 公司 Skill」里选择安装后生效。'), action: writable && button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } }) }),
       }),
     }),
-    skills.length > 0 && callout('info', tf('{a} 个给所有人，{b} 个由员工自选。场景包里也能下发 Skill；同名时以场景包里的为准。', { a: everyone, b: skills.length - everyone })),
+    skills.length > 0 && callout('info', tf('{a} 个给所有人，{b} 个由员工自选。', { a: everyone, b: skills.length - everyone })),
   ])
 }
 
@@ -65,7 +65,9 @@ export async function renderDetail(ctx, rawId) {
     if (!SKILL_ID.test(target)) throw new Error(t('Skill ID 只能用小写字母、数字和 . _ -，并以字母或数字开头。'))
     const saved = await api('PUT', '/admin/api/skills/' + encodeURIComponent(target), { title: draft.title.trim(), description: draft.description, distribution: draft.distribution, files: draft.files })
     ctx.setDirty(false)
-    toast(creating ? t('已创建 Skill，员工电脑会在几秒内收到') : tf('已保存，当前版本 v{n}', { n: saved.version }))
+    toast(creating
+      ? draft.distribution === 'everyone' ? t('已创建 Skill，在线员工电脑几秒内就会收到') : t('已创建 Skill，员工在客户端「设置 → 公司 Skill」里选择安装后生效')
+      : tf('已保存，当前版本 v{n}', { n: saved.version }))
     if (creating) location.hash = '#/skills/' + encodeURIComponent(saved.id)
     else ctx.refresh()
   }) })
@@ -73,16 +75,119 @@ export async function renderDetail(ctx, rawId) {
     if (!await confirmAction({ title: tf('删除 Skill {name}', { name: skill.title }), text: t('删除后，员工电脑在下次同步时移除它。'), confirmLabel: t('删除'), typeToConfirm: skill.id })) return
     await busy(null, async () => { await api('DELETE', '/admin/api/skills/' + encodeURIComponent(skill.id)); ctx.setDirty(false); toast(t('已删除 Skill')); location.hash = '#/skills' })
   }
-  const addFile = () => {
-    const name = prompt(t('文件路径，例如 reference/checklist.md'))
-    if (name === null) return
-    const path = name.trim()
-    if (!/^[\w./ -]{1,200}$/.test(path) || path.startsWith('/') || path.split('/').some(part => part === '' || part === '.' || part === '..')) { toast(t('文件路径只能是 Skill 目录里的相对路径。'), 'bad'); return }
+  const addFile = async () => {
+    const input = h('input', { autocomplete: 'off', placeholder: 'reference/checklist.md' })
+    const error = h('div', { class: 'error', role: 'alert' })
+    const path = await openDialog({
+      title: t('添加文件'),
+      isDirty: () => input.value.trim() !== '',
+      build: (close) => {
+        const save = button(t('添加'), { kind: 'primary', onclick: () => {
+          const value = input.value.trim()
+          if (!/^[\w./ -]{1,200}$/.test(value) || value.startsWith('/') || value.split('/').some(part => part === '' || part === '.' || part === '..')) {
+            error.textContent = t('文件路径只能是 Skill 目录里的相对路径。')
+            input.focus()
+            return
+          }
+          close(value)
+        } })
+        input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click() } })
+        return {
+          body: [field(t('文件路径'), input, t('SKILL.md 之外的参考文件，模型需要时会读取；路径相对 Skill 目录。'), error)],
+          actions: [button(t('取消'), { onclick: () => close() }), save],
+        }
+      },
+    })
+    if (path === undefined) return
     if (Object.hasOwn(draft.files, path)) { current = path; draw(); return }
     draft.files[path] = ''
     current = path
     changed()
     draw()
+  }
+
+  /** name/description from the SKILL.md frontmatter, and the first heading for a title. */
+  const frontmatter = (content) => {
+    const out = {}
+    const block = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)
+    if (block !== null) {
+      for (const line of block[1].split('\n')) {
+        const pair = line.match(/^(\w[\w-]*):\s*(.*)$/)
+        if (pair) out[pair[1]] = pair[2].trim()
+      }
+    }
+    const heading = content.match(/^#\s+(.+)$/m)
+    if (heading !== null) out.heading = heading[1].trim()
+    return out
+  }
+
+  const importFiles = async (list, asSkillMd = false) => {
+    const files = [...list]
+    if (files.length === 0) return
+    let added = 0
+    let importedSkillMd = false
+    const skipped = []
+    for (const file of files) {
+      // Folder picks carry "root/sub/file"; the skill root is that first segment's child.
+      const relative = asSkillMd ? 'SKILL.md' : file.webkitRelativePath ? file.webkitRelativePath.split('/').slice(1).join('/') : file.name
+      // ASCII-only is the protocol's rule for skill paths (the server refuses
+      // anything else), so a Chinese folder name can only be skipped — say so.
+      if (relative === '' || !/^[\w./ -]{1,200}$/.test(relative) || relative.split('/').some(part => part === '' || part === '.' || part === '..')) {
+        skipped.push((relative === '' ? file.name : relative) + ' ' + t('（路径只能包含字母、数字和 . _ - /，跳过）'))
+        continue
+      }
+      if (file.size > 512 * 1024) { skipped.push(relative + ' ' + t('（超过 512 KB，跳过）')); continue }
+      const text = await file.text()
+      if (text.includes('\0')) { skipped.push(relative + ' ' + t('（二进制文件，跳过）')); continue }
+      // Never drop edits silently: a path already in the editor stays as it is.
+      // Exceptions: the untouched starter SKILL.md, and a deliberate single-file
+      // SKILL.md import — replacing it is the point of both.
+      const deliberateReplace = relative === 'SKILL.md' && (asSkillMd || !touchedStarter)
+      if (Object.hasOwn(draft.files, relative) && !deliberateReplace) { skipped.push(relative + ' ' + t('（已存在，跳过）')); continue }
+      draft.files[relative] = text
+      if (relative === 'SKILL.md') importedSkillMd = true
+      added += 1
+    }
+    if (added === 0) {
+      toast(skipped.length === 0
+        ? t('没有可导入的文件。Skill 文件必须是文本。')
+        : tf('没有导入任何文件，跳过 {m} 个：', { m: skipped.length }) + skipped.slice(0, 3).join('、') + (skipped.length > 3 ? '…' : ''), 'bad')
+      return
+    }
+    if (importedSkillMd) {
+      touchedStarter = true
+      current = 'SKILL.md'
+      // Frontmatter carries the skill's identity: offer it for the fields still empty.
+      const meta = frontmatter(draft.files['SKILL.md'])
+      if (creating && typeof meta['name'] === 'string' && SKILL_ID.test(meta['name']) && (draft.id.trim() === '' || !SKILL_ID.test(draft.id))) draft.id = meta['name']
+      if (draft.title.trim() === '') draft.title = meta['heading'] ?? meta['name'] ?? draft.title
+      if (draft.description.trim() === '' && typeof meta['description'] === 'string') draft.description = meta['description'].slice(0, 500)
+    } else {
+      current = Object.keys(draft.files).sort()[0] ?? current
+    }
+    changed()
+    draw()
+    toast(skipped.length === 0 ? tf('已导入 {n} 个文件', { n: added }) : tf('已导入 {n} 个文件，跳过 {m} 个：', { n: added, m: skipped.length }) + skipped.slice(0, 3).join('、') + (skipped.length > 3 ? '…' : ''))
+  }
+
+  const pickImport = (directory) => {
+    const input = directory
+      ? h('input', { type: 'file', multiple: true, webkitdirectory: true, onchange: () => { void importFiles([...input.files ?? []]) } })
+      : h('input', { type: 'file', accept: '.md,text/markdown', onchange: () => { void importFiles([...input.files ?? []], true) } })
+    input.click()
+  }
+
+  /**
+   * Until someone edits SKILL.md, keep the starter in step with the ID and title.
+   * The visible editor is updated in place: redrawing the form here would detach
+   * the input being typed in and drop its focus on every keystroke.
+   */
+  const syncStarter = () => {
+    if (touchedStarter) return
+    draft.files['SKILL.md'] = SKILL_ID.test(draft.id) ? starter(draft.id, draft.title || draft.id) : ''
+    if (current !== 'SKILL.md') return
+    const editor = host.querySelector('textarea.skill')
+    if (editor !== null && editor.value !== draft.files['SKILL.md']) editor.value = draft.files['SKILL.md']
   }
 
   const draw = () => host.replaceChildren(...[
@@ -92,12 +197,12 @@ export async function renderDetail(ctx, rawId) {
         h('div', { class: 'field-row' },
           field(t('名称'), h('input', { value: draft.title, disabled: !writable, placeholder: t('例如：周报格式'), oninput: (event) => {
             draft.title = event.target.value
+            syncStarter()
             changed()
           } })),
           field('Skill ID', h('input', { class: 'mono', value: draft.id, disabled: !creating || !writable, placeholder: 'weekly-report', oninput: (event) => {
             draft.id = event.target.value
-            // Until someone edits SKILL.md, keep the starter's name in step with the ID.
-            if (!touchedStarter) { draft.files['SKILL.md'] = SKILL_ID.test(draft.id) ? starter(draft.id, draft.title || draft.id) : ''; draw(); event.target.focus() }
+            syncStarter()
             changed()
           } }), creating ? t('员工电脑上 Skill 目录的名字，创建后不能修改。') : null)),
         field(t('一句话介绍'), h('input', { value: draft.description, disabled: !writable, placeholder: t('员工在客户端里看到的说明'), oninput: (event) => { draft.description = event.target.value; changed() } })),
@@ -109,7 +214,11 @@ export async function renderDetail(ctx, rawId) {
     panel({
       title: t('文件'),
       description: t('SKILL.md 必须有；开头的 name 和 description 决定模型什么时候用它。可以附带参考文件，模型需要时会读取。'),
-      actions: writable ? [button(t('添加文件'), { kind: 'small', iconName: 'plus', onclick: addFile })] : [],
+      actions: writable ? [
+        button(t('导入文件夹'), { kind: 'small', iconName: 'upload', onclick: () => pickImport(true) }),
+        button(t('导入 SKILL.md'), { kind: 'small', iconName: 'upload', onclick: () => pickImport(false) }),
+        button(t('添加文件'), { kind: 'small', iconName: 'plus', onclick: addFile }),
+      ] : [],
       body: h('div', { class: 'file-editor' },
         h('div', { class: 'file-list', role: 'tablist' }, Object.keys(draft.files).sort((a, b) => (a === 'SKILL.md' ? -1 : b === 'SKILL.md' ? 1 : a.localeCompare(b))).map(path => h('button', {
           type: 'button', role: 'tab', class: 'file-tab' + (path === current ? ' active' : ''), 'aria-selected': path === current ? 'true' : 'false',

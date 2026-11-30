@@ -1,5 +1,5 @@
 /** Adopts or reaps only a runtime whose persisted ownership can be verified. */
-import { clearRuntimeLock, readRuntimeLock, isProcessAlive, restartDisposition, writeRuntimeLock, type RuntimeLock, type PidVerdict } from './runtime-lock.ts'
+import { clearRuntimeLock, clearRuntimeLockPending, readRuntimeLock, isProcessAlive, restartDisposition, runtimeLockPendingPhase, writeRuntimeLock, type RuntimeLock, type PidVerdict } from './runtime-lock.ts'
 import { adoptableUnderSmartRuntimes, type SmartRuntimeId } from './smart-runtimes.ts'
 import { appOrigin } from './connection-policy.ts'
 import { terminateProcessTree, pidVerdictForLockedChild } from './runtime-process.ts'
@@ -32,6 +32,10 @@ interface SurvivorOptions {
   probeWebUi(url: string): Promise<string | undefined>
   connection(): { adopted: boolean; target: string | undefined }
 }
+function interruptedShutdownSettled(lock: RuntimeLock): boolean {
+  if (lock.shellWrapper !== undefined) return lock.shellWrapper === false
+  return lock.source === 'bundled' || lock.source === 'npx' || lock.source === 'checkout'
+}
 export function createRuntimeSurvivor(options: SurvivorOptions) {
   const { childHome, managedPid, enabledSmartRuntimes, probeWebUi, connection } = options
   /** A restart may replace this runtime; final PID verification still happens at shutdown. */
@@ -47,20 +51,32 @@ export function createRuntimeSurvivor(options: SurvivorOptions) {
     }) === 'verify'
   }
   async function stopRecordedRuntime(lock: RuntimeLock): Promise<boolean> {
-    writeRuntimeLock(childHome(), { ...lock, launchPending: true })
+    writeRuntimeLock(childHome(), { ...lock, launchPending: true, pendingPhase: 'shutdown' })
     return await terminateProcessTree(lock.childPid)
   }
   async function adoptOrClearSurvivingRuntime(): Promise<SurvivingRuntime> {
     const home = childHome()
     const lock = readRuntimeLock(home)
     if (lock === undefined) return { kind: 'spawn' }
-    // A crash between reservation and recording the child leaves its PID unknown.
-    // Never reinterpret that uncertainty as an empty data home.
-    if (lock.launchPending === true) return { kind: 'blocked', pid: lock.childPid, uncertain: true }
+    const pendingPhase = runtimeLockPendingPhase(lock)
+    if (pendingPhase === 'launch') return { kind: 'blocked', pid: lock.childPid, uncertain: true }
+    const interruptedShutdown = pendingPhase === 'shutdown'
     // The record describes the child this manager is already running: there is
     // no survivor here, only ourselves, and adopting it would stop it.
     if (managedPid() === lock.childPid) return { kind: 'spawn' }
-    const serving = lock.url === undefined ? undefined : await probeWebUi(lock.url)
+    const adoptServing = (url: string): SurvivingRuntime => {
+      try {
+        clearRuntimeLockPending(home, lock.childPid)
+      } catch (error) {
+        console.warn('[desktop] could not settle the adopted runtime record: ' + (error instanceof Error ? error.message : String(error)))
+      }
+      return { kind: 'adopt', url }
+    }
+    let serving = lock.url === undefined ? undefined : await probeWebUi(lock.url)
+    if (interruptedShutdown && serving === undefined && lock.url !== undefined) {
+      await new Promise(resolve => setTimeout(resolve, 300))
+      serving = await probeWebUi(lock.url)
+    }
     // A survivor whose rung the user has since unticked is stopped instead of
     // adopted, so this start resolves the sources they now allow. It is only
     // ever a preference: `adopt` remains the answer whenever the survivor
@@ -69,13 +85,13 @@ export function createRuntimeSurvivor(options: SurvivorOptions) {
     const wanted = adoptableUnderSmartRuntimes(enabledSmartRuntimes(), lock.source)
     if (serving !== undefined && wanted) {
       console.warn('[desktop] adopting the runtime left by a previous run (PID ' + String(lock.childPid) + '): ' + serving)
-      return { kind: 'adopt', url: serving }
+      return adoptServing(serving)
     }
     const adoptAnyway = (why: string): SurvivingRuntime | undefined => {
       if (serving === undefined) return undefined
       console.warn('[desktop] the surviving runtime (PID ' + String(lock.childPid) + ') came from a source that is '
         + 'no longer enabled, but ' + why + '; adopting it rather than writing ' + home + ' beside it')
-      return { kind: 'adopt', url: serving }
+      return adoptServing(serving)
     }
     if (isProcessAlive(lock.childPid)) {
       const verdict = await pidVerdictForLockedChild(lock)
@@ -112,6 +128,11 @@ export function createRuntimeSurvivor(options: SurvivorOptions) {
     // and the disabled source is not worth a second writer beside it.
     const surviving = adoptAnyway('the harness answering it is no longer this client\'s child to stop')
     if (surviving !== undefined) return surviving
+    if (interruptedShutdown && !interruptedShutdownSettled(lock)) {
+      console.warn('[desktop] the interrupted shutdown of the recorded runtime (PID ' + String(lock.childPid)
+        + ') cannot be confirmed; refusing to write ' + home + ' beside it')
+      return { kind: 'blocked', pid: lock.childPid, uncertain: true }
+    }
     clearRuntimeLock(home)
     return { kind: 'spawn' }
   }

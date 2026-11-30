@@ -13,7 +13,7 @@ export interface SettingsServerOptions {
   /** The organisation's skill library for the signed-in person. */
   enterpriseSkills: () => Promise<{ ok: boolean; skills?: unknown; error?: string }>
   /** Install or remove one optional company skill: `{ id, installed }`. */
-  setEnterpriseSkill: (value: unknown) => Promise<SaveResult & { skills?: unknown }>
+  setEnterpriseSkill: (value: unknown) => Promise<SaveResult & { skills?: unknown; synced?: boolean }>
   updater: () => Pick<DesktopUpdater, 'getState' | 'check' | 'resetDismiss' | 'dismiss'> | undefined
   getStatusJson: () => unknown
   setBundledMarketEnabled: (enabled: unknown, remoteCaller: boolean) => Promise<{ enabled: boolean }>

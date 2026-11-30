@@ -68,7 +68,8 @@ export async function render(ctx, section = 'approved') {
         { label: t('来源'), cell: plugin => plugin.sourceId === null ? h('span', { class: 'muted' }, t('手动添加')) : sourceName.get(plugin.sourceId) ?? h('span', { class: 'muted' }, t('来源已删除')) },
         { label: t('审核'), className: 'wrap', cell: plugin => h('div', {}, plugin.note ? h('div', { class: 'note-text' }, plugin.note) : h('div', { class: 'faint' }, t('没有备注')), h('div', { class: 'cell-sub' }, reviewer(plugin.reviewedBy), ' · ', timeCell(plugin.reviewedAt))) },
         { label: '', className: 'right', cell: plugin => writable && h('div', { class: 'row-actions' },
-          button(plugin.featured ? t('取消推荐') : t('推荐'), { kind: 'small ghost', onclick: (event) => feature(plugin, event.currentTarget) }),
+          h('span', { title: plugin.featured ? t('取消后回到普通顺序，员工仍能自行安装') : t('排在发现页「公司精选插件」的最前面，不影响能否安装') },
+            button(plugin.featured ? t('取消推荐') : t('推荐'), { kind: 'small ghost', onclick: (event) => feature(plugin, event.currentTarget) })),
           button(t('换版本'), { kind: 'small ghost', onclick: () => changeVersion(plugin) }),
           button(t('下架'), { kind: 'small ghost', onclick: () => remove(plugin) })) },
       ], approved, { emptyState: empty({
@@ -115,7 +116,7 @@ export async function render(ctx, section = 'approved') {
   ctx.render([{ label: t('插件市场') }], [
     pageHead({
       title: t('插件市场'),
-      description: t('审核过的插件上架后，出现在员工发现页的「公司精选插件」里，排在最前面。员工自己决定装不装；必须安装的插件在场景包里设为必装。'),
+      description: t('上架 = 员工能在发现页的「公司精选插件」里看到并自行安装；推荐 = 排在最前面；要强制安装到员工电脑，把插件加入场景包的必装列表。'),
       actions: writable ? [
         button(t('禁用插件'), { iconName: 'ban', onclick: () => blockDialog(ctx) }),
         button(t('手动添加'), { iconName: 'plus', onclick: () => manualDialog(ctx) }),
@@ -138,6 +139,7 @@ function sourceDialog(ctx) {
   const draft = { url: '' }
   return openDialog({
     title: t('添加来源'),
+    isDirty: () => draft.url.trim() !== '',
     build: (close) => {
       const input = h('input', { type: 'url', placeholder: 'https://example.com/index.json', oninput: (event) => { draft.url = event.target.value } })
       const save = button(t('添加'), { kind: 'primary', onclick: () => busy(save, async () => {
@@ -215,6 +217,7 @@ function approveDialog(ctx, { sourceId, entry, version }) {
   const picked = entry.versions.find(item => item.version === version)
   return openDialog({
     title: tf('上架 {name}', { name: loc(entry.title) || entry.name }),
+    isDirty: () => draft.note.trim() !== '' || draft.featured,
     build: (close) => {
       const save = button(t('上架'), { kind: 'primary', onclick: () => busy(save, async () => {
         await api('POST', '/admin/api/market/plugins', { sourceId, name: entry.name, version, note: draft.note, featured: draft.featured })
@@ -246,8 +249,10 @@ function manualDialog(ctx, plugin) {
     url: source?.type === 'git' ? source.url : '', commit: '', path: source?.type === 'git' ? source.path ?? '' : '',
     title: loc(plugin?.title), description: loc(plugin?.description), homepage: plugin?.homepage ?? '', note: '', featured: plugin?.featured ?? false,
   }
+  const pristine = JSON.stringify(draft)
   return openDialog({
     title: plugin ? tf('换版本：{name}', { name: loc(plugin.title) || plugin.name }) : t('手动添加插件'),
+    isDirty: () => JSON.stringify(draft) !== pristine,
     build: (close) => {
       const host = h('div')
       const input = (key, attrs = {}) => h('input', { value: draft[key], oninput: (event) => { draft[key] = event.target.value }, ...attrs })
@@ -291,6 +296,7 @@ function blockDialog(ctx) {
   const draft = { name: '', note: '' }
   return openDialog({
     title: t('禁用插件'),
+    isDirty: () => draft.name.trim() !== '' || draft.note.trim() !== '',
     build: (close) => {
       const save = button(t('禁用'), { kind: 'danger', onclick: () => busy(save, async () => {
         await api('POST', '/admin/api/market/blocked', { name: draft.name.trim(), note: draft.note })

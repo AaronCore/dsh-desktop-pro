@@ -5,8 +5,9 @@ import { empty, h, icon, pageHead, panel, relative } from './ui.js'
 import { shiftDay, yuan } from './format.js'
 
 export async function render(ctx) {
-  const [users, devices, profiles, events] = await Promise.all([
+  const [users, devices, profiles, events, catalog, bindings] = await Promise.all([
     api('GET', '/admin/api/users'), api('GET', '/admin/api/devices'), api('GET', '/admin/api/profiles'), api('GET', '/admin/api/audit?limit=200'),
+    api('GET', '/admin/api/catalog'), api('GET', '/admin/api/bindings'),
   ])
   const usage = ctx.me.gateway === 'direct' ? await api('GET', '/admin/api/usage/summary?' + new URLSearchParams({ from: shiftDay(ctx.me.today, -29), to: ctx.me.today })).catch(() => null) : null
   const revision = ctx.me.organization.revision
@@ -16,8 +17,28 @@ export async function render(ctx) {
   const people = new Map(users.map(user => [user.id, user.name]))
   const changes = events.filter(event => event.actorType === 'admin').slice(0, 8)
 
+  // First-run checklist, in the order a new organisation meets the work. Once
+  // every step checks off the card goes away and the overview stands alone.
+  const steps = [
+    { done: catalog.models.length > 0, label: t('添加模型上游与模型'), href: '#/models' },
+    { done: profiles.length > 0, label: t('创建场景包'), href: '#/profiles' },
+    { done: bindings.length > 0, label: t('分配场景包给成员'), href: profiles.length === 1 ? '#/profiles/' + profiles[0].id + '/assign' : '#/profiles' },
+    { done: devices.length > 0, label: t('复制加入地址发给员工'), href: '#/distribution' },
+  ]
+  const setup = steps.some(step => !step.done) && panel({
+    title: t('开始使用'),
+    description: t('完成这几步，员工加入组织后就能收到公司配置。'),
+    flush: true,
+    body: h('ul', { class: 'setup-steps' }, steps.map(step => h('li', {},
+      h('a', { class: 'setup-step' + (step.done ? ' done' : ''), href: step.href },
+        h('span', { class: 'setup-mark' }, step.done && icon('check')),
+        h('span', { class: 'setup-label' }, step.label),
+        icon('chevron'))))),
+  })
+
   ctx.render([{ label: t('概览') }], [
     pageHead({ title: t('概览'), description: tf('{org} 的 DSH Desktop Pro 部署情况。配置修改后，在线设备几秒内就会用上新版本。', { org: ctx.me.organization.name }) }),
+    setup,
     h('section', { class: 'panel' }, rolloutPanel(active, revision)),
     h('div', { class: 'grid-2' },
       h('div', {},

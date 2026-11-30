@@ -178,8 +178,11 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   // ---- profiles ----
 
-  async function profiles(): Promise<Profile[]> {
-    return db.all<Profile>('SELECT id, name, description, current_version, updated_at FROM profiles WHERE tenant_id = $1 ORDER BY name', [tenantId])
+  /** The list always carries the current spec: console list pages need every profile's content, and one join beats one request per profile. */
+  async function profiles(): Promise<Array<Profile & { spec: ProfileSpec }>> {
+    const rows = await db.all<Profile & { spec: string }>(
+      'SELECT p.id, p.name, p.description, p.current_version, p.updated_at, v.spec FROM profiles p JOIN profile_versions v ON v.tenant_id = p.tenant_id AND v.profile_id = p.id AND v.version = p.current_version WHERE p.tenant_id = $1 ORDER BY p.name', [tenantId])
+    return rows.map(({ spec, ...row }) => ({ ...row, spec: JSON.parse(spec) as ProfileSpec }))
   }
 
   function checkSpec(value: unknown): ProfileSpec {

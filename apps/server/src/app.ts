@@ -344,6 +344,13 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendHtml(res, 200, signInPage({ organization: (await store.tenant()).name, flowId: flow.id, methods: auth.signInMethods(), devLogin: config.devLogin, audience: 'console', lang: pageLanguage(req.headers['accept-language']), host: host() }))
   })
 
+  // Unauthenticated by design: the console's sign-in page asks whether
+  // first-run setup is still open, so it can point a first-time operator at
+  // the bootstrap token. Reveals one bit of setup state, never the token.
+  router.get('/admin/api/bootstrap', async ({ res }) => {
+    sendJson(res, 200, { open: await auth.bootstrapOpen() })
+  })
+
   router.post('/admin/api/session', async ({ req, res }) => {
     // The bootstrap token is only for the first administrator.
     const body = await readJson(req) as { token?: unknown }
@@ -894,6 +901,9 @@ export async function createApp(options: AppOptions): Promise<App> {
     try { body = await readFile(file) } catch { throw new HttpError(404, 'not_found') }
     ctx.res.writeHead(200, {
       'content-type': types[extname(file)] ?? 'application/octet-stream',
+      // Files are re-read from disk per request; without this header browsers
+      // heuristically cache them and deployments appear not to take effect.
+      'cache-control': 'no-cache',
       'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     })
     ctx.res.end(body)

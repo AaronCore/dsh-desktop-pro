@@ -39,6 +39,8 @@ export type Readiness =
 
 interface CachedState { receivedAt: number; source: 'file' | 'server'; state: DesiredState }
 
+type SyncOutcome = 'unavailable' | 'failed' | 'unchanged' | 'applied' | 'partial'
+
 export interface EnterpriseOptions {
   clientHome: string
   managedDir: string
@@ -86,6 +88,12 @@ export interface EnterpriseStatus {
 export type JoinResult =
   | { ok: true; organization: string }
   | { ok: false; cancelled?: boolean; error?: string }
+
+export interface CompanySkillUpdate {
+  skills: CompanySkill[]
+  /** True only when the document carrying this change was applied locally without problems. */
+  synced: boolean
+}
 
 /** A join address, as the console shows it: `<server>/#key=<check code>`. */
 export interface JoinAddress {
@@ -147,6 +155,39 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   const personalChosen = personalAllowed && existsSync(personalChoicePath)
   let session: ServerSession | undefined
   let problems: string[] = []
+  /** The newest revision whose local application finished, and whether it finished cleanly. */
+  let lastApplication: { revision: number; applied: boolean } | undefined
+  const zh = (chinese: string, english: string): string => (options.chinese() ? chinese : english)
+
+  function errorDetail(error: unknown): string {
+    return error instanceof Error ? error.message : String(error)
+  }
+
+  /** Session errors are already employee-facing; anything else needs a safe explanation around its technical detail. */
+  function explainSyncFailure(error: unknown): string {
+    if (error instanceof SessionError) return error.message
+    return zh(
+      '同步企业配置时发生意外错误。客户端会稍后重试；如果仍然失败，请联系管理员/IT。',
+      'An unexpected error occurred while synchronising the organisation configuration. The client will retry; if this keeps happening, contact your administrator/IT.')
+      + ' (' + errorDetail(error) + ')'
+  }
+
+  function explainJoinFailure(error: unknown): string {
+    if (error instanceof SessionError) return error.message
+    return zh(
+      '没有加入组织。请检查加入地址后重试；如果仍然失败，请联系管理员/IT。',
+      'The organisation was not joined. Check the join address and try again; if it still fails, contact your administrator/IT.')
+      + ' (' + errorDetail(error) + ')'
+  }
+
+  function invalidSourceProblem(): string {
+    const detail = source.kind === 'invalid' ? source.file + ' ' + source.reason : ''
+    return zh(
+      '企业配置文件无效，客户端不会应用它。请联系管理员/IT 修复或重新下发配置。',
+      'The organisation configuration file is invalid and will not be applied. Contact your administrator/IT to fix or redistribute it.')
+      + (detail === '' ? '' : ' (' + detail + ')')
+  }
+
   /**
    * Why the organisation server could not be reached on the last attempt, or
    * undefined while it answers. One value on purpose: "offline" without a
@@ -154,8 +195,9 @@ export function createEnterpriseController(options: EnterpriseOptions) {
    */
   let offlineReason: string | undefined
   function wentOffline(error: unknown): void {
-    offlineReason = zh('暂时连不上企业服务，正在使用上次的配置。', 'The organisation server is unreachable; using the last configuration.')
-      + ' (' + (error instanceof Error ? error.message : String(error)) + ')'
+    // explainSyncFailure already says what failed and what to do; the only fact
+    // to add up front is that the cached configuration is still in use.
+    offlineReason = zh('正在使用上次的配置。', 'Using the last configuration. ') + explainSyncFailure(error)
   }
   function backOnline(): void { offlineReason = undefined }
   /** The problems to show and report, led by the outage when there is one. */
@@ -164,10 +206,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   }
   let lastCheckedAt: number | undefined
   let pollTimer: NodeJS.Timeout | undefined
-  let pollTick: (() => Promise<void>) | undefined
+  let pollTick: (() => Promise<SyncOutcome>) | undefined
   let stopped = false
-
-  const zh = (chinese: string, english: string): string => (options.chinese() ? chinese : english)
 
   function active(): boolean { return source.kind !== 'personal' && !personalChosen }
   function dshHome(): string { return join(root, 'dsh') }
@@ -180,6 +220,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       secrets: options.secrets(),
       openBrowser: options.openBrowser,
       clientVersion: options.clientVersion,
+      chinese: options.chinese,
       callbackPage: callbackPage(),
     })
     return session
@@ -191,6 +232,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       doneDetail: zh('DSH Desktop Pro 已回到前台，可以关闭这个页面了。', 'DSH Desktop Pro is back in front. You can close this tab.'),
       failed: zh('登录没有完成', 'Sign-in did not complete'),
       failedDetail: zh('请回到 DSH Desktop Pro 重新登录。', 'Return to DSH Desktop Pro and sign in again.'),
+      working: zh('正在完成登录…', 'Finishing sign-in…'),
+      workingDetail: zh('正在确认账号并登记这台设备，请稍候。', 'Confirming your account and enrolling this device…'),
       lang: zh('zh-CN', 'en'),
     }
   }
@@ -248,7 +291,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       return {
         kind: 'blocked',
         title: zh('企业配置无效', 'The organisation configuration is invalid'),
-        reason: source.file + ' ' + source.reason + zh('。请联系 IT 管理员。', '. Contact your IT administrator.'),
+        reason: invalidSourceProblem(),
       }
     }
     if (source.kind === 'file') {
@@ -297,7 +340,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         return {
           kind: 'blocked',
           title: zh('无法连接企业服务', 'Cannot reach the organisation server'),
-          reason: error.message + zh('。请检查网络后重试，或联系 IT 管理员。', '. Check the network and retry, or contact your IT administrator.'),
+          reason: explainSyncFailure(error),
           personalAllowed,
         }
       }
@@ -331,14 +374,16 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   }
 
   /** Apply a document to the serving runtime's files, then its plugin packages. */
-  async function applyLive(state: DesiredState): Promise<void> {
+  async function applyLive(state: DesiredState): Promise<'applied' | 'partial'> {
     const policyPluginPath = options.policyPluginPath()
-    const result = applyDesiredState(state, { dshHome: dshHome(), ...policyPluginPath !== undefined && { policyPluginPath } })
-    const pluginProblems = await runPluginSync(planPluginSync(state, dshHome()), options.runPluginCommand)
+    const result = applyDesiredState(state, { dshHome: dshHome(), ...policyPluginPath !== undefined && { policyPluginPath }, chinese: options.chinese })
+    const pluginProblems = await runPluginSync(planPluginSync(state, dshHome()), options.runPluginCommand, { chinese: options.chinese })
     problems = [...result.problems, ...pluginProblems]
+    lastApplication = { revision: state.revision, applied: problems.length === 0 }
     for (const problem of problems) options.log('[enterprise] ' + problem)
     await report(state, problems.length === 0 ? 'applied' : 'partial')
     await uploadDenials()
+    return problems.length === 0 ? 'applied' : 'partial'
   }
 
   /**
@@ -391,7 +436,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     const plan = planPluginSync(cached.state, dshHome())
     if (plan.install.length === 0 && plan.remove.length === 0) return
     onProgress(zh('正在安装组织要求的插件…', 'Installing plugins your organisation requires…'))
-    const pluginProblems = await runPluginSync(plan, options.runPluginCommand)
+    const pluginProblems = await runPluginSync(plan, options.runPluginCommand, { chinese: options.chinese })
     for (const problem of pluginProblems) options.log('[enterprise] ' + problem)
   }
 
@@ -406,9 +451,9 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   /** Server mode: look for a newer document now and then. */
   function startPolling(onRetired: (readiness: Readiness) => void): void {
     if (source.kind !== 'server' || !active() || pollTimer !== undefined) return
-    const tick = async (): Promise<void> => {
+    const tick = async (): Promise<SyncOutcome> => {
       const current = serverSession()
-      if (current === undefined || !current.isSignedIn()) return
+      if (current === undefined || !current.isSignedIn()) return 'unavailable'
       try {
         const state = await current.fetchDesiredState()
         backOnline()
@@ -416,9 +461,13 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         if (state.wipe === true) {
           await wipe('the server retired this device')
           onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: zh('IT 管理员已停用这台设备或你的账号。', 'Your IT administrator retired this device or your account.') })
-          return
+          return 'applied'
         }
-        if (accept(state, 'server')) await applyLive(state)
+        const changed = accept(state, 'server')
+        // A partial application is retried even when the revision is unchanged:
+        // otherwise one unavailable registry or locked file would wait for the next organisational edit.
+        if (changed || !lastApplication || lastApplication.revision !== state.revision || !lastApplication.applied) return await applyLive(state)
+        return 'unchanged'
       } catch (error) {
         if (error instanceof SessionError && error.kind === 'device-revoked') {
           await wipe('the server revoked this device')
@@ -429,6 +478,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
           wentOffline(error)
           options.log('[enterprise] refresh failed: ' + (error instanceof Error ? error.message : String(error)))
         }
+        return 'failed'
       }
     }
     pollTick = tick
@@ -443,7 +493,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
    * retired), and the client fetches at once. The five-minute timer above
    * stays as the fallback when the long poll cannot get through.
    */
-  async function watchLoop(tick: () => Promise<void>): Promise<void> {
+  async function watchLoop(tick: () => Promise<SyncOutcome>): Promise<void> {
     let failures = 0
     while (!stopped) {
       const current = serverSession()
@@ -473,8 +523,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   }
 
   /** Resume from sleep (and tests): run the poll now rather than within 5 minutes. */
-  function checkNow(): Promise<void> {
-    return pollTick?.() ?? Promise.resolve()
+  function checkNow(): Promise<SyncOutcome> {
+    return pollTick?.() ?? Promise.resolve('unavailable')
   }
 
   /** Enterprise mode fixes how the runtime is chosen and where its data lives. */
@@ -498,7 +548,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       ...session?.user()?.name !== undefined && { user: session.user()?.name },
       ...cached !== undefined && { revision: cached.state.revision, receivedAt: cached.receivedAt },
       offline: offlineReason !== undefined,
-      problems: source.kind === 'invalid' ? [source.reason] : knownProblems(),
+      problems: source.kind === 'invalid' ? [invalidSourceProblem()] : knownProblems(),
       ...source.kind === 'server' && { credentialProtection: options.secrets().encrypted ? 'os' : 'file-permissions' },
       ...lastCheckedAt !== undefined && { lastCheckedAt },
       ...source.kind === 'file' && { managedFile: join(source.dir, 'managed.json') },
@@ -544,12 +594,20 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   }
 
   /** Install or remove one optional skill, then apply the new document right away. */
-  async function setCompanySkill(id: string, installed: boolean): Promise<CompanySkill[]> {
+  async function setCompanySkill(id: string, installed: boolean): Promise<CompanySkillUpdate> {
     const current = serverSession()
     if (!active() || current?.isSignedIn() !== true) throw new Error(zh('登录企业账号后才能安装公司 Skill', 'Sign in to your organisation to install company skills'))
     const skills = await current.setSkill(id, installed)
-    await checkNow()
-    return skills
+    const outcome = await checkNow()
+    // The server write succeeds before the local sync. The settings UI must not
+    // call that "ready": only a clean application of the revision carrying the
+    // subscription makes the skill available in a new conversation.
+    const cached = readCache()
+    const reflected = cached !== undefined && ((cached.state.skills ?? []).some(skill => skill.name === id) === installed)
+    // 'unchanged' is only returned when the current revision already applied
+    // cleanly, so both outcomes mean the subscription is in effect locally.
+    const syncedNow = outcome === 'applied' || outcome === 'unchanged'
+    return { skills, synced: reflected && syncedNow }
   }
 
   /**
@@ -580,18 +638,23 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     if ('problem' in address) {
       const messages: Record<JoinAddressProblem, string> = {
         'empty': zh('请先填写加入地址', 'Enter the join address first'),
-        'invalid': zh('加入地址格式不对，例如 https://dsh.example.com', 'That is not a valid join address, such as https://dsh.example.com'),
-        'bad-code': zh('加入地址末尾的校验码不完整，请从控制台「注册与分发」重新复制', 'The check code at the end of the address is incomplete; copy it again from Enrollment in the console'),
-        'needs-code': zh('这是 HTTP 地址：请粘贴控制台「注册与分发」里的完整加入地址（末尾带 #key= 校验码）', 'This is an HTTP address: paste the full join address from Enrollment in the console (it ends with #key= and a check code)'),
+        'invalid': zh('加入地址格式不对。请向管理员/IT 索取完整的加入地址，例如 https://dsh.example.com', 'That is not a valid join address. Ask your administrator/IT for the complete join address, such as https://dsh.example.com'),
+        'bad-code': zh('加入地址末尾的校验码不完整。请向管理员/IT 索取完整的加入地址。', 'The check code at the end of the address is incomplete. Ask your administrator/IT for the complete join address.'),
+        'needs-code': zh('这是 HTTP 地址：请向管理员/IT 索取完整的加入地址（末尾带 #key= 校验码）。', 'This is an HTTP address: ask your administrator/IT for the complete join address (it ends with #key= and a check code).'),
       }
       return { ok: false, error: messages[address.problem] }
     }
     const { server, fingerprint } = address
     let organization: { id: string; name: string }
     try {
-      organization = (await discoverServer(server)).organization
+      organization = (await discoverServer(server, fetch, options.chinese)).organization
     } catch (error) {
-      return { ok: false, error: zh('连不上这个企业服务端：', 'Cannot use this organisation server: ') + (error instanceof Error ? error.message : String(error)) }
+      return {
+        ok: false,
+        error: error instanceof SessionError ? error.message : zh(
+          '无法连接这个企业服务器。请检查网络或公司 VPN 后重试；如果仍然失败，请联系管理员/IT。',
+          'This organisation server cannot be reached. Check your network or company VPN and try again; if it still fails, contact your administrator/IT.') + ' (' + errorDetail(error) + ')',
+      }
     }
     if (!await confirm(organization.name, server, { checked: fingerprint !== undefined, plainHttp: server.startsWith('http:') })) return { ok: false, cancelled: true }
     const trial = new ServerSession({
@@ -601,6 +664,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       secrets: options.secrets(),
       openBrowser: options.openBrowser,
       clientVersion: options.clientVersion,
+      chinese: options.chinese,
       callbackPage: callbackPage(),
     })
     try {
@@ -608,8 +672,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       options.focusApp?.()
       const enrollment = await trial.fetchEnrollment()
       if (fingerprint !== undefined && keyFingerprint(enrollment.keys) !== fingerprint) {
-        throw new Error(zh('组织公钥和加入地址里的校验码对不上。可能是地址抄错了、组织换过公钥，也可能有人冒充这个服务端；请向 IT 确认后重新复制加入地址。',
-          'The organisation\'s keys do not match the check code in the join address. The address may be mistyped or out of date after a key change, or someone may be posing as this server; confirm with IT and copy the join address again.'))
+        throw new SessionError('invalid-response', zh('组织公钥和加入地址里的校验码对不上。可能是地址抄错了、组织换过公钥，也可能有人冒充这个服务端；请向管理员/IT 索取新的完整加入地址。',
+          'The organisation\'s keys do not match the check code in the join address. The address may be mistyped or out of date after a key change, or someone may be posing as this server; ask your administrator/IT for a new complete join address.'))
       }
       mkdirSync(root, { recursive: true, mode: 0o700 })
       const temporary = joinedPath + '.' + String(process.pid) + '.tmp'
@@ -622,8 +686,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       // Leave nothing half-joined: no session, no device identity for this server.
       await trial.signOut().catch(() => undefined)
       trial.forgetDevice()
-      if (error instanceof SessionError && error.kind === 'cancelled') return { ok: false, cancelled: true, error: zh('登录没有完成', 'Sign-in did not complete') }
-      return { ok: false, error: zh('没有加入：', 'Not joined: ') + (error instanceof Error ? error.message : String(error)) }
+      if (error instanceof SessionError && error.kind === 'cancelled') return { ok: false, cancelled: true, error: zh('登录没有完成。请重新登录。', 'Sign-in did not complete. Sign in again.') }
+      return { ok: false, error: explainJoinFailure(error) }
     }
   }
 

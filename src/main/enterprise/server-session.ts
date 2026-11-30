@@ -16,7 +16,7 @@
 
 import { createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer, type Server } from 'node:http'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 import { hostname as osHostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { hostTokensCss } from '../pages/tokens.ts'
@@ -46,6 +46,69 @@ export class SessionError extends Error {
   }
 }
 
+type ChinesePreference = (() => boolean) | undefined
+
+function zh(chinese: ChinesePreference, chineseText: string, englishText: string): string {
+  return chinese?.() === true ? chineseText : englishText
+}
+
+function errorDetail(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Employee-facing copy first; the precise protocol fact stays available for support in parentheses. */
+function withDetail(message: string, detail: string): string {
+  return detail === '' ? message : message + ' (' + detail + ')'
+}
+
+function unreachableMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '无法连接企业服务器。请检查网络或公司 VPN 后重试；如果仍然失败，请联系管理员/IT。',
+    'The organisation server cannot be reached. Check your network or company VPN and try again; if it still fails, contact your administrator/IT.'), detail)
+}
+
+function malformedServerMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '企业服务器返回了无法识别的数据。请稍后重试；如果仍然失败，请联系管理员/IT。',
+    'The organisation server returned data this client could not understand. Try again later; if it still fails, contact your administrator/IT.'), detail)
+}
+
+function serverUnavailableMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '企业服务器暂时无法完成请求。请稍后重试；如果仍然失败，请联系管理员/IT。',
+    'The organisation server cannot complete the request right now. Try again later; if it still fails, contact your administrator/IT.'), detail)
+}
+
+function signInAgainMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '登录状态已失效。请重新登录；如果仍然失败，请联系管理员/IT。',
+    'Your sign-in is no longer valid. Sign in again; if it still fails, contact your administrator/IT.'), detail)
+}
+
+function signInRefusedMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '企业服务器没有接受这次登录。请重新登录；如果仍然失败，请联系管理员/IT。',
+    'The organisation server refused this sign-in. Sign in again; if it still fails, contact your administrator/IT.'), detail)
+}
+
+function accessRefusedMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '企业服务器拒绝了这次访问。请重新登录；如果仍然失败，请联系管理员/IT。',
+    'The organisation server refused this request. Sign in again; if it still fails, contact your administrator/IT.'), detail)
+}
+
+function retiredMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '你的账号或这台设备已被管理员停用。请联系管理员/IT。',
+    'Your account or this device was retired by an administrator. Contact your administrator/IT.'), detail)
+}
+
+function desiredStateRejectedMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '企业配置没有通过安全校验，客户端没有应用它。请联系管理员/IT 检查服务端配置。',
+    'The organisation configuration failed its safety checks and was not applied. Contact your administrator/IT to check the server configuration.'), detail)
+}
+
 interface DeviceFile { server: string; deviceId?: string; publicKey: string; privateKey: string }
 interface SessionFile { server: string; refreshToken: string; user: TokenResponse['user'] }
 
@@ -56,13 +119,15 @@ export interface ServerSessionOptions {
   secrets: SecretCodec
   openBrowser(url: string): void | Promise<void>
   clientVersion: string
+  /** Employee-facing errors follow the host UI language. */
+  chinese?(): boolean
   platform?: string
   arch?: string
   fetchImpl?: typeof fetch
   /** How long the browser sign-in may take. */
   signInTimeoutMs?: number
   /** Copy for the page the browser lands on after the redirect. */
-  callbackPage?: { done: string; failed: string; doneDetail?: string; failedDetail?: string; lang?: string }
+  callbackPage?: { done: string; failed: string; doneDetail?: string; failedDetail?: string; working?: string; workingDetail?: string; lang?: string }
 }
 
 function writePrivate(file: string, content: string): void {
@@ -78,24 +143,48 @@ function readJson<T>(file: string): T | undefined {
 
 const CALLBACK_TICK = '<path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
 const CALLBACK_CROSS = '<path d="M8.5 8.5l7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>'
-/** The page the browser lands on after the redirect back to this client. */
-const CALLBACK_HTML = (ok: boolean, title: string, detail: string, lang: string): string => {
+const CALLBACK_WAIT = '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" opacity=".25"/><path d="M12 7v5l3.5 2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
+
+function callbackDocument(tone: 'progress' | 'success' | 'error', title: string, detail: string, lang: string, close: boolean): string {
   const text = (value: string): string => value.replace(/[<>&"]/g, '')
-  const tone = ok ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)'
+  const color = tone === 'success' ? 'var(--dsw-alias-state-success-primary)' : tone === 'error' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-state-business-primary)'
+  const icon = tone === 'success' ? CALLBACK_TICK : tone === 'error' ? CALLBACK_CROSS : CALLBACK_WAIT
   return '<!doctype html><html lang="' + text(lang) + '"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>' + text(title) + ' · DSH Desktop Pro</title>'
     + '<style>' + hostTokensCss()
     + '*{box-sizing:border-box;margin:0}body{min-height:100vh;display:grid;place-items:center;padding:24px}'
     + 'main{width:min(380px,100%);background:var(--dsw-alias-settings-card-fill);border:0;border-radius:var(--dsw-radius-panel);box-shadow:var(--dsw-elevation-prominent);padding:32px 24px 24px;text-align:center}'
-    + '.mark{width:48px;height:48px;border-radius:50%;corner-shape:round;margin:0 auto 16px;display:grid;place-items:center;color:' + tone + ';background:color-mix(in srgb,' + tone + ' 12%,transparent)}.mark svg{width:24px;height:24px}'
+    + '.mark{width:48px;height:48px;border-radius:50%;corner-shape:round;margin:0 auto 16px;display:grid;place-items:center;color:' + color + ';background:color-mix(in srgb,' + color + ' 12%,transparent)}.mark svg{width:24px;height:24px}'
     + 'h1{font-size:20px;line-height:28px;font-weight:500;color:var(--dsw-alias-label-primary)}p{margin-top:8px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-secondary)}'
     + 'footer{margin-top:24px;padding-top:16px;border-top:.5px solid var(--dsw-alias-border-l2);font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}</style>'
-    + '<main><div class="mark"><svg viewBox="0 0 24 24" aria-hidden="true">' + (ok ? CALLBACK_TICK : CALLBACK_CROSS) + '</svg></div>'
-    + '<h1>' + text(title) + '</h1>' + (detail !== '' ? '<p>' + text(detail) + '</p>' : '') + '<footer>DSH Desktop Pro</footer></main></html>'
+    + '<main><div class="mark" id="callback-mark"><svg viewBox="0 0 24 24" aria-hidden="true" id="callback-icon">' + icon + '</svg></div>'
+    + '<h1 id="callback-title">' + text(title) + '</h1><p id="callback-detail"' + (detail === '' ? ' hidden' : '') + '>' + text(detail) + '</p><footer>DSH Desktop Pro</footer></main>'
+    + (close ? '</html>' : '')
 }
 
-async function skillList(response: Response): Promise<CompanySkill[]> {
+/** The page the browser lands on after the redirect back to this client. */
+const CALLBACK_HTML = (ok: boolean, title: string, detail: string, lang: string): string => callbackDocument(ok ? 'success' : 'error', title, detail, lang, true)
+
+/** Progress is streamed first; the completion script arrives on the same response once enrollment is settled. */
+const CALLBACK_PROGRESS_HTML = (title: string, detail: string, lang: string): string => callbackDocument('progress', title, detail, lang, false)
+
+function javascriptString(value: string): string {
+  return JSON.stringify(value).replace(/</g, '\\u003c')
+}
+
+function callbackFinishScript(ok: boolean, title: string, detail: string): string {
+  return '<script>(()=>{const ok=' + JSON.stringify(ok) + ',title=' + javascriptString(title) + ',detail=' + javascriptString(detail) + ',tick=' + javascriptString(CALLBACK_TICK) + ',cross=' + javascriptString(CALLBACK_CROSS) + ';'
+    + 'document.title=title+" · DSH Desktop Pro";'
+    + 'const mark=document.getElementById("callback-mark"),icon=document.getElementById("callback-icon"),heading=document.getElementById("callback-title"),note=document.getElementById("callback-detail");'
+    + 'if(mark){const tone=ok?"var(--dsw-alias-state-success-primary)":"var(--dsw-alias-state-error-primary)";mark.style.color=tone;mark.style.background="color-mix(in srgb,"+tone+" 12%,transparent)"}'
+    + 'if(icon)icon.innerHTML=ok?tick:cross;'
+    + 'if(heading)heading.textContent=title;'
+    + 'if(note){note.textContent=detail;note.hidden=detail===""}'
+    + '})()</script></html>'
+}
+
+async function skillList(response: Response, chinese?: () => boolean): Promise<CompanySkill[]> {
   const body = await response.json().catch(() => undefined) as { skills?: unknown } | undefined
-  if (!Array.isArray(body?.skills)) throw new SessionError('invalid-response', 'the skill list is malformed')
+  if (!Array.isArray(body?.skills)) throw new SessionError('invalid-response', malformedServerMessage(chinese, 'the skill list is malformed'))
   return body.skills.filter((item): item is CompanySkill => item !== null && typeof item === 'object'
     && typeof (item as CompanySkill).id === 'string' && typeof (item as CompanySkill).title === 'string' && typeof (item as CompanySkill).installed === 'boolean')
     .map(item => ({
@@ -111,21 +200,29 @@ async function skillList(response: Response): Promise<CompanySkill[]> {
  * nothing here is trusted beyond that — the signing keys come later, from
  * the signed-in device (`ServerSession.fetchEnrollment`).
  */
-export async function discoverServer(server: string, fetchImpl: typeof fetch = fetch): Promise<DiscoveryResponse> {
+export async function discoverServer(server: string, fetchImpl: typeof fetch = fetch, chinese?: () => boolean): Promise<DiscoveryResponse> {
   let response: Response
   try {
     response = await fetchImpl(new URL(API.discovery, server), { headers: { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) }, signal: AbortSignal.timeout(15_000) })
   } catch (error) {
-    throw new SessionError('network', 'cannot reach ' + server + ': ' + (error instanceof Error ? error.message : String(error)))
+    throw new SessionError('network', unreachableMessage(chinese, 'cannot reach ' + server + ': ' + errorDetail(error)))
   }
-  if (!response.ok) throw new SessionError('invalid-response', server + ' is not a DSH Desktop Pro management server (HTTP ' + String(response.status) + ')')
+  if (!response.ok) {
+    throw new SessionError('invalid-response', withDetail(zh(chinese,
+      '这个地址不是 DSH Desktop Pro 企业服务器。请向管理员/IT 索取完整的加入地址。',
+      'This address is not a DSH Desktop Pro organisation server. Ask your administrator/IT for the complete join address.'), server + ' is not a DSH Desktop Pro management server (HTTP ' + String(response.status) + ')'))
+  }
   const body = await response.json().catch(() => undefined) as Partial<DiscoveryResponse> | undefined
   const organization = body?.organization
   if (typeof body?.protocol !== 'number' || typeof organization?.id !== 'string' || typeof organization.name !== 'string') {
-    throw new SessionError('invalid-response', server + ' is not a DSH Desktop Pro management server')
+    throw new SessionError('invalid-response', withDetail(zh(chinese,
+      '这个地址不是 DSH Desktop Pro 企业服务器。请向管理员/IT 索取完整的加入地址。',
+      'This address is not a DSH Desktop Pro organisation server. Ask your administrator/IT for the complete join address.'), server + ' is not a DSH Desktop Pro management server'))
   }
   if (body.protocol !== PROTOCOL_VERSION) {
-    throw new SessionError('invalid-response', 'protocol ' + String(body.protocol) + ' is not supported by this client (expects ' + String(PROTOCOL_VERSION) + ')')
+    throw new SessionError('invalid-response', withDetail(zh(chinese,
+      '企业服务器版本与这个客户端不兼容。请联系管理员/IT 检查服务器和客户端版本。',
+      'The organisation server version is not compatible with this client. Contact your administrator/IT to check the server and client versions.'), 'protocol ' + String(body.protocol) + ' is not supported by this client (expects ' + String(PROTOCOL_VERSION) + ')'))
   }
   return { protocol: body.protocol, organization: { id: organization.id, name: organization.name.slice(0, 200) }, signIn: Array.isArray(body.signIn) ? body.signIn : [] }
 }
@@ -194,46 +291,106 @@ export class ServerSession {
   private async runSignIn(signal?: AbortSignal): Promise<void> {
     const verifier = randomBytes(32).toString('base64url')
     const state = randomBytes(16).toString('base64url')
-    const copy = { done: 'Signed in', failed: 'Sign-in did not complete', doneDetail: 'You can return to DSH Desktop Pro.', failedDetail: 'Return to DSH Desktop Pro and sign in again.', lang: 'en', ...this.options.callbackPage }
+    const copy = {
+      done: 'Signed in',
+      failed: 'Sign-in did not complete',
+      doneDetail: 'You can return to DSH Desktop Pro.',
+      failedDetail: 'Return to DSH Desktop Pro and sign in again.',
+      working: 'Finishing sign-in…',
+      workingDetail: 'Keep this tab open while DSH Desktop Pro confirms your account and enrols this device.',
+      lang: 'en',
+      ...this.options.callbackPage,
+    }
     let server: Server | undefined
-    const code = await new Promise<{ code: string; redirectUri: string }>((resolve, reject) => {
-      const timer = setTimeout(() => { reject(new SessionError('cancelled', 'sign-in timed out')) }, this.options.signInTimeoutMs ?? 5 * 60_000)
-      const abort = (): void => { clearTimeout(timer); reject(new SessionError('cancelled', 'sign-in cancelled')) }
-      signal?.addEventListener('abort', abort, { once: true })
-      server = createServer((req, res) => {
-        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-        if (url.pathname !== '/callback') { res.writeHead(404).end(); return }
-        const ok = url.searchParams.get('state') === state && url.searchParams.get('code') !== null
-        res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(ok ? CALLBACK_HTML(true, copy.done, copy.doneDetail ?? '', copy.lang) : CALLBACK_HTML(false, copy.failed, copy.failedDetail ?? '', copy.lang))
-        if (!ok) return
-        clearTimeout(timer)
-        signal?.removeEventListener('abort', abort)
-        const address = server?.address()
-        resolve({ code: url.searchParams.get('code') ?? '', redirectUri: 'http://127.0.0.1:' + String(typeof address === 'object' && address !== null ? address.port : 0) + '/callback' })
-      })
-      server.on('error', (error) => { clearTimeout(timer); reject(new SessionError('network', 'loopback listener failed: ' + error.message)) })
-      server.listen(0, '127.0.0.1', () => {
-        const address = server?.address()
-        const port = typeof address === 'object' && address !== null ? address.port : 0
-        const authorize = new URL(API.authorize, this.server)
-        authorize.searchParams.set('response_type', 'code')
-        authorize.searchParams.set('client_id', 'dsh-desktop-pro')
-        authorize.searchParams.set('redirect_uri', 'http://127.0.0.1:' + String(port) + '/callback')
-        authorize.searchParams.set('code_challenge', pkceChallenge(verifier))
-        authorize.searchParams.set('code_challenge_method', 'S256')
-        authorize.searchParams.set('state', state)
-        Promise.resolve(this.options.openBrowser(authorize.href)).catch((error: unknown) => {
+    const callbackResponses = new Set<ServerResponse>()
+    // Once the outcome is decided, a late or repeated callback (a reload, a
+    // redirect arriving after a timeout) gets the final page at once instead of
+    // a progress stream nothing would ever finish.
+    let settled: boolean | undefined
+    const finishCallback = (ok: boolean): void => {
+      // Token exchange and device enrolment happen after the redirect. The
+      // response stays open so the browser cannot claim success before both have finished.
+      if (settled !== undefined) return
+      settled = ok
+      const script = callbackFinishScript(ok, ok ? copy.done : copy.failed, ok ? copy.doneDetail ?? '' : copy.failedDetail ?? '')
+      for (const response of callbackResponses) {
+        if (!response.destroyed && !response.writableEnded) response.end(script)
+      }
+      callbackResponses.clear()
+    }
+    try {
+      const code = await new Promise<{ code: string; redirectUri: string }>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new SessionError('cancelled', withDetail(zh(this.options.chinese,
+            '等待浏览器登录超时。请回到客户端重新登录；如果企业登录页无法打开，请检查网络或公司 VPN。',
+            'Waiting for browser sign-in timed out. Return to the client and sign in again; if the organisation sign-in page did not open, check your network or company VPN.'), 'sign-in timed out')))
+        }, this.options.signInTimeoutMs ?? 5 * 60_000)
+        const abort = (): void => {
           clearTimeout(timer)
-          reject(new SessionError('network', 'could not open the browser: ' + (error instanceof Error ? error.message : String(error))))
+          reject(new SessionError('cancelled', withDetail(zh(this.options.chinese,
+            '登录没有完成。请回到客户端重新登录。',
+            'Sign-in did not complete. Return to the client and sign in again.'), 'sign-in cancelled')))
+        }
+        signal?.addEventListener('abort', abort, { once: true })
+        server = createServer((req, res) => {
+          const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+          if (url.pathname !== '/callback') { res.writeHead(404).end(); return }
+          const ok = url.searchParams.get('state') === state && url.searchParams.get('code') !== null
+          res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+          if (!ok) {
+            res.end(CALLBACK_HTML(false, copy.failed, copy.failedDetail ?? '', copy.lang))
+            return
+          }
+          if (settled !== undefined) {
+            res.end(CALLBACK_HTML(settled, settled ? copy.done : copy.failed, settled ? copy.doneDetail ?? '' : copy.failedDetail ?? '', copy.lang))
+            return
+          }
+          res.write(CALLBACK_PROGRESS_HTML(copy.working ?? 'Finishing sign-in…', copy.workingDetail ?? '', copy.lang))
+          callbackResponses.add(res)
+          res.on('close', () => { callbackResponses.delete(res) })
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', abort)
+          const address = server?.address()
+          resolve({ code: url.searchParams.get('code') ?? '', redirectUri: 'http://127.0.0.1:' + String(typeof address === 'object' && address !== null ? address.port : 0) + '/callback' })
+        })
+        server.on('error', (error) => {
+          clearTimeout(timer)
+          reject(new SessionError('network', withDetail(zh(this.options.chinese,
+            '无法在本机接收浏览器登录结果。请检查安全软件、代理或浏览器设置后重试；如果仍然失败，请联系管理员/IT。',
+            'The browser sign-in result could not be received on this computer. Check security software, proxy or browser settings and try again; if it still fails, contact your administrator/IT.'), 'loopback listener failed: ' + error.message)))
+        })
+        server.listen(0, '127.0.0.1', () => {
+          const address = server?.address()
+          const port = typeof address === 'object' && address !== null ? address.port : 0
+          const authorize = new URL(API.authorize, this.server)
+          authorize.searchParams.set('response_type', 'code')
+          authorize.searchParams.set('client_id', 'dsh-desktop-pro')
+          authorize.searchParams.set('redirect_uri', 'http://127.0.0.1:' + String(port) + '/callback')
+          authorize.searchParams.set('code_challenge', pkceChallenge(verifier))
+          authorize.searchParams.set('code_challenge_method', 'S256')
+          authorize.searchParams.set('state', state)
+          Promise.resolve(this.options.openBrowser(authorize.href)).catch((error: unknown) => {
+            clearTimeout(timer)
+            reject(new SessionError('network', withDetail(zh(this.options.chinese,
+              '无法打开浏览器完成登录。请检查默认浏览器设置后重试；如果仍然失败，请联系管理员/IT。',
+              'The browser could not be opened for sign-in. Check the default browser setting and try again; if it still fails, contact your administrator/IT.'), 'could not open the browser: ' + errorDetail(error))))
+          })
         })
       })
-    }).finally(() => { server?.close() })
-    const token = await this.tokenRequest({
-      grant_type: 'authorization_code', code: code.code, code_verifier: verifier, redirect_uri: code.redirectUri, client_id: 'dsh-desktop-pro',
-    })
-    this.acceptToken(token)
-    await this.ensureEnrolled()
+      const token = await this.tokenRequest({
+        grant_type: 'authorization_code', code: code.code, code_verifier: verifier, redirect_uri: code.redirectUri, client_id: 'dsh-desktop-pro',
+      })
+      this.acceptToken(token)
+      await this.ensureEnrolled()
+      finishCallback(true)
+    } catch (error) {
+      // A timeout or cancellation after the browser already received the
+      // progress page must not leave it spinning: settle it as failed.
+      finishCallback(false)
+      throw error
+    } finally {
+      server?.close()
+    }
   }
 
   private async tokenRequest(body: Record<string, string>): Promise<TokenResponse> {
@@ -246,19 +403,19 @@ export class ServerSession {
         signal: AbortSignal.timeout(20_000),
       })
     } catch (error) {
-      throw new SessionError('network', 'cannot reach ' + this.server + ': ' + (error instanceof Error ? error.message : String(error)))
+      throw new SessionError('network', unreachableMessage(this.options.chinese, 'cannot reach ' + this.server + ': ' + errorDetail(error)))
     }
     if (response.status === 403) {
       const reason = await response.json().catch(() => ({})) as { error?: string }
-      if (reason.error === 'user_disabled') throw new SessionError('device-revoked', 'user_disabled')
+      if (reason.error === 'user_disabled') throw new SessionError('device-revoked', retiredMessage(this.options.chinese, 'user_disabled'))
     }
     if (response.status === 400 || response.status === 401 || response.status === 403) {
-      throw new SessionError('sign-in-required', 'the server refused the sign-in (' + String(response.status) + ')')
+      throw new SessionError('sign-in-required', signInRefusedMessage(this.options.chinese, 'the server refused the sign-in (HTTP ' + String(response.status) + ')'))
     }
-    if (!response.ok) throw new SessionError('network', 'token endpoint answered HTTP ' + String(response.status))
-    const token = await response.json() as Partial<TokenResponse>
-    if (typeof token.access_token !== 'string' || typeof token.refresh_token !== 'string' || typeof token.user?.id !== 'string') {
-      throw new SessionError('invalid-response', 'the token response is incomplete')
+    if (!response.ok) throw new SessionError('network', serverUnavailableMessage(this.options.chinese, 'token endpoint answered HTTP ' + String(response.status)))
+    const token = await response.json().catch(() => undefined) as Partial<TokenResponse> | undefined
+    if (token === undefined || typeof token.access_token !== 'string' || typeof token.refresh_token !== 'string' || typeof token.user?.id !== 'string') {
+      throw new SessionError('invalid-response', malformedServerMessage(this.options.chinese, 'the token response is incomplete'))
     }
     return token as TokenResponse
   }
@@ -285,7 +442,7 @@ export class ServerSession {
 
   private async refresh(): Promise<void> {
     const session = this.readSession()
-    if (session === undefined) throw new SessionError('sign-in-required', 'not signed in')
+    if (session === undefined) throw new SessionError('sign-in-required', signInAgainMessage(this.options.chinese, 'not signed in'))
     try {
       this.acceptToken(await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: session.refreshToken, client_id: 'dsh-desktop-pro' }))
     } catch (error) {
@@ -311,8 +468,8 @@ export class ServerSession {
       hostname: osHostname().slice(0, 200),
     }
     const response = await this.call('POST', API.devices, body, { proof: false })
-    const enrolled = await response.json() as Partial<EnrollResponse>
-    if (typeof enrolled.deviceId !== 'string') throw new SessionError('invalid-response', 'enrollment returned no device id')
+    const enrolled = await response.json().catch(() => undefined) as Partial<EnrollResponse> | undefined
+    if (enrolled === undefined || typeof enrolled.deviceId !== 'string') throw new SessionError('invalid-response', malformedServerMessage(this.options.chinese, 'enrollment returned no device id'))
     writePrivate(this.deviceFile, JSON.stringify({ ...record, deviceId: enrolled.deviceId }, undefined, 2) + '\n')
   }
 
@@ -328,7 +485,7 @@ export class ServerSession {
       const text = body === undefined ? undefined : JSON.stringify(body)
       if (options.proof !== false) {
         const { record, privateKey } = this.device()
-        if (record.deviceId === undefined) throw new SessionError('sign-in-required', 'this device is not enrolled')
+        if (record.deviceId === undefined) throw new SessionError('sign-in-required', signInAgainMessage(this.options.chinese, 'this device is not enrolled'))
         headers[DEVICE_ID_HEADER] = record.deviceId
         headers[DEVICE_PROOF_HEADER] = createDeviceProof(privateKey, method, path, Date.now(), text ?? '')
       }
@@ -340,23 +497,23 @@ export class ServerSession {
           ...text !== undefined && { body: text },
         })
       } catch (error) {
-        throw new SessionError('network', 'cannot reach ' + this.server + ': ' + (error instanceof Error ? error.message : String(error)))
+        throw new SessionError('network', unreachableMessage(this.options.chinese, 'cannot reach ' + this.server + ': ' + errorDetail(error)))
       }
       if (response.status === 401 && attempt === 0) {
         this.accessToken = undefined
         this.accessExpiresAt = 0
         continue
       }
-      if (response.status === 401) { this.forgetSession(); throw new SessionError('sign-in-required', 'the session is no longer valid') }
+      if (response.status === 401) { this.forgetSession(); throw new SessionError('sign-in-required', signInAgainMessage(this.options.chinese, 'the session is no longer valid')) }
       if (response.status === 403) {
         const reason = await response.json().catch(() => ({})) as { error?: string }
-        if (reason.error === 'device_revoked' || reason.error === 'user_disabled') throw new SessionError('device-revoked', reason.error)
-        throw new SessionError('sign-in-required', 'forbidden: ' + String(reason.error ?? 'unknown'))
+        if (reason.error === 'device_revoked' || reason.error === 'user_disabled') throw new SessionError('device-revoked', retiredMessage(this.options.chinese, reason.error))
+        throw new SessionError('sign-in-required', accessRefusedMessage(this.options.chinese, 'forbidden: ' + String(reason.error ?? 'unknown')))
       }
-      if (!response.ok) throw new SessionError('network', method + ' ' + path + ' answered HTTP ' + String(response.status))
+      if (!response.ok) throw new SessionError('network', serverUnavailableMessage(this.options.chinese, method + ' ' + path + ' answered HTTP ' + String(response.status)))
       return response
     }
-    throw new SessionError('sign-in-required', 'the session is no longer valid')
+    throw new SessionError('sign-in-required', signInAgainMessage(this.options.chinese, 'the session is no longer valid'))
   }
 
   /**
@@ -366,9 +523,9 @@ export class ServerSession {
   async fetchEnrollment(): Promise<Enrollment> {
     const response = await this.call('GET', API.enrollment)
     const enrollment = validateEnrollment(await response.json().catch(() => undefined))
-    if (!enrollment.ok) throw new SessionError('invalid-response', 'enrollment ' + enrollment.path + ' ' + enrollment.reason)
-    if (enrollment.value.server !== new URL(this.server).origin) throw new SessionError('invalid-response', 'the enrollment names another server')
-    if (enrollment.value.organization.id !== this.options.enrollment.organization.id) throw new SessionError('invalid-response', 'the enrollment is for another organisation')
+    if (!enrollment.ok) throw new SessionError('invalid-response', malformedServerMessage(this.options.chinese, 'enrollment ' + enrollment.path + ' ' + enrollment.reason))
+    if (enrollment.value.server !== new URL(this.server).origin) throw new SessionError('invalid-response', malformedServerMessage(this.options.chinese, 'the enrollment names another server'))
+    if (enrollment.value.organization.id !== this.options.enrollment.organization.id) throw new SessionError('invalid-response', malformedServerMessage(this.options.chinese, 'the enrollment is for another organisation'))
     Reflect.deleteProperty(enrollment.value, 'allowPersonal')
     return enrollment.value
   }
@@ -377,11 +534,11 @@ export class ServerSession {
   async fetchDesiredState(): Promise<DesiredState> {
     const response = await this.call('GET', API.desiredState)
     const verified = verifyDocument(await response.json().catch(() => undefined), this.options.enrollment.keys)
-    if (!verified.ok) throw new SessionError('invalid-response', 'desired state signature ' + verified.path + ' ' + verified.reason)
+    if (!verified.ok) throw new SessionError('invalid-response', desiredStateRejectedMessage(this.options.chinese, 'desired state signature ' + verified.path + ' ' + verified.reason))
     const state = validateDesiredState(verified.value)
-    if (!state.ok) throw new SessionError('invalid-response', 'desired state ' + state.path + ' ' + state.reason)
+    if (!state.ok) throw new SessionError('invalid-response', desiredStateRejectedMessage(this.options.chinese, 'desired state ' + state.path + ' ' + state.reason))
     if (state.value.organization.id !== this.options.enrollment.organization.id) {
-      throw new SessionError('invalid-response', 'desired state is for another organisation')
+      throw new SessionError('invalid-response', desiredStateRejectedMessage(this.options.chinese, 'desired state is for another organisation'))
     }
     return state.value
   }
@@ -399,13 +556,17 @@ export class ServerSession {
 
   /** The organisation's skill library and which of its skills this person has. */
   async listSkills(): Promise<CompanySkill[]> {
-    return skillList(await this.call('GET', API.skills))
+    return skillList(await this.call('GET', API.skills), this.options.chinese)
   }
 
   /** Install or remove an optional skill; the next desired state carries the change. */
   async setSkill(id: string, installed: boolean): Promise<CompanySkill[]> {
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) throw new SessionError('invalid-response', 'not a skill id')
-    return skillList(await this.call('PUT', API.skills + '/' + id + '/subscription', { installed }))
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) {
+      throw new SessionError('invalid-response', withDetail(zh(this.options.chinese,
+        'Skill 请求无效。请刷新后重试；如果仍然失败，请联系管理员/IT。',
+        'The skill request is invalid. Refresh and try again; if it still fails, contact your administrator/IT.'), 'not a skill id'))
+    }
+    return skillList(await this.call('PUT', API.skills + '/' + id + '/subscription', { installed }), this.options.chinese)
   }
 
   async sendAudit(events: AuditEventInput[]): Promise<void> {

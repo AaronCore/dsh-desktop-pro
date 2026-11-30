@@ -9,7 +9,7 @@ interface Options {
   enterpriseAction: (action: unknown) => Promise<{ ok: boolean; error?: string }>
   joinOrganisation: (value: unknown) => Promise<{ saved: boolean; error?: string }>
   enterpriseSkills: () => Promise<{ ok: boolean; skills?: unknown; error?: string }>
-  setEnterpriseSkill: (value: unknown) => Promise<{ saved: boolean; skills?: unknown; error?: string }>
+  setEnterpriseSkill: (value: unknown) => Promise<{ saved: boolean; skills?: unknown; synced?: boolean; error?: string }>
   setBundledMarketEnabled: (enabled: unknown, remoteCaller: boolean) => Promise<{ enabled: boolean }>
   bridgeCaller: (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => BridgeCaller
   bridgeDenied: () => Error

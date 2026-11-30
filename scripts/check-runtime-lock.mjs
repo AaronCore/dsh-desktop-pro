@@ -38,7 +38,7 @@ await esbuild.build({
   outfile: lockBundle,
   logLevel: 'silent',
 })
-const { clearRuntimeLock, isProcessAlive, readRuntimeLock, recordRuntimeLockUrl, retryRuntimeLockRename, runtimeLockFile, writeRuntimeLock } =
+const { clearRuntimeLock, clearRuntimeLockPending, isProcessAlive, readRuntimeLock, recordRuntimeLockUrl, retryRuntimeLockRename, runtimeLockFile, runtimeLockPendingPhase, writeRuntimeLock } =
   await import(pathToFileURL(lockBundle).href)
 
 let renameAttempts = 0
@@ -120,6 +120,24 @@ for (const junk of [12, '', null, ['bundled']]) {
   if (read.source !== undefined) throw new Error('an unusable source was trusted: ' + JSON.stringify(junk))
 }
 console.log('✓ an unusable source reads as absent without discarding the runtime it names')
+
+writeRuntimeLock(home, { childPid: 4242, desktopPid: 99, startedAt: 1, launchPending: true, pendingPhase: 'shutdown', shellWrapper: false })
+const pending = readRuntimeLock(home)
+assert.equal(runtimeLockPendingPhase(pending), 'shutdown')
+assert.equal(pending.shellWrapper, false)
+clearRuntimeLockPending(home, 4242)
+const settled = readRuntimeLock(home)
+assert.equal(settled.launchPending, undefined)
+assert.equal(settled.pendingPhase, undefined)
+assert.equal(settled.shellWrapper, false)
+assert.equal(runtimeLockPendingPhase({ childPid: 4242, desktopPid: 99, startedAt: 1, launchPending: true }), 'shutdown')
+assert.equal(runtimeLockPendingPhase({ childPid: 99, desktopPid: 99, startedAt: 1, launchPending: true }), 'launch')
+writeFileSync(runtimeLockFile(home), JSON.stringify({ childPid: 4242, desktopPid: 99, startedAt: 1, launchPending: true, pendingPhase: 'bogus', shellWrapper: 'no' }))
+const ambiguous = readRuntimeLock(home)
+assert.equal(ambiguous.pendingPhase, undefined)
+assert.equal(ambiguous.shellWrapper, undefined)
+assert.equal(runtimeLockPendingPhase(ambiguous), 'shutdown')
+console.log('✓ pending shutdown metadata round-trips, settles, and legacy records infer conservatively')
 
 clearRuntimeLock(home)
 if (existsSync(runtimeLockFile(home))) throw new Error('clearing the record left the file behind')

@@ -179,8 +179,12 @@ function raiseToasts() {
 /**
  * A modal or right-side drawer. `build(close)` returns { body, actions }.
  * Resolves with whatever close(value) was called with (undefined when dismissed).
+ * Pass `isDirty` to guard dismissal: when it returns true, clicking the backdrop,
+ * pressing Esc or the close button first asks for confirmation, so unsaved input
+ * is never dropped silently. Pages opt in per dialog; explicit footer buttons
+ * (cancel/save) keep their own semantics and are not guarded.
  */
-export function openDialog({ title, wide = false, drawer = false, build }) {
+export function openDialog({ title, wide = false, drawer = false, isDirty, build }) {
   return new Promise((resolve) => {
     const dialog = h('dialog', { class: (wide ? 'wide ' : '') + (drawer ? 'drawer' : ''), 'aria-label': title })
     let settled = false
@@ -191,14 +195,25 @@ export function openDialog({ title, wide = false, drawer = false, build }) {
       dialog.remove()
       resolve(value)
     }
+    const dismiss = () => {
+      if (settled) return
+      let dirty = false
+      try { dirty = typeof isDirty === 'function' && Boolean(isDirty()) } catch { dirty = false }
+      if (!dirty) { close(undefined); return }
+      void confirmAction({
+        title: t('放弃未保存的修改？'),
+        text: t('对话框中的内容还没有保存，关闭后将丢失'),
+        confirmLabel: t('放弃修改'),
+      }).then((confirmed) => { if (confirmed) close(undefined) })
+    }
     const { body, actions = [] } = build(close)
     append(dialog, [
-      h('header', { class: 'dialog-head' }, h('h2', {}, title), button('', { kind: 'ghost icon-only', iconName: 'x', title: t('关闭'), onclick: () => close(undefined) })),
+      h('header', { class: 'dialog-head' }, h('h2', {}, title), button('', { kind: 'ghost icon-only', iconName: 'x', title: t('关闭'), onclick: dismiss })),
       h('div', { class: 'dialog-body' }, body),
       actions.length > 0 && h('footer', { class: 'dialog-foot' }, actions),
     ])
-    dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(undefined) })
-    dialog.addEventListener('click', (event) => { if (event.target === dialog) close(undefined) })
+    dialog.addEventListener('cancel', (event) => { event.preventDefault(); dismiss() })
+    dialog.addEventListener('click', (event) => { if (event.target === dialog) dismiss() })
     document.body.append(dialog)
     dialog.showModal()
     // Start in the first field, not on the close button; keep toasts above this dialog.
@@ -225,16 +240,16 @@ export function confirmAction({ title, text, confirmLabel, typeToConfirm, danger
   }).then(Boolean)
 }
 
-/** Run an async action with its button busy, reporting failures as a toast. */
+/** Run an async action with its button busy (spinner via the `busy` class), reporting failures as a toast. */
 export async function busy(buttonNode, run) {
-  if (buttonNode) buttonNode.disabled = true
+  if (buttonNode) { buttonNode.disabled = true; buttonNode.classList.add('busy') }
   try {
     return await run()
   } catch (error) {
     toast(error.message, 'bad')
     return undefined
   } finally {
-    if (buttonNode) buttonNode.disabled = false
+    if (buttonNode) { buttonNode.disabled = false; buttonNode.classList.remove('busy') }
   }
 }
 

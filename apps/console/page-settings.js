@@ -1,4 +1,4 @@
-import { t, tf } from './i18n.js'
+import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
 import { badge, callout, copyButton, h, icon, pageHead, panel, tabs } from './ui.js'
 
@@ -34,9 +34,12 @@ const PLATFORMS = {
 
 export async function renderDistribution(ctx) {
   const personal = ctx.query.get('personal') === '1'
-  const [enrollment, joining] = await Promise.all([
+  const [enrollment, joining, users, identity, bindings] = await Promise.all([
     api('GET', '/admin/api/enrollment' + (personal ? '?personal=1' : '')),
     api('GET', '/admin/api/join-address'),
+    api('GET', '/admin/api/users'),
+    api('GET', '/admin/api/identity'),
+    api('GET', '/admin/api/bindings'),
   ])
   const platform = ctx.query.get('os') ?? 'macos'
   const here = (changes) => {
@@ -46,9 +49,19 @@ export async function renderDistribution(ctx) {
   }
   const chosen = PLATFORMS[platform] ?? PLATFORMS.macos
   const command = chosen.command('enrollment.json')
-  ctx.render([{ label: t('注册与分发') }], [
+
+  // Joining only helps when there is something to join into: people to sign in,
+  // a way to sign in, and an assigned profile waiting for them.
+  const gaps = []
+  if (!users.some(user => user.status === 'active')) gaps.push(h('a', { href: '#/members' }, t('在职成员')))
+  if (identity.signIn.length === 0) gaps.push(h('a', { href: '#/identity' }, t('登录方式')))
+  if (bindings.length === 0) gaps.push(h('a', { href: '#/profiles' }, t('已分配的场景包')))
+
+  const noticeText = tf('大家好：\n\n公司已开始使用 DSH Desktop Pro 作为工作 AI 助手，请按下面的步骤加入组织：\n\n1. 在电脑上安装并打开 DSH Desktop Pro。\n2. 打开「桌面设置 → 组织」，粘贴加入地址：\n   {address}\n3. 用公司账号登录。登录成功即加入组织，公司的模型、插件和 Skill 配置会自动下发到电脑。\n\n遇到问题请联系 IT。', { address: joining.address })
+
+  ctx.render([{ label: t('员工接入') }], [
     pageHead({
-      title: t('注册与分发'),
+      title: t('员工接入'),
       description: t('让员工电脑认识这个组织：把加入地址发给员工自己加入；或者把注册文件放进系统目录统一安装，员工打开 DSH Desktop Pro 时就只看到「使用企业账号登录」。'),
       actions: [h('a', { class: 'btn primary', href: '/admin/api/enrollment' + (personal ? '?personal=1' : ''), download: 'enrollment.json' }, icon('download'), t('下载 enrollment.json'))],
     }),
@@ -59,9 +72,17 @@ export async function renderDistribution(ctx) {
           description: t('没有 MDM 时，把下面的加入地址发给员工。员工在 DSH Desktop Pro 的「桌面设置 → 组织」里粘贴这个地址，用公司账号登录后就加入了组织。'),
           body: [
             h('div', { class: 'field' }, h('div', { class: 'label' }, t('加入地址')), h('div', { class: 'title-line' }, h('code', { class: 'mono' }, joining.address), copyButton(joining.address))),
+            gaps.length > 0 && h('div', { class: 'notice warn' }, icon('alert'), h('div', {},
+              t('员工现在加入还收不到配置：缺少'), gaps.flatMap((link, index) => (index === 0 ? [link] : [lang === 'en' ? ', ' : '、', link])), lang === 'en' ? '.' : '。')),
             h('p', { class: 'muted' }, t('地址末尾的校验码对应组织的签名公钥。客户端登录后会核对它，对不上就拒绝加入，所以内网用 HTTP 也不会被同网段的人冒充。请用企业微信、邮件等其他渠道发送，不要只靠这个服务端本身告诉员工。')),
             ...joining.secure ? [] : [callout('warn', t('服务地址是 HTTP：员工必须用带校验码的加入地址才能加入。登录令牌和组织下发的网关 Key 在内网里仍是明文传输，条件允许时请改用 HTTPS（内网 CA 也可以）。'))],
           ],
+        }),
+        panel({
+          title: t('通知员工'),
+          description: t('参考文案，加入地址已经填好。按公司情况改一改，用企业微信、邮件等渠道发给员工。'),
+          actions: [copyButton(noticeText)],
+          body: h('pre', { class: 'code notice-text' }, noticeText),
         }),
         panel({
           title: t('安装到员工电脑'),
@@ -74,7 +95,7 @@ export async function renderDistribution(ctx) {
         }),
         panel({
           title: t('员工能否改用个人模式'),
-          description: t('决定登录页上有没有「改用个人模式」。个人模式下员工用自己的模型 Key 和自己的数据目录，不受组织配置约束；组织的数据仍然单独保存，随时可以切回企业账号。'),
+          description: t('决定用这份文件注册的设备上，登录页有没有「改用个人模式」。个人模式下员工用自己的模型 Key 和自己的数据目录，不受组织配置约束；组织的数据仍然单独保存，随时可以切回企业账号。这不是全组织统一的设置，只写进本次下载的 enrollment.json：公司电脑下载「不允许」的文件，员工自带电脑下载「允许」的文件，按设备分别下发即可。'),
           body: [
             tabs([
               { id: 'no', label: t('不允许（公司电脑推荐）'), href: here({ personal: '0' }) },
@@ -82,7 +103,7 @@ export async function renderDistribution(ctx) {
             ], personal ? 'yes' : 'no'),
             h('p', { class: 'muted' }, personal
               ? t('下载的 enrollment.json 会带上 "allowPersonal": true。')
-              : t('员工只能使用企业账号登录，绕不开组织配置。')),
+              : t('用这份文件注册的设备，员工只能使用企业账号登录，绕不开组织配置。')),
           ],
         }),
         panel({ title: t('文件内容'), description: t('只有服务地址和组织公钥，不含任何密钥，可以放心分发。'), body: h('pre', { class: 'code' }, JSON.stringify(enrollment, null, 2)) })),

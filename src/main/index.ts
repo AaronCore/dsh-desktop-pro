@@ -2001,8 +2001,17 @@ async function enterpriseAction(action: unknown): Promise<{ ok: boolean; error?:
   if (!enterprise.active()) return { ok: false, error: 'not managed' }
   if (action === 'sync') {
     if (enterprise.source.kind !== 'server') return { ok: false, error: localeChinese() ? '文件模式的配置由 IT 放在本机，修改后重启客户端生效' : 'File-mode configuration is read at start-up; restart the client after IT updates it' }
-    await enterprise.checkNow()
-    return { ok: true }
+    const outcome = await enterprise.checkNow()
+    if (outcome === 'applied' || outcome === 'unchanged') return { ok: true }
+    // Every known problem, not just the first: the settings UI shows this in
+    // place of the list it paints from the status, so nothing may be dropped.
+    const known = enterprise.status().problems
+    return {
+      ok: false,
+      error: known.length > 0 ? known.join('；') : (localeChinese()
+        ? '企业配置没有完成同步。请检查网络或公司 VPN 后重试；如果仍然失败，请联系管理员/IT。'
+        : 'The organisation configuration did not finish synchronising. Check your network or company VPN and try again; if it still fails, contact your administrator/IT.'),
+    }
   }
   if (action === 'diagnostics') { await exportDiagnostics(); return { ok: true } }
   if (action === 'sign-out') { await signOutOfOrganisation(); return { ok: true } }
@@ -2028,17 +2037,18 @@ async function joinOrganisation(value: unknown): Promise<{ saved: boolean; error
       : check.checked
         ? (chinese ? '\n\n登录后会用加入地址里的校验码核对组织公钥。' : '\n\nAfter sign-in the organisation\'s keys are checked against the code in the join address.')
         : ''
-    const answer = await dialog.showMessageBox({
+    const answer = await showConfirmationDialog(mainWindow, {
       type: 'question',
-      buttons: [chinese ? '登录并加入' : 'Sign In and Join', chinese ? '取消' : 'Cancel'],
-      defaultId: 0,
-      cancelId: 1,
+      title: 'DSH Desktop Pro',
+      buttons: [chinese ? '取消' : 'Cancel', chinese ? '登录并加入' : 'Sign In and Join'],
+      defaultId: 1,
+      cancelId: 0,
       message: chinese ? '加入 ' + organization + '？' : 'Join ' + organization + '?',
       detail: (chinese
         ? '会在浏览器里打开 ' + host + ' 的登录页，用你的公司账号登录。登录成功后客户端重启，改用组织配置的模型、插件和工具权限；组织的数据和你个人的 ~/.dsh 分开存放。之后可以随时在桌面设置里离开。'
         : 'Your browser opens the sign-in page at ' + host + ' for your organisation account. After you sign in, the client restarts with the models, plugins and tool permissions your organisation set up; its data is kept apart from your personal ~/.dsh. You can leave any time from Desktop settings.') + extra,
-    })
-    return answer.response === 0
+    }, chinese, { icon: WINDOW_ICON_PNG, backgroundColor: windowBackgroundColor() })
+    return answer === 1
   })
   if (!result.ok) return { saved: false, ...result.error !== undefined && { error: result.error } }
   restartApp()
@@ -2053,11 +2063,11 @@ async function enterpriseSkills(): Promise<{ ok: boolean; skills?: unknown; erro
   }
 }
 
-async function setEnterpriseSkill(value: unknown): Promise<{ saved: boolean; error?: string; skills?: unknown }> {
+async function setEnterpriseSkill(value: unknown): Promise<{ saved: boolean; error?: string; skills?: unknown; synced?: boolean }> {
   const request = value !== null && typeof value === 'object' ? value as { id?: unknown; installed?: unknown } : {}
   if (typeof request.id !== 'string' || typeof request.installed !== 'boolean') return { saved: false, error: 'invalid request' }
   try {
-    return { saved: true, skills: await enterprise.setCompanySkill(request.id, request.installed) }
+    return { saved: true, ...await enterprise.setCompanySkill(request.id, request.installed) }
   } catch (error) {
     return { saved: false, error: error instanceof Error ? error.message : String(error) }
   }
@@ -2073,19 +2083,20 @@ async function switchPersonalMode(personal: boolean, confirm = true): Promise<vo
   if (organization === undefined) return
   const chinese = localeChinese()
   if (confirm) {
-    const answer = await dialog.showMessageBox({
+    const answer = await showConfirmationDialog(mainWindow, {
       type: 'question',
-      buttons: personal ? [chinese ? '改用个人模式' : 'Use Personal Mode', chinese ? '取消' : 'Cancel'] : [chinese ? '切换并登录' : 'Switch and Sign In', chinese ? '取消' : 'Cancel'],
-      defaultId: 0,
-      cancelId: 1,
+      title: 'DSH Desktop Pro',
+      buttons: personal ? [chinese ? '取消' : 'Cancel', chinese ? '改用个人模式' : 'Use Personal Mode'] : [chinese ? '取消' : 'Cancel', chinese ? '切换并登录' : 'Switch and Sign In'],
+      defaultId: 1,
+      cancelId: 0,
       message: personal
         ? (chinese ? '改用个人模式？' : 'Use personal mode?')
         : (chinese ? '使用 ' + organization + ' 账号登录？' : 'Sign in to ' + organization + '?'),
       detail: personal
         ? (chinese ? '客户端会重启，之后使用你自己的模型 Key 和个人数据目录，不再应用组织配置。组织的会话和配置原样保留，随时可以从托盘菜单或桌面设置切回来。' : 'The client restarts and uses your own model key and personal data directory, without the organisation configuration. The organisation\'s sessions and configuration are kept; switch back any time from the tray or Desktop settings.')
         : (chinese ? '客户端会重启并回到企业账号。你的个人会话和设置原样保留。' : 'The client restarts with your organisation account. Your personal sessions and settings are kept.'),
-    })
-    if (answer.response !== 0) return
+    }, chinese, { icon: WINDOW_ICON_PNG, backgroundColor: windowBackgroundColor() })
+    if (answer !== 1) return
   }
   if (await enterprise.choosePersonal(personal)) restartApp()
 }
@@ -2095,24 +2106,26 @@ async function signOutOfOrganisation(): Promise<void> {
   const status = enterprise.status()
   const leaving = status.joined === true
   const organization = status.organization ?? status.available ?? ''
-  const answer = await dialog.showMessageBox(leaving ? {
+  const answer = await showConfirmationDialog(mainWindow, leaving ? {
     type: 'warning',
-    buttons: [chinese ? '离开' : 'Leave', chinese ? '取消' : 'Cancel'],
-    defaultId: 1,
-    cancelId: 1,
+    title: 'DSH Desktop Pro',
+    buttons: [chinese ? '取消' : 'Cancel', chinese ? '离开' : 'Leave'],
+    defaultId: 0,
+    cancelId: 0,
     message: chinese ? '离开 ' + organization + '？' : 'Leave ' + organization + '?',
     detail: chinese
       ? '会退出企业账号，移除组织下发的模型凭据、插件配置和 Skill，并重启客户端回到个人使用。组织的会话记录保留在这台电脑上；以后可以在桌面设置里重新加入。'
       : 'This signs you out, removes the organisation\'s model credentials, plugin settings and skills, and restarts the client for personal use. The organisation\'s sessions stay on this computer; you can join again from Desktop settings.',
   } : {
     type: 'warning',
-    buttons: [chinese ? '退出登录' : 'Sign Out', chinese ? '取消' : 'Cancel'],
-    defaultId: 1,
-    cancelId: 1,
+    title: 'DSH Desktop Pro',
+    buttons: [chinese ? '取消' : 'Cancel', chinese ? '退出登录' : 'Sign Out'],
+    defaultId: 0,
+    cancelId: 0,
     message: chinese ? '退出企业账号？' : 'Sign out of your organisation account?',
     detail: chinese ? '会移除组织下发的模型凭据、插件配置和 Skill，并重启客户端。你的会话记录保留。' : 'This removes the organisation\'s model credentials, plugin settings and skills, then restarts the client. Your sessions are kept.',
-  })
-  if (answer.response !== 0) return
+  }, chinese, { icon: WINDOW_ICON_PNG, backgroundColor: windowBackgroundColor() })
+  if (answer !== 1) return
   await enterprise.signOut()
   restartApp()
 }

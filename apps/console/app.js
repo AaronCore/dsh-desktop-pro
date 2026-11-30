@@ -28,7 +28,7 @@ const NAV = [
   { group: t('人员与组织'), items: [
     { href: '#/members', label: t('成员'), icon: 'people', count: () => counts.members },
     { href: '#/departments', label: t('部门'), icon: 'tree' },
-    { href: '#/identity', label: t('身份源'), icon: 'key' },
+    { href: '#/identity', label: t('登录方式'), icon: 'key' },
   ] },
   { group: t('配置'), items: [
     { href: '#/profiles', label: t('场景包'), icon: 'layers', count: () => counts.profiles },
@@ -47,7 +47,7 @@ const NAV = [
     { href: '#/devices', label: t('设备'), icon: 'device', count: () => counts.devices },
     { href: '#/audit', label: t('审计日志'), icon: 'shield' },
   ] },
-  { group: t('分发'), items: [{ href: '#/distribution', label: t('注册与分发'), icon: 'download' }] },
+  { group: t('分发'), items: [{ href: '#/distribution', label: t('员工接入'), icon: 'download' }] },
 ]
 
 const ROUTES = [
@@ -79,7 +79,7 @@ function shell(crumbs, content) {
     if (menuHost.firstChild) { menuHost.replaceChildren(); return }
     const menu = h('div', { class: 'menu', role: 'menu' },
       h('div', { class: 'menu-head' }, h('div', { class: 'cell-title' }, displayName()), h('div', { class: 'cell-sub' }, ROLE_LABEL[me.role] ?? me.role)),
-      h('a', { href: '#/distribution', role: 'menuitem', onclick: () => menuHost.replaceChildren() }, icon('download'), t('注册与分发')),
+      h('a', { href: '#/distribution', role: 'menuitem', onclick: () => menuHost.replaceChildren() }, icon('download'), t('员工接入')),
       h('button', { role: 'menuitem', onclick: async () => { await api('POST', '/admin/api/logout'); history.replaceState(null, '', location.pathname); location.reload() } }, icon('logout'), t('退出登录')))
     menuHost.replaceChildren(menu)
     document.addEventListener('click', function away(click) {
@@ -183,7 +183,7 @@ window.addEventListener('hashchange', () => {
 })
 window.addEventListener('beforeunload', (event) => { if (dirty) event.preventDefault() })
 
-function login() {
+async function login() {
   const token = h('input', { type: 'password', autocomplete: 'off', id: 'bootstrap-token' })
   const error = h('div', { class: 'error', role: 'alert' })
   const submit = async (event) => {
@@ -195,16 +195,22 @@ function login() {
       error.textContent = failure.status === 401 ? t('令牌不正确。') : failure.message
     }
   }
+  // The token only matters before the first administrator exists, so the
+  // server says whether setup is still open and the section starts expanded
+  // exactly then. An older server without the endpoint answers 404: collapsed.
+  let setupOpen = false
+  try { setupOpen = (await api('GET', '/admin/api/bootstrap'))?.open === true } catch { setupOpen = false }
   root.replaceChildren(h('main', { class: 'login' }, h('div', { class: 'login-card' },
     h('div', { class: 'login-top' }, h('img', { class: 'brand-mark', src: '/console/logo.svg', alt: '' }), languageSwitch()),
     h('h1', {}, t('登录 DSH Desktop Pro 控制台')),
     h('p', {}, t('管理员和审计员使用企业账号登录。')),
     h('a', { class: 'btn primary wide', href: '/admin/login' }, t('使用企业账号登录')),
-    h('details', {},
+    h('details', { open: setupOpen ? true : null },
       h('summary', {}, t('还没有管理员？使用初始管理员令牌')),
       h('form', { onsubmit: submit },
+        h('p', { class: 'help login-guide' }, t('首次使用：先用令牌登录，然后创建管理员账号。')),
         h('div', { class: 'field' }, h('label', { for: 'bootstrap-token' }, t('初始管理员令牌')), token,
-          h('div', { class: 'help' }, t('部署时设置的 DSH_BOOTSTRAP_TOKEN。建好管理员后，请从服务端配置里删除它。')), error),
+          h('div', { class: 'help' }, t('部署时生成的初始令牌，保存在服务端的环境变量里，查看方式见服务端文档。请确认管理员能登录后，再从服务端配置里删除它。')), error),
         button(t('用令牌登录'), { type: 'submit', kind: 'wide' }))))))
 }
 

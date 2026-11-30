@@ -16,9 +16,11 @@
  * that kills the app by name leaves the child running, and the updated app
  * then starts a second writer against the same DSH_HOME.
  *
- * Complete records are advisory and self-healing. Unfinished reservations
- * block a successor until the user verifies there are no surviving writers.
- * A child that neither answers nor
+ * Complete records are advisory and self-healing. Unfinished launch
+ * reservations block a successor because the child's pid was never recorded;
+ * interrupted shutdowns are settled against the serving origin, process
+ * identity and spawn shape before a successor decides. A child that neither
+ * answers nor
  * exists is cleared rather than obeyed, so a crashed client cannot wedge the
  * next start. It is written through a temporary file and renamed, because a
  * torn read would parse as "no runtime" — the one wrong answer that costs
@@ -48,13 +50,17 @@ export function retryRuntimeLockRename(
   }
 }
 
+export type RuntimeLockPendingPhase = 'launch' | 'shutdown'
+
 /** One managed runtime, as the next start needs to reason about it. */
 export interface RuntimeLock {
-  /** The `dsh web` child this client spawned. */
-  /** A persisted startup or shutdown reservation; unresolved reservations block a successor. */
+  /** A persisted startup or shutdown reservation. */
   launchPending?: boolean
+  pendingPhase?: RuntimeLockPendingPhase
   /** OS process creation identity captured while holding the child handle. */
   processIdentity?: string
+  /** True when the recorded pid is a shell wrapper rather than the harness process itself. */
+  shellWrapper?: boolean
   childPid: number
   /** The client that spawned it; informational, for diagnosing a survivor. */
   desktopPid: number
@@ -95,7 +101,9 @@ export function readRuntimeLock(home: string): RuntimeLock | undefined {
     return {
       childPid: Number(parsed.childPid),
       ...parsed.launchPending === true && { launchPending: true },
+      ...(parsed.pendingPhase === 'launch' || parsed.pendingPhase === 'shutdown') && { pendingPhase: parsed.pendingPhase },
       ...typeof parsed.processIdentity === 'string' && { processIdentity: parsed.processIdentity },
+      ...typeof parsed.shellWrapper === 'boolean' && { shellWrapper: parsed.shellWrapper },
       desktopPid: Number(parsed.desktopPid ?? 0),
       startedAt: Number(parsed.startedAt ?? 0),
       ...typeof parsed.url === 'string' && parsed.url !== '' && { url: parsed.url },
@@ -120,6 +128,21 @@ export function writeRuntimeLock(home: string, lock: RuntimeLock): void {
     try { unlinkSync(temporary) } catch { /* nothing to clean up */ }
     throw new Error('Could not persist the local runtime record: ' + describe(error))
   }
+}
+
+export function runtimeLockPendingPhase(lock: RuntimeLock): RuntimeLockPendingPhase | undefined {
+  if (lock.launchPending !== true) return undefined
+  if (lock.pendingPhase !== undefined) return lock.pendingPhase
+  return lock.desktopPid > 0 && lock.childPid !== lock.desktopPid ? 'shutdown' : 'launch'
+}
+
+export function clearRuntimeLockPending(home: string, childPid: number): void {
+  const lock = readRuntimeLock(home)
+  if (lock?.childPid !== childPid || lock.launchPending !== true) return
+  const settled = { ...lock }
+  Reflect.deleteProperty(settled, 'launchPending')
+  Reflect.deleteProperty(settled, 'pendingPhase')
+  writeRuntimeLock(home, settled)
 }
 
 /**

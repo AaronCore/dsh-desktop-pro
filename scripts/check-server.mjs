@@ -12,13 +12,14 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { API, keyFingerprint, normalizeKeyFingerprint, validateEnrollment, verifyDocument } from '@dsh-desktop-pro/protocol'
 import { createApp } from '../apps/server/src/app.ts'
 import { loadConfig } from '../apps/server/src/config.ts'
 import { openDb } from '../apps/server/src/db.ts'
-import { PLAIN_CODEC, ServerSession, SessionError } from '../src/main/enterprise/server-session.ts'
+import { discoverServer, PLAIN_CODEC, ServerSession, SessionError } from '../src/main/enterprise/server-session.ts'
 import { createEnterpriseController, parseJoinAddress } from '../src/main/enterprise/controller.ts'
 
 const work = mkdtempSync(join(tmpdir(), 'dsh-server-check-'))
@@ -64,6 +65,7 @@ async function admin(method, path, body, cookie = consoleCookie) {
   return { status: response.status, body: text.startsWith('{') || text.startsWith('[') ? JSON.parse(text) : text }
 }
 
+const callbackPages = []
 /** The person's browser: show the chooser, submit the development login, follow to the loopback. */
 function browserFor(email) {
   return async (url) => {
@@ -72,7 +74,10 @@ function browserFor(email) {
     assert.ok(flow, 'the sign-in page offers the development login')
     const submitted = await fetch(base + '/v1/auth/dev', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ flow, email }) })
     if (submitted.status !== 302) return
-    await fetch(submitted.headers.get('location'))
+    // Keep the streamed callback document: the first part must be a progress
+    // page, while the completion script is appended only after enrolment.
+    const callback = await fetch(submitted.headers.get('location'))
+    callbackPages.push(callback.text().catch(() => ''))
   }
 }
 
@@ -115,6 +120,10 @@ try {
   assert.match(invalid.body.message, /\$\.tools\.deny\[0\]/)
   await admin('POST', '/admin/api/bindings', { profileId: company.id, targetType: 'tenant' })
   await admin('POST', '/admin/api/bindings', { profileId: financeProfile.id, targetType: 'department', targetId: finance.id })
+  // The console's list pages need every profile's current spec; the list
+  // endpoint carries it so they do not fetch each profile in turn.
+  const listed = (await admin('GET', '/admin/api/profiles')).body
+  assert.equal(listed.find(row => row.id === company.id)?.spec?.tools?.deny?.[0], 'bash', 'the profile list carries the current spec')
   console.log('✓ administration: CSV import with department tree, validated profiles and bindings')
 
   const enrollment = validateEnrollment((await admin('GET', '/admin/api/enrollment')).body)
@@ -124,6 +133,43 @@ try {
   // ---- sign-in and the document ----
   const session = client('alice@acme.example', enrollment.value, 'alice')
   await session.signIn()
+  const callbackPage = await (callbackPages[0] ?? '')
+  const progressAt = callbackPage.indexOf('Finishing sign-in')
+  assert.ok(progressAt >= 0, 'the callback first tells the person sign-in is still finishing')
+  assert.ok(callbackPage.indexOf('Signed in') > progressAt, 'the success copy is appended only after token exchange and enrollment')
+  // A callback reaching the loopback server after the sign-in timed out must
+  // not hang on the progress page: the settled failure page answers at once.
+  {
+    let lateAuthorize
+    const late = new ServerSession({
+      enrollment: enrollment.value, home: join(work, 'late'), secrets: PLAIN_CODEC,
+      openBrowser: (url) => { lateAuthorize = url }, clientVersion: '1.0.0', signInTimeoutMs: 250,
+    })
+    const outcome = late.signIn().then(() => undefined, (error) => error)
+    while (lateAuthorize === undefined) await new Promise(resolve => setTimeout(resolve, 10))
+    const authorizeUrl = new URL(lateAuthorize)
+    const redirect = new URL(authorizeUrl.searchParams.get('redirect_uri'))
+    const socket = net.connect(Number(redirect.port), '127.0.0.1')
+    await new Promise(resolve => socket.once('connect', resolve))
+    // The browser connects and starts its request before the timeout, but the
+    // head only completes after it — the connection is already established when
+    // the loopback server starts closing.
+    socket.write('GET /callback?code=late&state=' + authorizeUrl.searchParams.get('state') + ' HTTP/1.1\r\nHost: 127.0.0.1\r\n')
+    const lateError = await outcome
+    assert.ok(lateError instanceof SessionError && lateError.kind === 'cancelled', 'the sign-in times out')
+    socket.write('\r\n')
+    const chunks = []
+    socket.on('data', chunk => chunks.push(chunk))
+    const deadline = Date.now() + 3000
+    let latePage = ''
+    while (Date.now() < deadline && !latePage.includes('</html>')) {
+      latePage = Buffer.concat(chunks).toString('utf8')
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    socket.destroy()
+    assert.ok(latePage.includes('</html>'), 'the late callback response finishes instead of hanging')
+    assert.ok(latePage.includes('Sign-in did not complete'), 'the late callback gets the failure page, not progress')
+  }
   assert.equal(session.user().email, 'alice@acme.example')
   assert.ok(session.deviceId())
   const state = await session.fetchDesiredState()
@@ -153,6 +199,8 @@ try {
   assert.deepEqual(parseJoinAddress('  '), { problem: 'empty' })
   assert.equal(normalizeKeyFingerprint(keyFingerprint(enrollment.value.keys)), keyFingerprint(enrollment.value.keys))
   assert.equal(keyFingerprint([...enrollment.value.keys].reverse()), keyFingerprint(enrollment.value.keys), 'the code does not depend on key order')
+  await assert.rejects(discoverServer('http://127.0.0.1:1', fetch, () => true), error => error instanceof SessionError && error.message.includes('管理员/IT') && error.message.includes('公司 VPN'))
+  await assert.rejects(discoverServer('http://127.0.0.1:1', fetch, () => false), error => error instanceof SessionError && error.message.includes('administrator/IT') && error.message.includes('company VPN'))
 
   const bob = await (async () => { const s = client('bob@acme.example', enrollment.value, 'bob'); await s.signIn(); return s.fetchDesiredState() })()
   assert.deepEqual(bob.tools.deny, ['bash'], 'another department does not receive Finance settings')
@@ -276,11 +324,14 @@ try {
   console.log('✓ the bootstrap token opens a short session, never sits in a cookie, and closes once an administrator signs in')
   // ---- joining from the client's settings, as a new member ----
   assert.equal((await admin('POST', '/admin/api/users', { name: 'Jo', email: 'jo@acme.example' }, adaCookie)).status, 200)
+  assert.equal((await admin('PUT', '/admin/api/skills/review', { title: 'Review', distribution: 'optional', files: { 'SKILL.md': '# Review\n' } }, adaCookie)).status, 200)
   const joinHome = join(work, 'join-client')
   const noSystem = join(work, 'join-system')
   mkdirSync(noSystem)
+  const policyPlugin = join(work, 'policy-plugin.mjs')
+  writeFileSync(policyPlugin, 'export default {}\n')
   const controllerFor = (managedDir = noSystem, email = 'jo@acme.example') => createEnterpriseController({
-    clientHome: joinHome, managedDir, clientVersion: '1.0.0', chinese: () => false, policyPluginPath: () => undefined,
+    clientHome: joinHome, managedDir, clientVersion: '1.0.0', chinese: () => false, policyPluginPath: () => policyPlugin,
     secrets: () => PLAIN_CODEC, openBrowser: browserFor(email), runPluginCommand: async () => ({ ok: true }),
     dshVersion: () => undefined, log: () => {},
   })
@@ -309,6 +360,24 @@ try {
   assert.equal(member.status().joined, true)
   assert.equal(member.status().personalAllowed, true, 'someone who joined can always step back to personal use')
   assert.deepEqual(await member.prepare(false), { kind: 'ready' }, 'the restart after joining needs no second sign-in')
+
+  // A saved skill subscription is not "ready" until the same revision has
+  // applied cleanly. A conflicted first pass therefore reports pending; after
+  // the conflict is removed, the unchanged revision is retried rather than
+  // waiting for an unrelated organisational edit.
+  member.startPolling(() => {})
+  const reviewDir = join(joinHome, 'enterprise', 'dsh', 'skills', 'review')
+  mkdirSync(reviewDir, { recursive: true })
+  writeFileSync(join(reviewDir, 'SKILL.md'), 'my own review\n')
+  const firstSkill = await member.setCompanySkill('review', true)
+  assert.equal(firstSkill.synced, false, 'a partially applied skill is only saved, not ready')
+  assert.match(member.status().problems.join('\n'), /same name already exists/)
+  rmSync(reviewDir, { recursive: true, force: true })
+  const retriedSkill = await member.setCompanySkill('review', true)
+  assert.equal(retriedSkill.synced, true, 'the unchanged revision is retried and can become ready')
+  assert.equal(readFileSync(join(reviewDir, 'SKILL.md'), 'utf8'), '# Review\n')
+  member.stop()
+
   const itManaged = join(work, 'join-it')
   mkdirSync(itManaged)
   writeFileSync(join(itManaged, 'enrollment.json'), JSON.stringify({ ...enrollment.value, organization: { id: 'other', name: 'Other' } }))

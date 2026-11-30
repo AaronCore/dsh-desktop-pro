@@ -64,16 +64,33 @@ export function planPluginSync(state: DesiredState, dshHome: string): PluginPlan
 
 export type PluginCommandRunner = (args: string[]) => Promise<{ ok: boolean; output: string }>
 
+export interface PluginSyncCopy {
+  /** Employee-facing problem copy follows the host UI language. */
+  chinese?(): boolean
+}
+
+function zh(copy: PluginSyncCopy, chineseText: string, englishText: string): string {
+  return copy.chinese?.() === true ? chineseText : englishText
+}
+
 /** Run the plan; every step is attempted and failures are returned as problems. */
-export async function runPluginSync(plan: PluginPlan, run: PluginCommandRunner): Promise<string[]> {
+export async function runPluginSync(plan: PluginPlan, run: PluginCommandRunner, copy: PluginSyncCopy = {}): Promise<string[]> {
   const problems: string[] = []
   if (plan.remove.length > 0) {
     const result = await run(['plugin', '--profile', WEB_PROFILE, 'remove', ...plan.remove])
-    if (!result.ok) problems.push('could not remove blocked plugins ' + plan.remove.join(', ') + ': ' + result.output.slice(-400))
+    if (!result.ok) {
+      problems.push(zh(copy,
+        '无法移除组织禁用的插件（' + plan.remove.join(', ') + '）。客户端会稍后重试；如果仍然失败，请联系管理员/IT。（could not remove blocked plugins: ' + result.output.slice(-400) + '）',
+        'The plugins blocked by your organisation could not be removed (' + plan.remove.join(', ') + '). The client will retry; if this keeps happening, contact your administrator/IT. (could not remove blocked plugins: ' + result.output.slice(-400) + ')'))
+    }
   }
   for (const plugin of plan.install) {
     const result = await run(['plugin', '--profile', WEB_PROFILE, 'add', plugin.spec])
-    if (!result.ok) problems.push('could not install ' + plugin.spec + ': ' + result.output.slice(-400))
+    if (!result.ok) {
+      problems.push(zh(copy,
+        '无法安装组织要求的插件（' + plugin.spec + '）。客户端会稍后重试；如果仍然失败，请联系管理员/IT。（could not install ' + plugin.spec + ': ' + result.output.slice(-400) + '）',
+        'A plugin required by your organisation could not be installed (' + plugin.spec + '). The client will retry; if this keeps happening, contact your administrator/IT. (could not install ' + plugin.spec + ': ' + result.output.slice(-400) + ')'))
+    }
   }
   return problems
 }
