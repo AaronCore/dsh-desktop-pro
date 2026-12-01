@@ -27,7 +27,7 @@ jobs:
           - os: ubuntu-latest
           - os: windows-latest
             runtime_target: win32-x64
-          - os: macos-15
+          - os: macos-26
             runtime_target: darwin-arm64
 
     # 每个平台只安装和构建一次；桌面平台追加 Electron 和闭包检查。
@@ -356,7 +356,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             arch: arm64
             runtime_target: darwin-arm64
           - os: macos-15-intel
