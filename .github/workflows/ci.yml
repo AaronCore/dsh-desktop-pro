@@ -359,7 +359,7 @@ jobs:
           - os: macos-26
             arch: arm64
             runtime_target: darwin-arm64
-          - os: macos-15-intel
+          - os: macos-26-intel
             arch: x64
             runtime_target: darwin-x64
     timeout-minutes: 45
