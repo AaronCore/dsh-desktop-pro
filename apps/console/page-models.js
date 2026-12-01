@@ -4,6 +4,7 @@ import { api } from './api.js'
 import { compact, price } from './format.js'
 import { parsePastedConfig } from './paste.js'
 import { findPresetByUrl, guessModelSpec, PRESET_GROUPS, presetText, PROVIDER_PRESETS } from './presets.js'
+import { addModelToSpec, addResourceToProfileDialog, createProfileDialog } from './page-profiles.js'
 import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, pageHead, panel, searchBox, select, table, tabs, toast } from './ui.js'
 
 const TAGS = [['reasoning', t('推理')], ['vision', t('看图')], ['code', t('编程')], ['fast', t('快速')], ['long', t('长上下文')]]
@@ -43,6 +44,35 @@ export async function render(ctx) {
   })
 
   const gwKind = ctx.me.gateway
+  const enabledModels = catalog.models.filter(model => model.enabled)
+  const unlinkedModels = enabledModels.filter(model => (referencedBy.get(model.id)?.length ?? 0) === 0)
+  const addModelToProfile = (model) => addResourceToProfileDialog(ctx, {
+    title: tf('将「{name}」加入场景包', { name: model.name }),
+    summary: t('模型加入场景包并分配给成员后，员工即可通过公司模型网关使用它。'),
+    note: 'add model ' + model.id,
+    alreadyIn: spec => Object.values(spec.models?.providers ?? {}).some(route => (route.models ?? []).some(item => item.id === model.id)),
+    apply: spec => addModelToSpec(ctx, spec, model),
+    createExtra: { presetModels: [model.id], summary: tf('已预选模型「{name}」，可在下方调整。', { name: model.name }) },
+  })
+  const nextStepBanner = writable && gwKind === 'direct' && enabledModels.length > 0 && unlinkedModels.length > 0 && h('div', { class: 'flow-banner' },
+    h('div', { class: 'flow-banner-text' },
+      h('div', { class: 'flow-banner-title' }, profileList.length === 0
+        ? tf('已启用 {n} 个模型，尚未创建场景包', { n: enabledModels.length })
+        : tf('有 {n} 个已启用模型尚未加入任何场景包', { n: unlinkedModels.length })),
+      h('div', { class: 'flow-banner-sub' }, t('模型目录中的模型不会自动下发——加入场景包并分配给全员或部门后，员工客户端才会收到。'))),
+    h('div', { class: 'flow-banner-actions' }, profileList.length === 0
+      ? button(t('一键创建并分配场景包'), { kind: 'small primary', iconName: 'layers', onclick: () => createProfileDialog(ctx, false, { initialName: t('通用办公'), presetModels: enabledModels.map(model => model.id) }) })
+      : [
+        button(t('全部加入场景包'), { kind: 'small primary', iconName: 'layers', onclick: () => addResourceToProfileDialog(ctx, {
+          title: tf('将 {n} 个未分配模型加入场景包', { n: unlinkedModels.length }),
+          summary: tf('将加入：{names}', { names: unlinkedModels.map(model => model.name).join('、') }),
+          note: 'add models: ' + unlinkedModels.map(model => model.id).join(', '),
+          alreadyIn: spec => unlinkedModels.every(model => Object.values(spec.models?.providers ?? {}).some(route => (route.models ?? []).some(item => item.id === model.id))),
+          apply: spec => { for (const model of unlinkedModels) addModelToSpec(ctx, spec, model) },
+          createExtra: { presetModels: unlinkedModels.map(model => model.id) },
+        }) }),
+        h('a', { class: 'btn small', href: '#/profiles' }, t('管理场景包')),
+      ]))
   ctx.render([{ label: t('模型与网关') }], [
     pageHead({
       title: t('模型与网关'),
@@ -58,6 +88,7 @@ export async function render(ctx) {
       { id: 'gateway', label: t('网关与路由'), href: '#/gateway' },
     ], 'models'),
     ctx.me.gateway !== 'direct' && callout('warn', t('模型目录仅对内置网关生效（DSH_GATEWAY=direct）')),
+    nextStepBanner,
     panel({
       title: t('模型服务商'),
       description: t('支持官方厂商预设或粘贴 curl / .env / JSON 自动识别，API Key 加密存储于服务端'),
@@ -96,6 +127,7 @@ export async function render(ctx) {
         { label: t('上下文'), className: 'num', cell: model => (model.contextWindow ? compact(model.contextWindow) : '—') },
         { label: t('状态'), cell: model => badge(model.enabled ? t('启用') : t('已停用'), model.enabled ? 'ok' : '') },
         { label: '', className: 'right', cell: model => writable && h('div', { class: 'row-actions' },
+          gwKind === 'direct' && model.enabled && button(t('加入场景包'), { kind: 'small ghost', onclick: () => addModelToProfile(model) }),
           button(t('修改'), { kind: 'small ghost', onclick: () => modelDialog(ctx, catalog, model) }),
           button(model.enabled ? t('停用') : t('启用'), { kind: 'small ghost', onclick: (event) => toggle(model, event.currentTarget) }),
           button(t('删除'), { kind: 'small ghost', onclick: () => removeModel(model) })) },

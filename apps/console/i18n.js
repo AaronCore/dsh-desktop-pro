@@ -12,8 +12,13 @@ function initial() {
   return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en'
 }
 
+function syncLangCookie(code) {
+  try { document.cookie = 'dsh_lang=' + code + '; Path=/; SameSite=Lax' } catch { /* cookie unavailable */ }
+}
+
 export const lang = initial()
 document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
+syncLangCookie(lang)
 
 /** A Chinese source string in the current language. */
 export function t(text) {
@@ -27,5 +32,6 @@ export function tf(template, values) {
 
 export function setLang(next) {
   try { localStorage.setItem(STORAGE_KEY, next) } catch { /* the reload still applies it for this visit */ }
+  syncLangCookie(next)
   location.reload()
 }

@@ -12,8 +12,9 @@ import { escapeHtml } from './http.ts'
 
 export type PageLanguage = 'zh' | 'en'
 
-/** Chinese when the browser prefers it, English otherwise. */
-export function pageLanguage(acceptLanguage: string | string[] | undefined): PageLanguage {
+/** Chinese when preferred or the browser prefers it, English otherwise. */
+export function pageLanguage(acceptLanguage: string | string[] | undefined, preferred?: string | null): PageLanguage {
+  if (preferred === 'zh' || preferred === 'en') return preferred
   const first = String(Array.isArray(acceptLanguage) ? acceptLanguage[0] : acceptLanguage ?? '').split(',')[0]?.trim().toLowerCase() ?? ''
   return first.startsWith('zh') ? 'zh' : 'en'
 }
@@ -64,9 +65,13 @@ const STYLE = ':root{color-scheme:light dark;--dsw-font-family:-apple-system,Bli
   + '@media(hover:hover){.button:hover,button:hover{background:var(--dsw-alias-button-primary-hover)}}'
   + '.button:active,button:active{opacity:.9}'
   + '.button:focus-visible,button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}'
-  + 'button.secondary{background:transparent;color:var(--dsw-alias-label-primary);font-weight:400;box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l3)}'
-  + '@media(hover:hover){button.secondary:hover{background:var(--dsw-alias-interactive-bg-hover)}}'
-  + 'button.secondary:active{background:var(--dsw-alias-interactive-bg-active);opacity:1}'
+  + '.button.secondary,button.secondary{background:transparent;color:var(--dsw-alias-label-primary);font-weight:400;box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l3)}'
+  + '@media(hover:hover){.button.secondary:hover,button.secondary:hover{background:var(--dsw-alias-interactive-bg-hover)}}'
+  + '.button.secondary:active,button.secondary:active{background:var(--dsw-alias-interactive-bg-active);opacity:1}'
+  + '.actions{margin-top:20px;display:grid;gap:8px}'
+  + '.back-row{margin-top:16px;padding-top:14px;border-top:.5px solid var(--dsw-alias-border-l2);text-align:center}'
+  + '.back-link{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);text-decoration:none}'
+  + '@media(hover:hover){.back-link:hover{color:var(--dsw-alias-label-primary);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px}}'
   + '.or{display:flex;align-items:center;gap:12px;margin:20px 0 14px;font-size:12px;color:var(--dsw-alias-label-caption)}.or::before,.or::after{content:"";flex:1;height:.5px;background:var(--dsw-alias-border-l2)}'
   + '.dev-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px;line-height:20px;font-weight:500}'
   + '.chip{font-size:11px;line-height:17px;font-weight:500;padding:1px 8px;border-radius:999px;corner-shape:round;color:var(--dsw-alias-state-warn-label);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent)}'
@@ -122,19 +127,30 @@ export function signInPage(options: SignInPageOptions): string {
     ? t('登录管理控制台', 'Sign in to console')
     : t('登录 ' + orgName, 'Sign in to ' + orgName)
   const lead = forConsole
-    ? t('仅限管理员与审计员', 'Administrators and auditors only')
+    ? t(orgName + ' · 仅限管理员与审计员', orgName + ' · Administrators and auditors only')
     : t('使用企业账号登录，自动应用组织配置', 'Sign in with your company account to apply organisation settings')
+  const back = forConsole
+    ? '<div class="back-row"><a class="back-link" href="/console/">' + escapeHtml(t('← 返回控制台登录', '← Back to console sign-in')) + '</a></div>'
+    : ''
   return page(options.lang, heading,
     '<div class="identity">' + MARK + DOTS + '<span class="tile tile-org" aria-hidden="true">' + escapeHtml(monogram(orgName)) + '</span></div>'
     + '<h1>' + escapeHtml(heading) + '</h1><p class="lead">' + escapeHtml(lead) + '</p>'
-    + (buttons !== '' ? '<div class="methods">' + buttons + '</div>' : '') + dev + none,
+    + (buttons !== '' ? '<div class="methods">' + buttons + '</div>' : '') + dev + none + back,
     options.host)
 }
 
+export interface MessageAction {
+  label: string
+  href: string
+  primary?: boolean
+}
+
 /** A short notice when a browser step cannot go on. */
-export function messagePage(lang: PageLanguage, title: string, message: string, host = ''): string {
+export function messagePage(lang: PageLanguage, title: string, message: string, host = '', actions: readonly MessageAction[] = []): string {
+  const buttons = actions.length === 0 ? '' : '<div class="actions">' + actions.map(action =>
+    '<a class="button' + (action.primary ? '' : ' secondary') + '" href="' + escapeHtml(action.href) + '">' + escapeHtml(action.label) + '</a>').join('') + '</div>'
   return page(lang, title,
     '<div class="identity"><span class="tile tile-alert">' + ALERT + '</span></div>'
-    + '<h1>' + escapeHtml(title) + '</h1><p class="lead">' + escapeHtml(message) + '</p>',
+    + '<h1>' + escapeHtml(title) + '</h1><p class="lead">' + escapeHtml(message) + '</p>' + buttons,
     host)
 }

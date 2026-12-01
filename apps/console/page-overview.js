@@ -1,17 +1,49 @@
 import { t, tf } from './i18n.js'
 import { actionLabel, actionTone, api, deviceState } from './api.js'
 import { rolloutPanel } from './rollout.js'
-import { badge, copyButton, empty, h, icon, pageHead, panel, relative } from './ui.js'
+import { badge, busy, button, copyButton, empty, field, h, icon, openDialog, pageHead, panel, relative, toast } from './ui.js'
 import { full, shiftDay, yuan } from './format.js'
 
+function createFirstAdminDialog(ctx) {
+  const name = h('input', { autocomplete: 'off', placeholder: t('例如：张明') })
+  const email = h('input', { type: 'email', autocomplete: 'off', placeholder: 'admin@example.com' })
+  return openDialog({
+    title: t('创建首位管理员'),
+    compact: true,
+    isDirty: () => name.value.trim() !== '' || email.value.trim() !== '',
+    build: (close) => {
+      const save = button(t('创建管理员'), { kind: 'primary', onclick: () => busy(save, async () => {
+        const trimmedName = name.value.trim()
+        const trimmedEmail = email.value.trim()
+        await api('POST', '/admin/api/users', { name: trimmedName, email: trimmedEmail, role: 'admin' })
+        toast(tf('已创建管理员 {name}，请退出并改用企业账号登录控制台', { name: trimmedName }))
+        close(true)
+        ctx.refresh()
+      }) })
+      for (const input of [name, email]) {
+        input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click() } })
+      }
+      return {
+        body: [
+          field(t('姓名'), name),
+          field(t('邮箱'), email, t('需与后续登录控制台的企业 SSO 或评估登录邮箱一致')),
+        ],
+        actions: [button(t('取消'), { onclick: () => close() }), save],
+      }
+    },
+  })
+}
+
 export async function render(ctx) {
-  const [users, devices, profiles, events, catalog, bindings, joining] = await Promise.all([
+  const [users, devices, profiles, events, catalog, bindings, joining, identity] = await Promise.all([
     api('GET', '/admin/api/users'), api('GET', '/admin/api/devices'), api('GET', '/admin/api/profiles'), api('GET', '/admin/api/audit?limit=200'),
     api('GET', '/admin/api/catalog'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/join-address').catch(() => null),
+    api('GET', '/admin/api/identity').catch(() => null),
   ])
   const usage = ctx.me.gateway === 'direct' ? await api('GET', '/admin/api/usage/summary?' + new URLSearchParams({ from: shiftDay(ctx.me.today, -29), to: ctx.me.today })).catch(() => null) : null
   const revision = ctx.me.organization.revision
   const activeUsers = users.filter(user => user.status === 'active')
+  const activeAdmins = activeUsers.filter(user => user.role === 'admin')
   const disabledUsers = users.length - activeUsers.length
   const activeDevices = devices.filter(device => device.status === 'active')
   const attention = activeDevices.filter(device => deviceState(device) === 'attention')
@@ -20,6 +52,26 @@ export async function render(ctx) {
   const assignedProfiles = new Set(bindings.map(binding => binding.profile_id)).size
   const people = new Map(users.map(user => [user.id, user.name]))
   const changes = events.filter(event => event.actorType === 'admin').slice(0, 8)
+  const hasRealSso = (identity?.signIn ?? []).some(method => method.id !== 'dev')
+
+  const bootstrapBanner = ctx.me.role === 'bootstrap' && (activeAdmins.length === 0
+    ? h('div', { class: 'bootstrap-banner' },
+      h('div', { class: 'bootstrap-banner-text' },
+        h('div', { class: 'bootstrap-banner-title' }, t('当前使用初始管理员令牌登录'), badge(t('临时会话'), 'warn plain')),
+        h('div', { class: 'bootstrap-banner-sub' }, hasRealSso
+          ? t('请先创建首位管理员账号（或同步企业通讯录并设为管理员），再改用企业账号登录以永久关闭初始令牌。')
+          : t('请先创建首位管理员账号，或接入飞书、钉钉、企业微信 / OIDC，再用正式账号登录以永久关闭初始令牌。'))),
+      h('div', { class: 'bootstrap-banner-actions' },
+        button(t('创建管理员账号'), { kind: 'small primary', iconName: 'plus', onclick: () => createFirstAdminDialog(ctx) }),
+        !hasRealSso && h('a', { class: 'btn small', href: '#/identity' }, t('接入企业 IM / SSO'))))
+    : h('div', { class: 'bootstrap-banner' },
+      h('div', { class: 'bootstrap-banner-text' },
+        h('div', { class: 'bootstrap-banner-title' }, activeAdmins.length === 1
+          ? tf('已创建管理员 {name}，请改用正式账号登录', { name: activeAdmins[0].name })
+          : tf('已有 {n} 位管理员，请改用正式账号登录', { n: activeAdmins.length }), badge(t('待完成切换'), 'accent plain')),
+        h('div', { class: 'bootstrap-banner-sub' }, t('退出当前临时会话并使用管理员账号登录控制台后，初始管理员令牌将永久失效，届时可从服务端环境变量中移除。'))),
+      h('div', { class: 'bootstrap-banner-actions' },
+        button(hasRealSso ? t('退出并切换企业账号登录') : t('退出并切换管理员登录'), { kind: 'small primary', iconName: 'logout', onclick: (event) => busy(event.currentTarget, () => ctx.signOut()) }))))
 
   const kpi = (label, value, sub, href, warn = false) => h('a', { class: 'kpi' + (warn ? ' warn' : ''), href },
     h('div', { class: 'kpi-label' }, label),
@@ -35,12 +87,13 @@ export async function render(ctx) {
       : kpi(t('模型网关'), ctx.me.gateway === 'litellm' ? 'LiteLLM' : ctx.me.gateway === 'direct' ? t('内置网关') : t('未接入'), t('查看网关与模型'), '#/models'))
 
   const steps = [
-    { done: catalog.models.length > 0, label: t('配置模型上游与模型'), href: '#/models' },
+    ...ctx.me.gateway === 'direct' ? [{ done: catalog.models.length > 0, label: t('配置模型上游与模型'), href: '#/models' }] : [],
     { done: profiles.length > 0 && bindings.length > 0, label: t('创建并分配场景包'), href: profiles.length === 1 && bindings.length === 0 ? '#/profiles/' + profiles[0].id + '/assign' : '#/profiles' },
-    { done: activeUsers.length > 0 && devices.length > 0, label: t('添加成员并邀请接入'), href: activeUsers.length === 0 ? '#/members' : '#/distribution' },
+    { done: activeUsers.length > 0, label: t('添加成员或接入企业通讯录'), href: '#/members' },
+    { done: devices.length > 0, label: t('邀请员工接入设备'), href: '#/distribution' },
   ]
   const doneCount = steps.filter(step => step.done).length
-  const setup = doneCount < steps.length && panel({
+  const setup = ctx.canWrite() && doneCount < steps.length && panel({
     title: t('快速开始'),
     actions: [badge(tf('已完成 {done} / {total}', { done: doneCount, total: steps.length }), 'plain')],
     flush: true,
@@ -51,6 +104,7 @@ export async function render(ctx) {
         icon('chevron'))))),
   })
 
+  const readyForJoin = activeDevices.length > 0 || (activeUsers.length > 0 && profiles.length > 0 && bindings.length > 0 && (ctx.me.gateway !== 'direct' || catalog.models.length > 0))
   const quickJoin = joining && h('div', { class: 'quick-join' },
     h('span', { class: 'quick-join-label' }, t('员工加入地址')),
     h('code', { title: joining.address }, joining.address),
@@ -65,9 +119,10 @@ export async function render(ctx) {
         h('a', { class: 'btn primary', href: '#/profiles' }, icon('layers'), t('管理场景包')),
       ] : [],
     }),
+    bootstrapBanner,
     kpis,
-    quickJoin,
-    setup,
+    readyForJoin ? quickJoin : setup,
+    readyForJoin ? setup : quickJoin,
     activeDevices.length > 0 && h('section', { class: 'panel' }, rolloutPanel(activeDevices, revision)),
     attention.length > 0 && panel({
       title: t('需要处理'),

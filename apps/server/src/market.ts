@@ -18,7 +18,7 @@
  */
 
 import { createHmac } from 'node:crypto'
-import { validateProfileSpec, type ManagedMcpServer, type ManagedSkill } from '@dsh-desktop-pro/protocol'
+import { validateProfileSpec, type ManagedMcpServer } from '@dsh-desktop-pro/protocol'
 import type { ServerConfig } from './config.ts'
 import { newId, safeEqual, type Sealer } from './crypto.ts'
 import type { Db } from './db.ts'
@@ -30,6 +30,9 @@ export type SkillDistribution = typeof SKILL_DISTRIBUTIONS[number]
 
 /** Literal text, or translations keyed by language with an English fallback (the official LocalizedText). */
 export type LocalizedText = string | Record<string, string>
+
+/** Placeholder used by the console for MCP env and header values. */
+export const MCP_SECRET_MASK = '••••••'
 
 export type MarketSource = { type: 'npm'; registry?: string } | { type: 'git'; url: string; commit: string; path?: string }
 
@@ -703,17 +706,18 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
   }
 
   /** The market's part of one person's desired state. */
-  async function forPerson(person: User): Promise<{ indexUrl?: string; blocked: string[]; skills: ManagedSkill[]; mcp: ManagedMcpServer[] }> {
+  async function forPerson(person: User) {
     const all = await plugins()
     const mine = await subscribed(person.id)
     const library = (await skills()).filter(item => item.distribution === 'everyone' || mine.has(item.id))
     const mineMcp = await subscribedMcps(person.id)
-    const mcpLibrary = (await mcps()).filter(item => item.distribution === 'everyone' || mineMcp.has(item.id))
+    const mcpLibrary = await mcps()
     return {
       ...all.some(item => item.status === 'approved') && { indexUrl: indexUrl(person.id) },
       blocked: all.filter(item => item.status === 'blocked').map(item => item.name),
       skills: library.map(item => ({ name: item.id, files: item.files })),
-      mcp: mcpLibrary.map(item => item.config),
+      mcp: mcpLibrary.filter(item => item.distribution === 'everyone' || mineMcp.has(item.id)).map(item => item.config),
+      mcpById: new Map(mcpLibrary.map(item => [item.id, item.config])),
     }
   }
 

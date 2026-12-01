@@ -1,6 +1,7 @@
 // MCP library: company MCP servers synced to employees' DSH mcp-manager (official presets + mcpServers JSON smart paste).
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
+import { addResourceToProfileDialog } from './page-profiles.js'
 import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, select, timeCell, toast } from './ui.js'
 
 const MCP_ID = /^[A-Za-z0-9_-]{1,32}$/
@@ -174,19 +175,43 @@ function textToKv(text) {
 }
 
 export async function render(ctx) {
-  const list = await api('GET', '/admin/api/mcps')
+  const [list, profiles] = await Promise.all([api('GET', '/admin/api/mcps'), api('GET', '/admin/api/profiles')])
   const existingIds = new Set(list.map(item => item.id))
   const writable = ctx.canWrite()
-
-  const remove = async (item) => {
-    if (!await confirmAction({ title: tf('删除 MCP {name}', { name: item.title }), text: t('删除后，员工客户端将在下次同步时卸载该 MCP 服务。'), confirmLabel: t('删除'), typeToConfirm: item.id })) return
-    await busy(null, async () => { await api('DELETE', '/admin/api/mcps/' + encodeURIComponent(item.id)); toast(t('已删除 MCP 服务')); ctx.refresh() })
+  const usedIn = new Map()
+  for (const profile of profiles) {
+    const ids = new Set([...(profile.spec?.mcpLibrary ?? []), ...(profile.spec?.mcp ?? []).map(server => server.name)])
+    for (const id of ids) {
+      if (!usedIn.has(id)) usedIn.set(id, [])
+      usedIn.get(id).push(profile)
+    }
   }
+  const pushMcpToProfile = (item) => addResourceToProfileDialog(ctx, {
+    title: tf('将 MCP「{name}」加入场景包', { name: item.title }),
+    summary: t('按部门或岗位定向挂载此 MCP 服务；若希望全员自动挂载，直接在 MCP 配置中选「所有人」即可。'),
+    note: 'add mcp ' + item.id,
+    alreadyIn: spec => (spec.mcpLibrary ?? []).includes(item.id) || (spec.mcp ?? []).some(server => server.name === item.id),
+    apply: spec => {
+      spec.mcpLibrary = [...new Set([...(spec.mcpLibrary ?? []), item.id])]
+    },
+    createExtra: { summary: tf('将自动挂载 MCP「{name}」', { name: item.title }) },
+  })
+
+  const remove = (item) => busy(null, async () => {
+    const copies = (await api('GET', '/admin/api/profiles')).filter(profile => (profile.spec?.mcp ?? []).some(server => server.name === item.id))
+    const text = copies.length > 0
+      ? tf('删除库资源后，以下场景包中的内嵌配置可能继续下发，请按需单独移除：{profiles}。', { profiles: copies.map(profile => profile.name).join('、') })
+      : t('删除后，员工客户端将在下次同步时卸载该 MCP 服务。')
+    if (!await confirmAction({ title: tf('删除 MCP {name}', { name: item.title }), text, confirmLabel: t('删除'), typeToConfirm: item.id })) return
+    await api('DELETE', '/admin/api/mcps/' + encodeURIComponent(item.id))
+    toast(t('已删除 MCP 服务'))
+    ctx.refresh()
+  })
 
   ctx.render([{ label: t('MCP 库') }], [
     pageHead({
       title: t('MCP 库'),
-      description: t('统一管理企业 MCP 服务，支持官方预设与粘贴 mcpServers JSON 一键同步至员工端'),
+      description: t('统一管理企业 MCP 服务，支持全员/自选下发，也可加入场景包按部门挂载'),
       actions: writable ? [
         button(t('粘贴 JSON 导入'), { iconName: 'copy', onclick: () => pasteImportDialog(ctx, existingIds) }),
         button(t('添加 MCP'), { kind: 'primary', iconName: 'plus', onclick: () => mcpPickerDialog(ctx, existingIds) }),
@@ -203,9 +228,13 @@ export async function render(ctx) {
           { label: t('接入配置'), value: endpointSummary(item.config), wide: true, mono: true },
           { label: t('下发方式'), value: badge(DISTRIBUTION[item.distribution].label, item.distribution === 'everyone' ? 'accent' : 'plain') },
           { label: t('已安装'), value: item.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: item.subscribers }) },
+          { label: t('场景包'), value: (usedIn.get(item.id)?.length ?? 0) === 0
+            ? '—'
+            : usedIn.get(item.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
           { label: t('版本'), value: ['v' + String(item.version), ' · ', timeCell(item.updatedAt)] },
         ],
         actions: writable ? [
+          button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushMcpToProfile(item) }),
           button(t('修改'), { kind: 'small ghost', onclick: () => mcpDialog(ctx, { item }) }),
           button(t('删除'), { kind: 'small ghost', onclick: () => remove(item) }),
         ] : [],

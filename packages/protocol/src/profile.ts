@@ -12,21 +12,25 @@
  * @module @dsh-desktop-pro/protocol/profile
  */
 
-import { DESIRED_STATE_SCHEMA, DESIRED_STATE_VERSION, validateDesiredState, type DesiredState } from './desired-state.ts'
-import type { Result } from './validation.ts'
+import { DESIRED_STATE_SCHEMA, DESIRED_STATE_VERSION, MCP_NAME, validateDesiredState, type DesiredState } from './desired-state.ts'
+import { array, asResult, string, type Result } from './validation.ts'
 
-export type ProfileSpec = Pick<DesiredState, 'models' | 'plugins' | 'skills' | 'mcp' | 'tools' | 'updates' | 'offline'>
+export type ProfileSpec = Pick<DesiredState, 'models' | 'plugins' | 'skills' | 'mcp' | 'tools' | 'updates' | 'offline'> & {
+  /** Library IDs resolved by the server before composing a device document. */
+  mcpLibrary?: string[]
+}
 
 const PROFILE_KEYS = ['models', 'plugins', 'skills', 'mcp', 'tools', 'updates', 'offline'] as const
 
 /** Validate an authored profile with the desired-state rules for the same fields. */
 export function validateProfileSpec(value: unknown): Result<ProfileSpec> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return { ok: false, path: '$', reason: 'must be an object' }
-  for (const key of Object.keys(value)) {
+  const { mcpLibrary, ...settings } = value as Record<string, unknown>
+  for (const key of Object.keys(settings)) {
     if (!(PROFILE_KEYS as readonly string[]).includes(key)) return { ok: false, path: '$.' + key, reason: 'is not a profile field' }
   }
   const checked = validateDesiredState({
-    ...value,
+    ...settings,
     schema: DESIRED_STATE_SCHEMA,
     version: DESIRED_STATE_VERSION,
     revision: 0,
@@ -37,6 +41,11 @@ export function validateProfileSpec(value: unknown): Result<ProfileSpec> {
   const spec: ProfileSpec = {}
   for (const key of PROFILE_KEYS) {
     if (checked.value[key] !== undefined) (spec as Record<string, unknown>)[key] = checked.value[key]
+  }
+  if (mcpLibrary !== undefined) {
+    const ids = asResult(() => array(mcpLibrary, '$.mcpLibrary', 200).map((id, i) => string(id, '$.mcpLibrary[' + i + ']', { pattern: MCP_NAME })))
+    if (!ids.ok) return ids
+    spec.mcpLibrary = [...new Set(ids.value)]
   }
   return { ok: true, value: spec }
 }

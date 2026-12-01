@@ -1,7 +1,7 @@
 // Shell, routing and sign-in.
-import { lang, setLang, t } from './i18n.js'
+import { lang, setLang, t, tf } from './i18n.js'
 import { api, ROLE_LABEL } from './api.js'
-import { busy, button, field, h, icon, initials, openDialog, toast } from './ui.js'
+import { badge, busy, button, callout, field, h, icon, initials, openDialog, toast } from './ui.js'
 import * as overview from './page-overview.js'
 import * as members from './page-members.js'
 import * as profiles from './page-profiles.js'
@@ -63,6 +63,26 @@ const ROUTES = [
   [/^#\/distribution$/, settings.renderDistribution],
 ]
 
+const RETURN_HASH_KEY = 'dsh-console-return-hash'
+
+function rememberReturnHash() {
+  try {
+    if (location.hash.startsWith('#/') && location.hash !== '#/overview') sessionStorage.setItem(RETURN_HASH_KEY, location.hash)
+  } catch { /* storage unavailable */ }
+}
+
+function consumeReturnHash() {
+  try {
+    const saved = sessionStorage.getItem(RETURN_HASH_KEY)
+    sessionStorage.removeItem(RETURN_HASH_KEY)
+    return saved && saved.startsWith('#/') ? saved : ''
+  } catch { return '' }
+}
+
+function clearReturnHash() {
+  try { sessionStorage.removeItem(RETURN_HASH_KEY) } catch { /* storage unavailable */ }
+}
+
 function orgDisplayName(name) {
   return lang === 'zh' && name === 'My Organisation' ? '我的组织' : name
 }
@@ -104,7 +124,7 @@ function shell(crumbs, content) {
       ctx.canWrite() && h('button', { role: 'menuitem', onclick: () => { menuHost.replaceChildren(); void editOrganizationDialog() } }, icon('edit'), t('修改组织名称')),
       h('a', { href: '#/distribution', role: 'menuitem', onclick: () => menuHost.replaceChildren() }, icon('download'), t('员工接入')),
       h('a', { href: 'https://github.com/bruc3van/dsh-desktop-pro/blob/main/docs/enterprise' + (lang === 'zh' ? '.zh' : '') + '.md', target: '_blank', rel: 'noreferrer', role: 'menuitem', onclick: () => menuHost.replaceChildren() }, icon('book'), t('部署指南')),
-      h('button', { role: 'menuitem', onclick: async () => { await api('POST', '/admin/api/logout'); history.replaceState(null, '', location.pathname); location.reload() } }, icon('logout'), t('退出登录')))
+      h('button', { role: 'menuitem', onclick: async () => { clearReturnHash(); await api('POST', '/admin/api/logout'); history.replaceState(null, '', location.pathname); location.reload() } }, icon('logout'), t('退出登录')))
     menuHost.replaceChildren(menu)
     document.addEventListener('click', function away(click) {
       if (!menu.contains(click.target)) { menuHost.replaceChildren(); document.removeEventListener('click', away) }
@@ -164,6 +184,17 @@ const ctx = {
   render: (crumbs, content) => shell(crumbs, content),
   setDirty: (value, scope = '') => { dirty = value; dirtyScope = scope },
   refresh: () => route(),
+  editOrganization: () => editOrganizationDialog(),
+  async signOut(nextHref = location.pathname) {
+    clearReturnHash()
+    await api('POST', '/admin/api/logout')
+    if (nextHref === location.pathname) {
+      history.replaceState(null, '', location.pathname)
+      location.reload()
+    } else {
+      location.assign(nextHref)
+    }
+  },
   async refreshCounts() {
     const [users, deviceList, profileList, current] = await Promise.all([
       api('GET', '/admin/api/users'), api('GET', '/admin/api/devices'), api('GET', '/admin/api/profiles'), api('GET', '/admin/api/me'),
@@ -196,6 +227,7 @@ async function route() {
 }
 
 window.addEventListener('hashchange', () => {
+  if (me === null) { rememberReturnHash(); return }
   const staying = dirtyScope !== '' && location.hash.startsWith(dirtyScope)
   if (dirty && !staying && !confirm(t('有未保存的修改，离开会丢失。确定离开吗？'))) {
     history.replaceState(null, '', lastHash)
@@ -209,39 +241,134 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('beforeunload', (event) => { if (dirty) event.preventDefault() })
 
 async function login() {
-  const token = h('input', { type: 'password', autocomplete: 'off', id: 'bootstrap-token' })
-  const error = h('div', { class: 'error', role: 'alert' })
-  const submit = async (event) => {
-    event.preventDefault()
-    try {
-      await api('POST', '/admin/api/session', { token: token.value })
-      location.reload()
-    } catch (failure) {
-      error.textContent = failure.status === 401 ? t('令牌不正确。') : failure.message
+  rememberReturnHash()
+  // Ask the server for first-run setup state and configured sign-in methods
+  // (never the token). An older server without the endpoint answers 404.
+  let info = null
+  try { info = await api('GET', '/admin/api/bootstrap') } catch { info = null }
+  const setupOpen = info?.open === true
+  const hasAdmin = info?.hasAdmin ?? !setupOpen
+  const needsInitialSetup = setupOpen && !hasAdmin
+  const missingBootstrap = !setupOpen && info?.hasAdmin === false
+  const orgName = info?.organization?.name ? orgDisplayName(info.organization.name) : ''
+  const methods = Array.isArray(info?.signIn) ? info.signIn : []
+  const ssoMethods = methods.filter(method => method.id !== 'dev')
+  const hasDevLogin = methods.some(method => method.id === 'dev')
+
+  const buildSignInMethods = (primary) => {
+    const items = []
+    for (const method of ssoMethods) {
+      const name = method.labels?.[lang] ?? method.label
+      items.push(h('a', {
+        class: 'btn wide' + (primary ? ' primary' : ''),
+        href: '/admin/login?idp=' + encodeURIComponent(method.id),
+      }, tf('使用{name}登录', { name })))
+    }
+    if (hasDevLogin) {
+      items.push(h('a', {
+        class: 'btn wide' + (primary && ssoMethods.length === 0 ? ' primary' : ''),
+        href: ssoMethods.length > 0 ? '/admin/login?idp=dev' : '/admin/login',
+      }, t('使用评估邮箱登录'), badge(t('仅限试用'), 'warn plain')))
+    } else if (info === null) {
+      items.push(h('a', { class: 'btn wide' + (primary ? ' primary' : ''), href: '/admin/login' }, t('使用企业账号登录')))
+    } else if (ssoMethods.length === 0) {
+      items.push(h('div', { class: 'login-note' }, t('暂未配置企业登录方式，请先初始化后在「企业 IM 与登录」中接入飞书、钉钉、企业微信或 OIDC。')))
+    }
+    return h('div', { class: 'login-methods' }, items)
+  }
+
+  const buildTokenForm = (primary) => {
+    const token = h('input', {
+      type: 'password', autocomplete: 'off', id: 'bootstrap-token',
+      placeholder: t('粘贴 DSH_BOOTSTRAP_TOKEN 的值'),
+      oninput: () => { error.textContent = '' },
+    })
+    const error = h('div', { class: 'error', role: 'alert' })
+    const submitBtn = button(primary ? t('登录并开始初始化') : t('用令牌登录'), { type: 'submit', kind: primary ? 'primary wide' : 'wide' })
+    const submit = async (event) => {
+      event.preventDefault()
+      const value = token.value.trim()
+      if (value === '') {
+        error.textContent = t('请输入初始管理员令牌。')
+        token.focus()
+        return
+      }
+      error.textContent = ''
+      submitBtn.disabled = true
+      submitBtn.classList.add('busy')
+      try {
+        await api('POST', '/admin/api/session', { token: value })
+        location.reload()
+      } catch (failure) {
+        error.textContent = failure.code === 'bootstrap_closed'
+          ? t('已有管理员通过企业账号登录，初始令牌已失效，请改用企业账号登录。')
+          : failure.status === 401
+            ? t('令牌不正确，请核对服务端环境变量 DSH_BOOTSTRAP_TOKEN。')
+            : failure.message
+        token.focus()
+      } finally {
+        submitBtn.disabled = false
+        submitBtn.classList.remove('busy')
+      }
+    }
+    const help = primary
+      ? t('取自服务端环境变量 DSH_BOOTSTRAP_TOKEN；登录后创建管理员账号并用企业账号登录一次，初始令牌将自动失效。')
+      : t('见服务端环境变量 DSH_BOOTSTRAP_TOKEN；管理员首次通过企业账号登录后将自动失效。')
+    return {
+      input: token,
+      node: h('form', { onsubmit: submit },
+        h('div', { class: 'field' }, h('label', { for: 'bootstrap-token' }, t('初始管理员令牌')), token,
+          h('div', { class: 'help' }, help), error),
+        submitBtn),
     }
   }
-  // The token only matters before the first administrator exists, so the
-  // server says whether setup is still open and the section starts expanded
-  // exactly then. An older server without the endpoint answers 404: collapsed.
-  let setupOpen = false
-  try { setupOpen = (await api('GET', '/admin/api/bootstrap'))?.open === true } catch { setupOpen = false }
+
+  const subtitle = needsInitialSetup
+    ? t('首次初始化 · 使用初始管理员令牌登录控制台')
+    : orgName !== ''
+      ? t('DSH Desktop Pro 控制台 · 管理员与审计员登录')
+      : t('管理员与审计员登录')
+
+  const body = []
+  let focusTarget = null
+  if (needsInitialSetup) {
+    const form = buildTokenForm(true)
+    focusTarget = form.input
+    body.push(
+      form.node,
+      h('details', {},
+        h('summary', {}, t('已有管理员账号？使用其他方式登录')),
+        buildSignInMethods(false)),
+    )
+  } else {
+    if (missingBootstrap) {
+      body.push(callout('warn', t('尚未创建管理员账号，且服务端未配置 DSH_BOOTSTRAP_TOKEN。请在服务端环境变量中设置初始管理员令牌并重启。')))
+    }
+    body.push(buildSignInMethods(!missingBootstrap))
+    if (setupOpen) {
+      const form = buildTokenForm(false)
+      body.push(
+        h('p', { class: 'login-hint' }, t('管理员首次通过上方方式登录后，初始管理员令牌将自动失效。')),
+        h('details', {},
+          h('summary', {}, t('使用初始管理员令牌（应急）')),
+          form.node),
+      )
+    }
+  }
+
   root.replaceChildren(h('main', { class: 'login' }, h('div', { class: 'login-card' },
     h('div', { class: 'login-top' }, h('img', { class: 'brand-mark', src: '/console/logo.svg', alt: '' }), languageSwitch()),
-    h('h1', {}, t('DSH Desktop Pro 控制台')),
-    h('p', {}, t('管理员与审计员登录')),
-    h('a', { class: 'btn primary wide', href: '/admin/login' }, t('使用企业账号登录')),
-    h('details', { open: setupOpen ? true : null },
-      h('summary', {}, t('使用初始管理员令牌')),
-      h('form', { onsubmit: submit },
-        h('div', { class: 'field' }, h('label', { for: 'bootstrap-token' }, t('初始管理员令牌')), token,
-          h('div', { class: 'help' }, t('见服务端环境变量，创建管理员后建议移除')), error),
-        button(t('用令牌登录'), { type: 'submit', kind: 'wide' }))))))
+    h('h1', {}, orgName || t('DSH Desktop Pro 控制台')),
+    h('p', {}, subtitle),
+    ...body)))
+  focusTarget?.focus()
 }
 
 document.title = t('DSH Desktop Pro 控制台')
 try {
   me = await api('GET', '/admin/api/me')
-  if (!location.hash) history.replaceState(null, '', '#/overview')
+  const savedHash = consumeReturnHash()
+  if (!location.hash) history.replaceState(null, '', savedHash || '#/overview')
   lastHash = location.hash
   await route()
 } catch (error) {

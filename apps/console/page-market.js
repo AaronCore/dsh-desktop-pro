@@ -1,6 +1,7 @@
 // Plugin market: plugins IT has reviewed for employees' Discover page, blocked plugins, and the public indexes they come from.
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
+import { addResourceToProfileDialog, installSpec } from './page-profiles.js'
 import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, select, tabs, timeCell, toast } from './ui.js'
 
 /** The community index this client offers to personal users. */
@@ -33,13 +34,33 @@ function sourceText(version) {
 }
 
 export async function render(ctx, section = 'approved') {
-  const [market, users] = await Promise.all([api('GET', '/admin/api/market'), api('GET', '/admin/api/users')])
+  const [market, users, profiles] = await Promise.all([api('GET', '/admin/api/market'), api('GET', '/admin/api/users'), api('GET', '/admin/api/profiles')])
   const writable = ctx.canWrite()
   const people = new Map(users.map(user => [user.id, user.name]))
   const reviewer = (id) => (id === 'bootstrap' ? t('初始管理员') : people.get(id) ?? id ?? '—')
   const approved = market.plugins.filter(plugin => plugin.status === 'approved')
   const blocked = market.plugins.filter(plugin => plugin.status === 'blocked')
   const sourceName = new Map(market.sources.map(source => [source.id, loc(source.title) || source.url]))
+  const requiredBy = new Map()
+  for (const profile of profiles) {
+    for (const req of profile.spec?.plugins?.required ?? []) {
+      if (!requiredBy.has(req.name)) requiredBy.set(req.name, [])
+      requiredBy.get(req.name).push(profile)
+    }
+  }
+  const pushToProfile = (plugin) => addResourceToProfileDialog(ctx, {
+    title: tf('将「{name}」设为场景包必装', { name: loc(plugin.title) || plugin.name }),
+    summary: t('已上架插件默认供员工在发现页自选；加入场景包后会按当前审核版本自动强制安装到对应成员设备。'),
+    note: 'require plugin ' + plugin.name + '@' + plugin.version.version,
+    alreadyIn: spec => (spec.plugins?.required ?? []).some(item => item.name === plugin.name),
+    apply: spec => {
+      spec.plugins ??= {}
+      const list = (spec.plugins.required ?? []).filter(item => item.name !== plugin.name)
+      list.push({ name: plugin.name, spec: installSpec(plugin) })
+      spec.plugins.required = list
+    },
+    createExtra: { summary: tf('将自动设为必装插件：{name} {v}', { name: loc(plugin.title) || plugin.name, v: plugin.version.version }) },
+  })
 
   const feature = (plugin, node) => busy(node, async () => {
     await api('PATCH', '/admin/api/market/plugins/' + encodeURIComponent(plugin.name), { featured: !plugin.featured })
@@ -72,15 +93,19 @@ export async function render(ctx, section = 'approved') {
         meta: [
           { label: t('版本'), value: [h('span', { class: 'mono' }, plugin.version?.version ?? '—'), plugin.version ? ' · ' + sourceText(plugin.version) : null] },
           { label: t('来源'), value: plugin.sourceId === null ? t('手动添加') : sourceName.get(plugin.sourceId) ?? t('来源已删除') },
+          { label: t('必装场景包'), value: (requiredBy.get(plugin.name)?.length ?? 0) === 0
+            ? t('仅发现页自选')
+            : requiredBy.get(plugin.name).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
           { label: t('审核'), value: [reviewer(plugin.reviewedBy), ' · ', timeCell(plugin.reviewedAt)] },
           ...(plugin.note ? [{ label: t('审核备注'), value: plugin.note, wide: true }] : []),
         ],
         actions: writable ? [
+          plugin.version && button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushToProfile(plugin) }),
           h('span', { title: plugin.featured ? t('取消后回到普通顺序，员工仍能自行安装') : t('排在发现页「公司精选插件」的最前面，不影响能否安装') },
             button(plugin.featured ? t('取消推荐') : t('推荐'), { kind: 'small ghost', onclick: (event) => feature(plugin, event.currentTarget) })),
           button(t('换版本'), { kind: 'small ghost', onclick: () => changeVersion(plugin) }),
           button(t('下架'), { kind: 'small ghost', onclick: () => remove(plugin) }),
-        ] : [],
+        ].filter(Boolean) : [],
       }), { emptyState: empty({
         iconName: 'store', title: t('暂无已上架插件'),
         text: market.sources.length === 0 ? t('添加插件来源以挑选审核，或手动添加企业内部插件') : t('从来源中挑选审核通过的插件上架'),

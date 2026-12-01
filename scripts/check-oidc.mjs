@@ -115,6 +115,12 @@ try {
   const trusted = await signIn({ sub: 'bob-at-idp', email: 'bob@acme.example' })
   assert.equal(trusted.signedIn, true, 'OIDC_TRUST_EMAIL accepts providers that never send email_verified')
   console.log('✓ OIDC_TRUST_EMAIL opts in for providers that do not send email_verified')
+
+  // Console sign-in with one real provider and no dev login redirects straight to the IdP.
+  const directConsole = await fetch(base + '/admin/login', { redirect: 'manual' })
+  assert.equal(directConsole.status, 302)
+  assert.ok((directConsole.headers.get('location') ?? '').startsWith(issuer + '/authorize'), 'console /admin/login auto-redirects when one real IdP is configured')
+  console.log('✓ console /admin/login skips the chooser when a single OIDC provider is active')
 } finally {
   await app.close()
   idp.close()

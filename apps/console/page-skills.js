@@ -1,6 +1,7 @@
 // Skill library: the organisation's skills, installed for everyone or chosen by each person in the client.
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
+import { addResourceToProfileDialog } from './page-profiles.js'
 import { badge, busy, button, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, timeCell, toast } from './ui.js'
 
 export const DISTRIBUTION = {
@@ -16,14 +17,37 @@ function starter(id, title) {
     : '---\nname: ' + id + '\ndescription: 一句话说明什么时候用它\n---\n\n# ' + title + '\n\n'
 }
 
+function pushSkillToProfile(ctx, skill) {
+  return addResourceToProfileDialog(ctx, {
+    title: tf('将 Skill「{name}」加入场景包', { name: skill.title }),
+    summary: t('按部门或岗位定向强制下发此 Skill（含附带参考文件）；若希望所有员工自动安装，直接设为「所有人」即可。'),
+    note: 'add skill ' + skill.id,
+    alreadyIn: spec => (spec.skills ?? []).some(item => item.name === skill.id),
+    apply: async spec => {
+      const detail = typeof skill.files === 'object' && !Array.isArray(skill.files)
+        ? skill
+        : await api('GET', '/admin/api/skills/' + encodeURIComponent(skill.id))
+      spec.skills = [...(spec.skills ?? []).filter(item => item.name !== skill.id), { name: skill.id, files: detail.files }]
+    },
+    createExtra: { summary: tf('将自动包含 Skill「{name}」', { name: skill.title }) },
+  })
+}
+
 export async function renderList(ctx) {
-  const skills = await api('GET', '/admin/api/skills')
+  const [skills, profiles] = await Promise.all([api('GET', '/admin/api/skills'), api('GET', '/admin/api/profiles')])
   const writable = ctx.canWrite()
+  const usedIn = new Map()
+  for (const profile of profiles) {
+    for (const skill of profile.spec?.skills ?? []) {
+      if (!usedIn.has(skill.name)) usedIn.set(skill.name, [])
+      usedIn.get(skill.name).push(profile)
+    }
+  }
 
   ctx.render([{ label: t('Skill 库') }], [
     pageHead({
       title: t('Skill 库'),
-      description: t('管理全员下发与员工自选的企业 Skill'),
+      description: t('管理全员下发与员工自选的企业 Skill；如需按部门强制下发，可加入对应场景包'),
       actions: writable ? [button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } })] : [],
     }),
     panel({
@@ -36,8 +60,12 @@ export async function renderList(ctx) {
         meta: [
           { label: t('已安装'), value: skill.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: skill.subscribers }) },
           { label: t('文件'), value: String(skill.files.length) },
+          { label: t('场景包'), value: (usedIn.get(skill.id)?.length ?? 0) === 0
+            ? '—'
+            : usedIn.get(skill.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
           { label: t('版本'), value: ['v' + String(skill.version), ' · ', timeCell(skill.updatedAt)] },
         ],
+        actions: writable ? [button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushSkillToProfile(ctx, skill) })] : [],
         onclick: () => { location.hash = '#/skills/' + encodeURIComponent(skill.id) },
       }), {
         emptyState: empty({ iconName: 'book', title: t('暂无 Skill'), text: t('新建 SKILL.md 并选择全员下发或员工自选'), action: writable && button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } }) }),
@@ -71,10 +99,17 @@ export async function renderDetail(ctx, rawId) {
     if (creating) location.hash = '#/skills/' + encodeURIComponent(saved.id)
     else ctx.refresh()
   }) })
-  const remove = async () => {
-    if (!await confirmAction({ title: tf('删除 Skill {name}', { name: skill.title }), text: t('删除后，员工电脑在下次同步时移除它。'), confirmLabel: t('删除'), typeToConfirm: skill.id })) return
-    await busy(null, async () => { await api('DELETE', '/admin/api/skills/' + encodeURIComponent(skill.id)); ctx.setDirty(false); toast(t('已删除 Skill')); location.hash = '#/skills' })
-  }
+  const remove = () => busy(null, async () => {
+    const copies = (await api('GET', '/admin/api/profiles')).filter(profile => (profile.spec?.skills ?? []).some(item => item.name === skill.id))
+    const text = copies.length > 0
+      ? tf('删除库资源后，以下场景包中的内嵌配置可能继续下发，请按需单独移除：{profiles}。', { profiles: copies.map(profile => profile.name).join('、') })
+      : t('删除后，员工电脑在下次同步时移除它。')
+    if (!await confirmAction({ title: tf('删除 Skill {name}', { name: skill.title }), text, confirmLabel: t('删除'), typeToConfirm: skill.id })) return
+    await api('DELETE', '/admin/api/skills/' + encodeURIComponent(skill.id))
+    ctx.setDirty(false)
+    toast(t('已删除 Skill'))
+    location.hash = '#/skills'
+  })
   const addFile = async () => {
     const input = h('input', { autocomplete: 'off', placeholder: 'reference/checklist.md' })
     const error = h('div', { class: 'error', role: 'alert' })
@@ -245,7 +280,11 @@ export async function renderDetail(ctx, rawId) {
   draw()
 
   ctx.render([{ label: t('Skill 库'), href: '#/skills' }, { label: creating ? t('新建 Skill') : skill.title }], [
-    pageHead({ title: creating ? t('新建 Skill') : skill.title, badges: skill ? [badge(DISTRIBUTION[skill.distribution].label, skill.distribution === 'everyone' ? 'accent' : 'plain')] : [] }),
+    pageHead({
+      title: creating ? t('新建 Skill') : skill.title,
+      badges: skill ? [badge(DISTRIBUTION[skill.distribution].label, skill.distribution === 'everyone' ? 'accent' : 'plain')] : [],
+      actions: writable && skill ? [button(t('加入场景包'), { iconName: 'layers', onclick: () => pushSkillToProfile(ctx, skill) })] : [],
+    }),
     host,
   ])
 }

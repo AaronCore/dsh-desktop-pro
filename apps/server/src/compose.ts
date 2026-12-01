@@ -21,12 +21,12 @@
 
 import {
   canonicalJson, DESIRED_STATE_SCHEMA, DESIRED_STATE_VERSION, mergeProfiles, signDocument, validateDesiredState,
-  type DesiredState, type ProfileSpec, type SignedDocument,
+  type DesiredState, type ManagedMcpServer, type ProfileSpec, type SignedDocument,
 } from '@dsh-desktop-pro/protocol'
 import type { ServerConfig } from './config.ts'
 import { sha256, type Sealer } from './crypto.ts'
 import type { GatewayAdapter } from './gateway.ts'
-import type { Market } from './market.ts'
+import { MCP_SECRET_MASK, type Market } from './market.ts'
 import type { Store, User } from './store.ts'
 
 /** Reissue a gateway key this long before it expires. */
@@ -138,7 +138,21 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
       if (fromMarket.skills.length > 0) base.skills = fromMarket.skills
       if (fromMarket.mcp.length > 0) base.mcp = fromMarket.mcp
     }
-    const merged = mergeProfiles([base, ...layers.map(layer => layer.spec)])
+    const merged = mergeProfiles([base, ...layers.map(({ spec: { mcp: inlineMcp, mcpLibrary, ...spec } }) => {
+      const mcp: ManagedMcpServer[] = []
+      for (const id of mcpLibrary ?? []) {
+        const config = fromMarket?.mcpById.get(id)
+        if (config !== undefined) mcp.push(config)
+      }
+      for (const config of inlineMcp ?? []) {
+        // Older library pickers saved a masked copy. Use the entire current library
+        // entry, so a changed token cannot be sent to a stale endpoint.
+        const masked = Object.values(config.env ?? {}).includes(MCP_SECRET_MASK) || Object.values(config.headers ?? {}).includes(MCP_SECRET_MASK)
+        const resolved = masked ? fromMarket?.mcpById.get(config.name) : config
+        if (resolved !== undefined) mcp.push(resolved)
+      }
+      return { ...spec, ...mcp.length > 0 && { mcp } }
+    })])
     // Managed MCP arrived after protocol 2 clients. Those clients validate the
     // document closed-world and would reject every setting if this optional key
     // were present, so the server strips the section for them per device.

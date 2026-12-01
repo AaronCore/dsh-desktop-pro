@@ -1,4 +1,5 @@
 import { imConfigDialog, oidcConfigDialog, SOURCE_LABEL } from './page-identity.js'
+import { assignTargetProfilesDialog, createProfileDialog, effectiveProfilesForUser } from './page-profiles.js'
 import { t, tf } from './i18n.js'
 import { actionLabel, actionTone, api, DEVICE_STATE, deviceState, ROLE_LABEL } from './api.js'
 import {
@@ -37,8 +38,9 @@ export function orgTabs(active) {
 // ---------- list ----------
 
 export async function renderList(ctx) {
-  const [users, departments, devices, identityInfo] = await Promise.all([
-    api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/devices'), api('GET', '/admin/api/identity').catch(() => null),
+  const [users, departments, devices, identityInfo, profiles, bindings] = await Promise.all([
+    api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/devices'),
+    api('GET', '/admin/api/identity').catch(() => null), api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'),
   ])
   const path = departmentPaths(departments)
   const filters = { text: '', department: ctx.query.get('department') ?? '', role: '', status: 'active' }
@@ -48,6 +50,8 @@ export async function renderList(ctx) {
     deviceCount.set(device.user_id, (deviceCount.get(device.user_id) ?? 0) + 1)
     lastSeen.set(device.user_id, Math.max(lastSeen.get(device.user_id) ?? 0, device.last_seen_at))
   }
+  const effectiveByUser = new Map(users.map(user => [user.id, effectiveProfilesForUser(user, profiles, bindings, departments)]))
+  const unassignedActive = users.filter(user => user.status === 'active' && (effectiveByUser.get(user.id)?.length ?? 0) === 0).length
   const tableHost = h('div')
   const result = h('span', { class: 'result' })
   const draw = () => {
@@ -62,6 +66,13 @@ export async function renderList(ctx) {
       { label: t('成员'), cell: user => h('div', { class: 'title-line' }, h('span', { class: 'avatar' }, initials(user.name)),
         h('div', {}, h('div', { class: 'cell-title' }, user.name, user.source && [' ', badge(SOURCE_LABEL[user.source] ?? user.source, 'plain')]), h('div', { class: 'cell-sub' }, user.email ?? '—'))) },
       { label: t('部门'), cell: user => path(user.department_id) || h('span', { class: 'faint' }, '—') },
+      { label: t('场景包'), cell: user => {
+        const applied = effectiveByUser.get(user.id) ?? []
+        if (applied.length === 0) return user.status === 'active' ? badge(t('未分配'), 'warn') : h('span', { class: 'faint' }, '—')
+        const shown = applied.slice(0, 2).map(item => badge(item.profile.name, item.sourceType === 'user' ? 'accent plain' : 'plain'))
+        if (applied.length > 2) shown.push(badge('+' + (applied.length - 2), 'plain'))
+        return h('div', { class: 'title-line', title: applied.map(item => item.profile.name + '（' + item.sourceName + '）').join('、') }, shown)
+      } },
       { label: t('角色'), cell: user => roleBadge(user.role) },
       { label: t('状态'), cell: user => statusBadge(user.status) },
       { label: t('设备'), className: 'right', cell: user => h('span', { class: 'num' }, deviceCount.get(user.id) ?? 0) },
@@ -74,6 +85,7 @@ export async function renderList(ctx) {
   }
   const writable = ctx.canWrite()
   const hasDirectory = identityInfo?.directory !== null && identityInfo?.directory !== undefined
+  const hasTenantBinding = bindings.some(binding => binding.target_type === 'tenant')
   const imQuickBanner = writable && !hasDirectory && h('div', { class: 'im-banner' },
     h('div', { class: 'im-banner-text' },
       h('div', { class: 'im-banner-title' }, t('接入企业 IM，自动同步组织架构与授权登录')),
@@ -83,18 +95,26 @@ export async function renderList(ctx) {
       button(t('接入钉钉'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'dingtalk', identityInfo) }),
       button(t('接入企业微信'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'wecom', identityInfo) }),
       button('OIDC', { kind: 'small ghost', onclick: () => oidcConfigDialog(ctx, identityInfo) })))
+  const unassignedBanner = writable && unassignedActive > 0 && h('div', { class: 'flow-banner' },
+    h('div', { class: 'flow-banner-text' },
+      h('div', { class: 'flow-banner-title' }, tf('有 {n} 位在职成员尚未命中任何场景包', { n: unassignedActive })),
+      h('div', { class: 'flow-banner-sub' }, t('未分配场景包的成员登录后不会自动获得公司模型与工具策略；可为全员、部门或个人分配场景包。'))),
+    h('div', { class: 'flow-banner-actions' }, profiles.length === 0
+      ? button(t('新建全员场景包'), { kind: 'small primary', iconName: 'layers', onclick: () => createProfileDialog(ctx, hasTenantBinding, { initialName: t('通用办公'), stay: true }) })
+      : h('a', { class: 'btn small primary', href: '#/profiles' }, icon('layers'), t('去分配场景包'))))
   ctx.render([{ label: t('成员与组织') }], [
     pageHead({
       title: t('成员与组织'),
       description: t('优先接入飞书、钉钉或企业微信，自动打通组织架构、成员同步与授权登录'),
       actions: writable ? [
-        button(t('组织名称'), { iconName: 'edit', onclick: () => orgNameDialog(ctx) }),
+        button(t('组织名称'), { iconName: 'edit', onclick: () => ctx.editOrganization() }),
         button(t('导入 CSV'), { iconName: 'upload', onclick: () => importDialog(ctx) }),
         button(t('添加成员'), { kind: hasDirectory ? 'primary' : '', iconName: 'plus', onclick: () => memberDialog(ctx, departments, path) }),
       ] : [],
     }),
     orgTabs('members'),
     imQuickBanner,
+    unassignedBanner,
     panel({
       flush: true,
       body: [
@@ -234,16 +254,19 @@ function importDialog(ctx) {
 // ---------- detail ----------
 
 export async function renderDetail(ctx, id) {
-  const [users, departments, devices, events] = await Promise.all([
-    api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/devices'), api('GET', '/admin/api/audit?limit=50&actor=' + encodeURIComponent(id)),
+  const [users, departments, devices, events, profiles, bindings] = await Promise.all([
+    api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/devices'),
+    api('GET', '/admin/api/audit?limit=50&actor=' + encodeURIComponent(id)), api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'),
   ])
   const person = users.find(user => user.id === id)
   if (!person) throw new Error(t('这个成员不存在。'))
   const path = departmentPaths(departments)
   const mine = devices.filter(device => device.user_id === id)
+  const effectiveProfiles = effectiveProfilesForUser(person, profiles, bindings, departments)
   const writable = ctx.canWrite()
   const preview = h('div', {}, h('p', { class: 'muted' }, t('正在计算…')))
   const usageHost = h('div', {}, h('p', { class: 'muted' }, t('正在读取…')))
+  const assignPersonal = () => assignTargetProfilesDialog(ctx, { targetType: 'user', targetId: person.id, targetName: person.name })
 
   const toggleStatus = async () => {
     const disabling = person.status === 'active'
@@ -273,6 +296,42 @@ export async function renderDetail(ctx, id) {
     person.status !== 'active' ? callout('warn', t('该成员已停用，无法登录且网关 Key 已吊销')) : null,
     h('div', { class: 'grid-2' },
       h('div', {},
+        panel({
+          title: t('命中的场景包'),
+          description: t('按「全员 → 上级部门 → 所属部门 → 个人专属」顺序合并生效'),
+          actions: writable ? [button(t('分配个人场景包'), { kind: 'small', iconName: 'layers', onclick: assignPersonal })] : [],
+          flush: true,
+          body: table([
+            { label: t('场景包'), cell: item => h('a', { class: 'cell-title', href: '#/profiles/' + item.profile.id }, item.profile.name) },
+            { label: t('来源'), cell: item => badge(
+              item.sourceType === 'tenant' ? t('全员') : item.sourceType === 'user' ? t('个人专属') : tf('部门：{name}', { name: item.sourceName }),
+              item.sourceType === 'user' ? 'accent plain' : 'plain') },
+            { label: '', className: 'right', cell: item => item.sourceType === 'user' && writable
+              ? button(t('取消分配'), { kind: 'small ghost', onclick: async () => {
+                if (!await confirmAction({ title: t('取消分配'), text: tf('将取消「{name}」的个人场景包「{profile}」。', { name: person.name, profile: item.profile.name }), confirmLabel: t('取消分配') })) return
+                await busy(null, async () => {
+                  try {
+                    for (const binding of bindings) {
+                      if (binding.profile_id === item.profile.id && binding.target_type === 'user' && binding.target_id === id) {
+                        await api('DELETE', '/admin/api/bindings/' + binding.id)
+                      }
+                    }
+                    toast(t('已取消分配'))
+                  } finally {
+                    ctx.refresh()
+                  }
+                })
+              } })
+              : h('a', { class: 'btn small ghost', href: '#/profiles/' + item.profile.id + '/assign' }, t('查看分配')) },
+          ], effectiveProfiles, {
+            emptyState: empty({
+              iconName: 'layers',
+              title: t('暂未命中任何场景包'),
+              text: t('该成员目前没有生效的场景包，可为其分配个人场景包，或为全员/所属部门配置场景包。'),
+              action: writable && button(t('分配个人场景包'), { kind: 'primary small', iconName: 'layers', onclick: assignPersonal }),
+            }),
+          }),
+        }),
         panel({ title: t('生效配置'), description: t('按部门与个人分配合并后的结果，密钥已隐藏'), body: preview }),
         panel({
           title: t('设备'),
@@ -342,10 +401,12 @@ async function memberUsage(ctx, person, departments) {
       ? h('p', { class: 'muted' }, t('没有额度限制他的用量。'))
       : h('ul', { class: 'quota-lines' }, status.map(item => h('li', {},
         h('div', { class: 'quota-head' }, h('span', {}, scopeName(item.quota, people, deptName) + ' · ' + PERIOD_LABEL[item.quota.period] + ' ' + quotaAmount(item.quota.metric, item.quota.amount)),
-          h('span', { class: item.spent ? 'bad-text' : 'faint' }, item.spent ? (item.quota.action === 'fallback' ? tf('已用完，改用 {m}', { m: modelName.get(item.quota.fallbackModel) ?? item.quota.fallbackModel }) : t('已用完')) : quotaAmount(item.quota.metric, item.used))),
+          h('span', { class: 'title-line' },
+            h('span', { class: item.spent ? 'bad-text' : 'faint' }, item.spent ? (item.quota.action === 'fallback' ? tf('已用完，改用 {m}', { m: modelName.get(item.quota.fallbackModel) ?? item.quota.fallbackModel }) : t('已用完')) : quotaAmount(item.quota.metric, item.used)),
+            ctx.canWrite() && item.quota.scopeType === 'user' && button(t('修改'), { kind: 'small ghost', onclick: () => quotaDialog(ctx, { users, departments, catalog }, item.quota, { scopeType: 'user', scopeId: person.id }) }))),
         meter(item.used, item.quota.amount),
         h('div', { class: 'cell-sub' }, resetText(item.reset))))),
-    ctx.canWrite() && h('div', { class: 'inline-add' }, button(t('给他单独设额度'), { kind: 'small', iconName: 'plus', onclick: async () => {
+    ctx.canWrite() && h('div', { class: 'inline-add' }, button(t('给他单独设额度'), { kind: 'small', iconName: 'plus', onclick: () => {
       quotaDialog(ctx, { users, departments, catalog }, undefined, { scopeType: 'user', scopeId: person.id })
     } })),
   ]
@@ -380,16 +441,24 @@ export function summarizeState(state) {
 // ---------- departments ----------
 
 export async function renderDepartments(ctx) {
-  const [departments, users, bindings, profiles] = await Promise.all([
+  const [departments, users, bindings, profiles, quotas, catalog] = await Promise.all([
     api('GET', '/admin/api/departments'), api('GET', '/admin/api/users'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/profiles'),
+    ctx.me.gateway === 'direct' ? api('GET', '/admin/api/quotas').catch(() => []) : Promise.resolve([]),
+    ctx.me.gateway === 'direct' ? api('GET', '/admin/api/catalog').catch(() => ({ models: [] })) : Promise.resolve({ models: [] }),
   ])
   const profileById = new Map(profiles.map(profile => [profile.id, profile]))
   const deptProfiles = new Map()
+  const tenantProfiles = []
   for (const binding of bindings) {
-    if (binding.target_type !== 'department') continue
     const profile = profileById.get(binding.profile_id)
     if (!profile) continue
-    deptProfiles.set(binding.target_id, [...(deptProfiles.get(binding.target_id) ?? []), profile])
+    if (binding.target_type === 'tenant') tenantProfiles.push(profile)
+    else if (binding.target_type === 'department') deptProfiles.set(binding.target_id, [...(deptProfiles.get(binding.target_id) ?? []), profile])
+  }
+  const deptQuotas = new Map()
+  for (const item of quotas) {
+    if (item.quota.scopeType !== 'department' || !item.quota.scopeId) continue
+    deptQuotas.set(item.quota.scopeId, [...(deptQuotas.get(item.quota.scopeId) ?? []), item.quota])
   }
   const children = new Map()
   for (const dep of departments) {
@@ -407,52 +476,41 @@ export async function renderDepartments(ctx) {
       indent.style.width = String(depth * 20) + 'px'
       indent.style.flex = 'none'
       const bound = deptProfiles.get(dep.id) ?? []
+      const depLimits = deptQuotas.get(dep.id) ?? []
       rows.push(h('li', { class: 'tree-row' }, indent, icon(children.has(dep.id) ? 'tree' : 'people'),
         h('a', { href: '#/members?department=' + dep.id }, dep.name),
-        bound.length > 0 && h('span', { class: 'tree-badges' }, bound.map(profile => h('a', { class: 'badge plain', href: '#/profiles/' + profile.id }, profile.name))),
+        bound.length > 0 && h('span', { class: 'tree-badges' }, bound.map(profile => h('a', { class: 'badge accent plain', href: '#/profiles/' + profile.id }, profile.name))),
+        depLimits.length > 0 && h('span', { class: 'tree-badges' }, depLimits.map(q => h('button', {
+          type: 'button', class: 'badge-btn', title: t('修改部门额度'),
+          onclick: () => writable && quotaDialog(ctx, { users, departments, catalog }, q, { scopeType: 'department', scopeId: dep.id }),
+        }, badge(PERIOD_LABEL[q.period] + ' ' + quotaAmount(q.metric, q.amount), 'plain')))),
         h('span', { class: 'count' }, tf('{n} 人', { n: total(dep.id) })),
-        writable && h('span', { class: 'tree-actions' }, button('', { kind: 'ghost icon-only small', iconName: 'plus', title: tf('在「{name}」下新建部门', { name: dep.name }), onclick: () => departmentDialog(ctx, dep) }))))
+        writable && h('span', { class: 'tree-actions' },
+          button(t('场景包'), { kind: 'ghost small', iconName: 'layers', title: tf('为「{name}」分配场景包', { name: dep.name }), onclick: () => assignTargetProfilesDialog(ctx, { targetType: 'department', targetId: dep.id, targetName: dep.name }) }),
+          ctx.me.gateway === 'direct' && button(depLimits.length > 0 ? t('改额度') : t('设额度'), { kind: 'ghost small', iconName: 'gauge', title: tf('为「{name}」设置部门额度', { name: dep.name }), onclick: () => quotaDialog(ctx, { users, departments, catalog }, depLimits[0], { scopeType: 'department', scopeId: dep.id }) }),
+          button('', { kind: 'ghost icon-only small', iconName: 'plus', title: tf('在「{name}」下新建部门', { name: dep.name }), onclick: () => departmentDialog(ctx, dep) }))))
       walk(dep.id, depth + 1)
     }
   }
   walk('', 0)
-  ctx.render([{ label: t('成员与组织'), href: '#/members' }, { label: t('部门') }], [
+  ctx.render([{ label: t('成员与组织'), href: '#/members' }, { label: t('部门与权限') }], [
     pageHead({
       title: t('成员与组织'),
-      description: t('管理组织成员、部门层级与企业登录同步'),
+      description: t('按部门直接分配场景包与预算额度，下级部门自动继承上级配置'),
       actions: writable ? [button(t('新建部门'), { kind: 'primary', iconName: 'plus', onclick: () => departmentDialog(ctx) })] : [],
     }),
     orgTabs('departments'),
+    tenantProfiles.length > 0 && callout('info', h('span', {},
+      t('全员默认生效场景包：'),
+      ...tenantProfiles.flatMap((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]),
+      t('。下方部门可叠加专属场景包与部门额度。'))),
     panel({
       flush: true,
       body: rows.length === 0
         ? empty({ iconName: 'tree', title: t('暂无部门'), text: t('新建部门或在导入成员 CSV 时自动创建'), action: writable ? button(t('新建部门'), { kind: 'primary', onclick: () => departmentDialog(ctx) }) : null })
         : h('ul', { class: 'tree' }, rows),
     }),
-  ])
-}
-
-function orgNameDialog(ctx) {
-  const current = ctx.me.organization.name
-  const input = h('input', { value: current, autocomplete: 'off', placeholder: t('例如：星辰科技') })
-  return openDialog({
-    title: t('修改组织名称'),
-    compact: true,
-    isDirty: () => input.value.trim() !== current,
-    build: (close) => {
-      const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
-        await api('PATCH', '/admin/api/organization', { name: input.value.trim() })
-        toast(t('已更新组织名称，在线设备将自动同步'))
-        close(true)
-        ctx.refresh()
-      }) })
-      input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click() } })
-      return {
-        body: [field(t('组织名称'), input, t('展示在管理控制台、员工登录页与客户端设置中'))],
-        actions: [button(t('取消'), { onclick: () => close() }), save],
-      }
-    },
-  })
+  ].filter(Boolean))
 }
 
 function departmentDialog(ctx, parent) {

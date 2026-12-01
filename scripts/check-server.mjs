@@ -88,6 +88,31 @@ function client(email, enrollment, dir) {
 try {
   // ---- administration ----
   assert.equal((await admin('GET', '/admin/api/me', undefined, '')).status, 401)
+  const initialBoot = (await admin('GET', '/admin/api/bootstrap', undefined, '')).body
+  assert.equal(initialBoot.open, true)
+  assert.equal(initialBoot.hasAdmin, false)
+  assert.equal(initialBoot.organization.name, 'Acme')
+  assert.ok(initialBoot.signIn.some(method => method.id === 'dev'))
+
+  // Console sign-in respects the console language cookie and gives actionable
+  // recovery buttons when a first-time user tries to sign in before an admin exists.
+  const consoleLoginPage = await fetch(base + '/admin/login', { headers: { cookie: 'dsh_lang=zh', 'accept-language': 'en-US' } })
+  const audCookie = (consoleLoginPage.headers.get('set-cookie') ?? '').split(';')[0]
+  const consoleLoginHtml = await consoleLoginPage.text()
+  assert.match(consoleLoginHtml, /Acme · 仅限管理员与审计员/)
+  assert.match(consoleLoginHtml, /href="\/console\/"/)
+  const consoleFlow = /name="flow" value="([^"]+)"/.exec(consoleLoginHtml)?.[1]
+  assert.ok(consoleFlow)
+  const premature = await fetch(base + '/v1/auth/dev', {
+    method: 'POST', redirect: 'manual',
+    headers: { cookie: audCookie + '; dsh_lang=zh' },
+    body: new URLSearchParams({ flow: consoleFlow, email: 'nobody@acme.example' }),
+  })
+  assert.equal(premature.status, 403)
+  const prematureHtml = await premature.text()
+  assert.match(prematureHtml, /使用初始管理员令牌登录/)
+  assert.match(prematureHtml, /href="\/console\/"/)
+
   const login = await fetch(base + '/admin/api/session', { method: 'POST', body: JSON.stringify({ token: 'bootstrap-secret' }) })
   consoleCookie = login.headers.get('set-cookie').split(';')[0]
   assert.equal((await admin('GET', '/admin/api/me')).body.organization.name, 'Acme')
@@ -324,7 +349,11 @@ try {
 
   // ---- the bootstrap token ends when an administrator signs in ----
   const firstAdmin = (await admin('POST', '/admin/api/users', { name: 'Ada', email: 'ada@acme.example', role: 'admin' })).body
+  const pendingBoot = (await admin('GET', '/admin/api/bootstrap', undefined, '')).body
+  assert.deepEqual([pendingBoot.open, pendingBoot.hasAdmin], [true, true], 'bootstrap stays open until an admin signs in, while reporting hasAdmin')
   const adaCookie = 'dsh_console=' + await app.auth.consoleSession(await app.store.user(firstAdmin.id))
+  const closedBoot = (await admin('GET', '/admin/api/bootstrap', undefined, '')).body
+  assert.deepEqual([closedBoot.open, closedBoot.hasAdmin], [false, true], 'bootstrap closes once an admin signs in')
   assert.equal((await admin('GET', '/admin/api/me')).status, 401, 'the bootstrap session stops working')
   const again = await fetch(base + '/admin/api/session', { method: 'POST', body: JSON.stringify({ token: 'bootstrap-secret' }) })
   assert.equal(again.status, 403, 'and the token opens nothing any more')
@@ -413,6 +442,29 @@ try {
   const offMcp = await member.setCompanyMcp('weather', false)
   assert.equal(offMcp.synced, true, 'unsubscribing is applied immediately too')
   assert.doesNotMatch(readFileSync(join(joinHome, 'enterprise', 'dsh', 'profiles', 'web', 'cordis.patch.yml'), 'utf8'), /weather:/)
+
+  const profileMcp = await admin('POST', '/admin/api/profiles', {
+    name: 'Weather team', spec: { mcpLibrary: ['weather'] },
+  }, adaCookie)
+  assert.equal(profileMcp.status, 200)
+  assert.equal((await admin('POST', '/admin/api/bindings', {
+    profileId: profileMcp.body.id, targetType: 'user', targetId: joUser.id,
+  }, adaCookie)).status, 200)
+  const storedProfile = (await admin('GET', '/admin/api/profiles/' + profileMcp.body.id, undefined, adaCookie)).body.versions[0].spec
+  assert.deepEqual(storedProfile, { mcpLibrary: ['weather'] }, 'the admin profile saves only the library ID')
+  const teamMcp = await app.composer.compose(joUser, undefined, { mcp: true })
+  assert.equal(teamMcp.mcp[0].env.REGION, 'cn', 'a profile can deliver an optional MCP without a subscription')
+  assert.ok(Object.values(teamMcp.credentials).includes('weather-secret'))
+  assert.equal('mcpLibrary' in teamMcp, false, 'the device document keeps its existing format')
+
+  assert.equal((await admin('PUT', '/admin/api/profiles/' + profileMcp.body.id, {
+    spec: { mcp: [secretMcp.body.config] },
+  }, adaCookie)).status, 200)
+  const legacyProfileMcp = await app.composer.compose(joUser, undefined, { mcp: true })
+  assert.equal(legacyProfileMcp.mcp[0].env.REGION, 'cn', 'older profile snapshots with masks still resolve the real library entry')
+  assert.ok(Object.values(legacyProfileMcp.credentials).includes('weather-secret'))
+  assert.equal((await admin('DELETE', '/admin/api/mcps/weather', undefined, adaCookie)).status, 200)
+  assert.equal((await app.composer.compose(joUser, undefined, { mcp: true })).mcp, undefined, 'a deleted library item no longer emits a stale masked config')
   member.stop()
 
   const itManaged = join(work, 'join-it')

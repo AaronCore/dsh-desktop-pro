@@ -321,7 +321,8 @@ dialog.drawer { margin: 0 0 0 auto; height: 100vh; max-height: 100vh; border-rad
 .dialog-body > p.muted:first-child { margin-top: 0; }
 dialog.drawer .dialog-head { padding: 18px 24px 14px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
 dialog.drawer .dialog-body { padding: 16px 24px 24px; }
-.dialog-foot { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 14px 24px 18px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
+.dialog-foot { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 14px 24px 18px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
+.dialog-foot .spacer { flex: 1; }
 dialog.compact .dialog-foot { border-top: 0; padding-top: 4px; }
 dialog.drawer .dialog-foot { border-top: 0.5px solid var(--dsw-alias-border-l2); padding: 14px 24px; }
 /* Floating surfaces rebind the scrollbar to their own layer, per the host skin rules. */
@@ -375,9 +376,26 @@ pre.code { margin: 0; padding: 14px 16px; background: var(--dsw-alias-markdown-c
 .login-card h1 { font-size: 20px; line-height: 28px; font-weight: 500; letter-spacing: -0.01em; margin: 0 0 4px; }
 .login-card > p { margin: 0 0 24px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
 .login-card .btn.wide { width: 100%; height: 38px; font-size: 14px; }
+.login-card .btn.primary .badge { color: currentColor; background: color-mix(in srgb, currentColor 16%, transparent); }
+.login-methods { display: grid; gap: 8px; }
+.login-card details .login-methods { margin-top: 12px; }
+.login-card .login-hint { margin: 12px 0 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.login-card .login-note { padding: 12px 14px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
 .login-card details { margin-top: 20px; border-top: 0.5px solid var(--dsw-alias-border-l2); padding-top: 14px; }
 .login-card summary { cursor: pointer; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
 .login-card details .field { margin: 12px 0 12px; }
+
+/* ---------- bootstrap handover banner (overview) ---------- */
+.bootstrap-banner { display: flex; align-items: center; gap: 14px; padding: 14px 18px; background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 6%, transparent); border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 42%, transparent); border-radius: var(--dsw-radius-xl); margin-bottom: 16px; flex-wrap: wrap; }
+.bootstrap-banner-text { flex: 1; min-width: 220px; }
+.bootstrap-banner-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.bootstrap-banner-sub { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); margin-top: 3px; }
+.bootstrap-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.flow-banner { display: flex; align-items: center; gap: 14px; padding: 14px 18px; background: var(--dsw-alias-settings-card-fill); border: 0.5px solid var(--dsw-alias-settings-card-stroke); border-radius: var(--dsw-radius-xl); margin-bottom: 16px; flex-wrap: wrap; }
+.flow-banner-text { flex: 1; min-width: 220px; }
+.flow-banner-title { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.flow-banner-sub { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); margin-top: 2px; }
+.flow-banner-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 960px) {

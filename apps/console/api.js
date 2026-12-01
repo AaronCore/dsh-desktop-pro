@@ -12,15 +12,23 @@ export async function api(method, path, body) {
   let data = null
   try { data = text === '' ? null : JSON.parse(text) } catch { data = null }
   if (!response.ok) {
-    const error = new Error(data?.message && data.message !== data.error ? data.message : describeError(data?.error, response.status))
+    const known = data?.error ? KNOWN_ERRORS[data.error] : undefined
+    const error = new Error(known ?? (data?.message && data.message !== data.error ? data.message : describeError(data?.error, response.status)))
     error.status = response.status
+    error.code = data?.error
     throw error
   }
   return data
 }
 
+const KNOWN_ERRORS = {
+  invalid_token: t('令牌不正确。'),
+  bootstrap_closed: t('已有管理员通过企业账号登录，初始令牌已失效，请改用企业账号登录。'),
+}
+
 function describeError(code, status) {
   return ({
+    ...KNOWN_ERRORS,
     unauthorized: t('登录已过期，请重新登录。'),
     read_only: t('审计员只能查看，不能修改。'),
     invalid_profile: t('场景包配置有误。'),

@@ -47,6 +47,23 @@ export async function render(ctx) {
     await busy(null, async () => { await api('DELETE', '/admin/api/quotas/' + quota.id); toast(t('已删除额度')); ctx.refresh() })
   }
 
+  const hasCostQuota = rows.some(item => item.quota.metric === 'cost')
+  const unpricedEnabled = catalog.models.filter(model => model.enabled && (model.prices.input === null || model.prices.output === null))
+  const scopeLink = (quota) => {
+    const label = scopeName(quota, people, deptName)
+    if (quota.scopeType === 'department' && quota.scopeId) return h('a', { class: 'cell-title', href: '#/members?department=' + encodeURIComponent(quota.scopeId) }, label)
+    if (quota.scopeType === 'user' && quota.scopeId) return h('a', { class: 'cell-title', href: '#/members/' + encodeURIComponent(quota.scopeId) }, label)
+    return h('div', { class: 'cell-title' }, label)
+  }
+  const quotaPresets = writable && ctx.me.gateway === 'direct' && rows.length < 3 && h('div', { class: 'flow-banner' },
+    h('div', { class: 'flow-banner-text' },
+      h('div', { class: 'flow-banner-title' }, t('推荐额度起步配置')),
+      h('div', { class: 'flow-banner-sub' }, t('建议先设人均月度费用上限防超支，再按需补充全公司预算或每分钟防刷限流；点选后可按需修改金额。'))),
+    h('div', { class: 'flow-banner-actions' },
+      button(t('人均 ¥100 / 月'), { kind: 'small primary', onclick: () => quotaDialog(ctx, { users, departments, catalog }, undefined, { scopeType: 'member_default', period: 'month', metric: 'cost', amount: 100, action: 'block' }) }),
+      button(t('全公司 ¥5,000 / 月'), { kind: 'small', onclick: () => quotaDialog(ctx, { users, departments, catalog }, undefined, { scopeType: 'tenant', period: 'month', metric: 'cost', amount: 5000, action: 'block' }) }),
+      button(t('防刷 30 次 / 分钟'), { kind: 'small', onclick: () => quotaDialog(ctx, { users, departments, catalog }, undefined, { scopeType: 'member_default', period: 'minute', metric: 'requests', amount: 30, action: 'block' }) })))
+
   ctx.render([{ label: t('用量与额度'), href: '#/usage' }, { label: t('额度管控') }], [
     pageHead({
       title: t('用量与额度'),
@@ -58,11 +75,15 @@ export async function render(ctx) {
       { id: 'quotas', label: t('额度管控'), href: '#/quotas', count: rows.length },
     ], 'quotas'),
     ctx.me.gateway !== 'direct' && callout('warn', t('额度仅对内置网关生效（DSH_GATEWAY=direct）')),
+    ctx.me.gateway === 'direct' && hasCostQuota && unpricedEnabled.length > 0 && callout('warn', h('span', {},
+      tf('模型目录中有 {n} 个已启用模型尚未设置单价，它们的请求不会计入费用额度。', { n: unpricedEnabled.length }), ' ',
+      h('a', { href: '#/models' }, t('前往设置单价')))),
+    quotaPresets,
     panel({
       title: t('额度规则'),
       flush: true,
       body: table([
-        { label: t('适用于'), cell: item => h('div', {}, h('div', { class: 'cell-title' }, scopeName(item.quota, people, deptName)), h('div', { class: 'cell-sub' }, PERIOD_LABEL[item.quota.period] + ' · ' + METRIC_LABEL[item.quota.metric])) },
+        { label: t('适用于'), cell: item => h('div', {}, scopeLink(item.quota), h('div', { class: 'cell-sub' }, PERIOD_LABEL[item.quota.period] + ' · ' + METRIC_LABEL[item.quota.metric])) },
         { label: t('上限'), className: 'num', cell: item => quotaAmount(item.quota.metric, item.quota.amount) },
         { label: t('已用'), cell: item => item.used === null
           ? h('div', { class: 'cell-sub' }, item.people.length === 0 ? t('无人超过 80%') : tf('{n} 人超过 80%', { n: item.people.length }))

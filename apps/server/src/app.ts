@@ -13,7 +13,7 @@ import {
 } from '@dsh-desktop-pro/protocol'
 import { queryAudit, verifyAudit } from './audit.ts'
 import { createAuth, isLoopbackRedirect, type Auth } from './auth.ts'
-import { messagePage, pageLanguage, signInPage } from './pages.ts'
+import { messagePage, pageLanguage, signInPage, type MessageAction, type PageLanguage } from './pages.ts'
 import { createComposer, type Composer } from './compose.ts'
 import type { DirectoryConfig, OidcConfig, ServerConfig } from './config.ts'
 import { createSealer, newId } from './crypto.ts'
@@ -26,14 +26,11 @@ import {
   bearer, cookies, createRouter, HttpError, readForm, readJson, readText, redirect, securityHeaders, sendHtml, sendJson, setCookie, type Context,
 } from './http.ts'
 import { migrate } from './migrations.ts'
-import { createMarket, type LibraryMcp, type Market } from './market.ts'
+import { createMarket, MCP_SECRET_MASK, type LibraryMcp, type Market } from './market.ts'
 import { createMetering, localDay, type Metering } from './metering.ts'
 import { startRetention } from './retention.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
 import { createStore, ROLES, type Role, type Store, type User } from './store.ts'
-
-/** Placeholder shown instead of MCP env/header values; saving it back preserves the stored value. */
-const MCP_SECRET_MASK = '••••••'
 
 function redactMcpConfig(config: ManagedMcpServer): ManagedMcpServer {
   return {
@@ -80,6 +77,8 @@ function restoreMaskedMcpSecrets(input: Record<string, unknown>, current: Librar
 }
 
 const CONSOLE_COOKIE = 'dsh_console'
+const AUTH_AUDIENCE_COOKIE = 'dsh_auth_aud'
+const LANG_COOKIE = 'dsh_lang'
 
 export interface AppOptions {
   config: ServerConfig
@@ -119,6 +118,27 @@ const SIGN_IN_ERRORS_ZH: Record<string, string> = {
   idp_unreachable: '暂时连不上公司的登录服务，请稍后重试。',
   not_in_directory: '你的账号不在这台服务端同步的公司通讯录里。如果刚入职，请等几分钟再试，或联系公司 IT 管理员。',
   wrong_organization: '你登录的不是本公司的账号，请切换到公司账号后重试。',
+}
+
+const SIGN_IN_ERRORS_CONSOLE_ZH: Record<string, string> = {
+  not_an_administrator: '你的账号当前是普通成员，只有管理员和审计员可以打开控制台。请联系公司 IT 管理员调整角色。',
+  login_expired: '这个登录链接已过期，请重新登录控制台。',
+  login_state: '登录步骤不完整，请重新登录控制台。',
+  idp_nonce: '登录校验没有通过，请重新登录控制台。',
+  idp_refused: '登录被取消或被拒绝，请重新登录控制台。',
+}
+
+const SIGN_IN_ERRORS_CONSOLE_EN: Record<string, string> = {
+  not_an_administrator: 'Your account is a regular member. Only administrators and auditors can open the console. Ask an administrator to update your role.',
+  login_expired: 'This sign-in link expired. Please try signing in to the console again.',
+  login_state: 'The sign-in flow was incomplete. Please try signing in again.',
+  idp_nonce: 'Sign-in verification failed. Please try signing in again.',
+  idp_refused: 'Sign-in was cancelled or refused. Please try signing in again.',
+}
+
+function requestLang(req: { headers: Record<string, string | string[] | undefined> }, url: URL): PageLanguage {
+  const preferred = url.searchParams.get('lang') ?? cookies(req as Parameters<typeof cookies>[0])[LANG_COOKIE]
+  return pageLanguage(req.headers['accept-language'], preferred)
 }
 
 function str(value: unknown, field: string, max = 200): string {
@@ -257,8 +277,9 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   router.get(API.authorize, async ({ req, res, url }) => {
-    const lang = pageLanguage(req.headers['accept-language'])
+    const lang = requestLang(req, url)
     const zh = lang === 'zh'
+    setCookie(res, AUTH_AUDIENCE_COOKIE, 'client', { secure: secureCookies, maxAge: 600 })
     const redirectUri = url.searchParams.get('redirect_uri') ?? ''
     if (url.searchParams.get('client_id') !== 'dsh-desktop-pro' || !isLoopbackRedirect(redirectUri)) {
       // Never redirect to an unverified address: show the error here.
@@ -282,6 +303,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   async function finishLogin(ctx: Context, done: { flow: Awaited<ReturnType<Auth['flow']>>; person: User }): Promise<void> {
+    setCookie(ctx.res, AUTH_AUDIENCE_COOKIE, '', { secure: secureCookies, maxAge: 0 })
     if (done.flow.kind === 'console') {
       const cookie = await auth.consoleSession(done.person)
       setCookie(ctx.res, CONSOLE_COOKIE, cookie, { secure: secureCookies, maxAge: config.refreshTokenDays * 86_400 })
@@ -471,16 +493,36 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   // ---------- console sign-in ----------
 
-  router.get('/admin/login', async ({ req, res }) => {
+  async function hasActiveAdmin(): Promise<boolean> {
+    const row = await db.get<{ found: number }>(
+      "SELECT 1 AS found FROM users WHERE tenant_id = $1 AND role = 'admin' AND status = 'active' LIMIT 1",
+      [store.tenantId])
+    return row !== undefined
+  }
+
+  router.get('/admin/login', async ({ req, res, url }) => {
+    const lang = requestLang(req, url)
+    setCookie(res, AUTH_AUDIENCE_COOKIE, 'console', { secure: secureCookies, maxAge: 600 })
     const flow = await auth.startFlow('console')
-    sendHtml(res, 200, signInPage({ organization: (await store.tenant()).name, flowId: flow.id, methods: auth.signInMethods(), devLogin: config.devLogin, audience: 'console', lang: pageLanguage(req.headers['accept-language']), host: host() }))
+    const methods = auth.signInMethods()
+    const requestedIdp = url.searchParams.get('idp') ?? ''
+    if (requestedIdp !== '' && requestedIdp !== 'dev' && methods.some(method => method.id === requestedIdp)) {
+      redirect(res, await auth.redirectTo(requestedIdp, flow))
+      return
+    }
+    if (requestedIdp === '' && methods.length === 1 && methods[0] !== undefined && methods[0].id !== 'dev') {
+      redirect(res, await auth.redirectTo(methods[0].id, flow))
+      return
+    }
+    sendHtml(res, 200, signInPage({ organization: (await store.tenant()).name, flowId: flow.id, methods, devLogin: config.devLogin, audience: 'console', lang, host: host() }))
   })
 
   // Unauthenticated by design: the console's sign-in page asks whether
   // first-run setup is still open, so it can point a first-time operator at
   // the bootstrap token. Reveals one bit of setup state, never the token.
   router.get('/admin/api/bootstrap', async ({ res }) => {
-    sendJson(res, 200, { open: await auth.bootstrapOpen() })
+    const [open, hasAdmin, tenant] = await Promise.all([auth.bootstrapOpen(), hasActiveAdmin(), store.tenant()])
+    sendJson(res, 200, { open, hasAdmin, organization: { name: tenant.name }, signIn: auth.signInMethods() })
   })
 
   router.post('/admin/api/session', async ({ req, res }) => {
@@ -1236,23 +1278,49 @@ export async function createApp(options: AppOptions): Promise<App> {
     if (found === undefined) { sendJson(res, 404, { error: 'not_found' }); return }
     if (found === 'method') { sendJson(res, 405, { error: 'method_not_allowed' }); return }
     if (crossSiteWrite(req, url.pathname)) { sendJson(res, 403, { error: 'cross_site_request' }); return }
-    Promise.resolve(found.handler({ req, res, url, params: found.params, method })).catch((error: unknown) => {
+    Promise.resolve(found.handler({ req, res, url, params: found.params, method })).catch(async (error: unknown) => {
       if (res.headersSent) { res.end(); return }
       if (error instanceof HttpError) {
         // Browser-facing sign-in steps answer with a page; APIs answer with JSON.
         const browserStep = (method === 'GET' && (url.pathname.startsWith('/v1/auth/') || url.pathname === '/admin/login'))
           || (method === 'POST' && url.pathname === '/v1/auth/dev')
         if (browserStep) {
-          const lang = pageLanguage(req.headers['accept-language'])
-          const reason = lang === 'zh' ? SIGN_IN_ERRORS_ZH[error.code] ?? error.message : error.message
-          sendHtml(res, error.status, messagePage(lang, lang === 'zh' ? '登录没有完成' : 'Sign-in did not complete', reason, host()))
+          const lang = requestLang(req, url)
+          const zh = lang === 'zh'
+          const isConsole = url.pathname === '/admin/login' || error.code === 'not_an_administrator' || cookies(req)[AUTH_AUDIENCE_COOKIE] === 'console'
+          let reason = zh ? SIGN_IN_ERRORS_ZH[error.code] ?? error.message : error.message
+          const actions: MessageAction[] = []
+          if (isConsole) {
+            const consoleCopy = zh ? SIGN_IN_ERRORS_CONSOLE_ZH[error.code] : SIGN_IN_ERRORS_CONSOLE_EN[error.code]
+            if (consoleCopy !== undefined) reason = consoleCopy
+            const needsInit = (error.code === 'not_a_member' || error.code === 'not_an_administrator')
+              && await auth.bootstrapOpen() && !(await hasActiveAdmin())
+            if (needsInit) {
+              reason = zh
+                ? '尚未创建管理员账号。首次部署请返回控制台，使用初始管理员令牌登录并创建首位管理员。'
+                : 'No administrator account exists yet. Return to the console and sign in with the bootstrap token to create the first administrator.'
+              actions.push(
+                { label: zh ? '使用初始管理员令牌登录' : 'Sign in with bootstrap token', href: '/console/', primary: true },
+                { label: zh ? '重新登录' : 'Try again', href: '/admin/login' },
+              )
+            } else {
+              const retryLabel = error.code === 'not_an_administrator' || error.code === 'not_a_member'
+                ? (zh ? '换其他账号登录' : 'Sign in with another account')
+                : (zh ? '重新登录' : 'Try again')
+              actions.push(
+                { label: retryLabel, href: '/admin/login', primary: true },
+                { label: zh ? '返回控制台' : 'Back to console', href: '/console/' },
+              )
+            }
+          }
+          sendHtml(res, error.status, messagePage(lang, zh ? '登录没有完成' : 'Sign-in did not complete', reason, host(), actions))
         }
         else sendJson(res, error.status, { error: error.code, message: error.message })
         return
       }
       console.error('[server]', error)
       sendJson(res, 500, { error: 'internal' })
-    })
+    }).catch(() => { if (!res.headersSent) sendJson(res, 500, { error: 'internal' }) })
   })
 
   return {
