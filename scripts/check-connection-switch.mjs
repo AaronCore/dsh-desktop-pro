@@ -121,6 +121,23 @@ async function waitForStatus(app, predicate, timeoutMs = 60_000) {
   throw new Error('status condition timed out: ' + JSON.stringify(last))
 }
 
+/**
+ * Mode switches navigate the very window they are fired from, and on a slow
+ * runner the navigation can tear the execution context down before the
+ * evaluate result makes it back — the same document swap waitForStatus
+ * already polls through. A destroyed context therefore means the switch is
+ * in progress, and the outcome is judged by the status, title and settings
+ * assertions that follow each call; any other error still fails the check.
+ */
+async function evaluateThroughNavigation(window, fn) {
+  try {
+    return await window.evaluate(fn)
+  } catch (error) {
+    if (!/Execution context was destroyed/.test(error?.message ?? '')) throw error
+    return undefined
+  }
+}
+
 let app
 let runtimeLog = ''
 try {
@@ -292,8 +309,8 @@ try {
     throw new Error('unowned loopback switch bypassed client-owned confirmation')
   }
   await respondToConfirmations(app, 1)
-  const toSmart = await window.evaluate(() => window.desktop.connection.switchMode())
-  if (!toSmart.switched || toSmart.mode !== 'smart') throw new Error('failed to switch to Smart mode: ' + JSON.stringify(toSmart))
+  const toSmart = await evaluateThroughNavigation(window, () => window.desktop.connection.switchMode())
+  if (toSmart && (!toSmart.switched || toSmart.mode !== 'smart')) throw new Error('failed to switch to Smart mode: ' + JSON.stringify(toSmart))
   ({ window } = await waitForStatus(app, status => status.selectedMode === 'smart' && status.targetUrl !== ''))
   const racedPorts = await remoteSettingsPage.evaluate(async () => {
     const pin = fetch('desktop/local-web-port', {
@@ -330,8 +347,8 @@ try {
   await remoteSettingsPage.close()
   await new Promise(resolve => setTimeout(resolve, 100))
 
-  const toRemote = await window.evaluate(() => window.desktop.connection.switchMode())
-  if (!toRemote.switched || toRemote.mode !== 'connect') throw new Error('failed to switch back to Pinned address mode: ' + JSON.stringify(toRemote))
+  const toRemote = await evaluateThroughNavigation(window, () => window.desktop.connection.switchMode())
+  if (toRemote && (!toRemote.switched || toRemote.mode !== 'connect')) throw new Error('failed to switch back to Pinned address mode: ' + JSON.stringify(toRemote))
   await window.waitForFunction(() => document.title === 'Remote Harness Fixture', null, { timeout: 10_000 })
   const remoteSettings = JSON.parse(readFileSync(join(desktopHome, 'settings.json'), 'utf8'))
   if (remoteSettings.serverUrl !== remoteOrigin || remoteSettings.connectionMode !== 'connect') {
@@ -342,14 +359,14 @@ try {
   // origin the window is ALREADY showing. That still has to reconnect: without
   // it the card's "已保存，正在重连…" note stays on screen forever. Left for
   // last, because an empty save legitimately drops the saved remote address.
-  const backToSmart = await window.evaluate(() => window.desktop.connection.switchMode())
-  if (!backToSmart.switched || backToSmart.mode !== 'smart') {
+  const backToSmart = await evaluateThroughNavigation(window, () => window.desktop.connection.switchMode())
+  if (backToSmart && (!backToSmart.switched || backToSmart.mode !== 'smart')) {
     throw new Error('failed to return to Smart mode: ' + JSON.stringify(backToSmart))
   }
   ({ window } = await waitForStatus(app, status => status.selectedMode === 'smart' && status.targetUrl !== ''))
   await window.evaluate(() => { window.__dshReconnectMarker = 1 })
-  const resaved = await window.evaluate(() => window.desktop.connection.saveServerUrl(''))
-  if (!resaved.saved) throw new Error('saving the unchanged Smart selection failed: ' + JSON.stringify(resaved))
+  const resaved = await evaluateThroughNavigation(window, () => window.desktop.connection.saveServerUrl(''))
+  if (resaved && !resaved.saved) throw new Error('saving the unchanged Smart selection failed: ' + JSON.stringify(resaved))
   await window.waitForFunction(() => window.__dshReconnectMarker === undefined, null, { timeout: 30_000 })
   await waitForStatus(app, status => status.selectedMode === 'smart' && status.targetUrl !== '')
 

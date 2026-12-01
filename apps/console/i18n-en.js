@@ -315,7 +315,6 @@ export const EN = {
   '这次改了什么（会记在版本历史里）': 'What changed (kept in the version history)',
   '未保存的修改': 'Unsaved changes',
   '有未保存的修改': 'Has unsaved changes',
-  '放弃修改': 'Discard changes',
   '保存为 v{n}': 'Save as v{n}',
   '已保存为 v{n}，在线设备几秒内就会用上': 'Saved as v{n}; online devices apply it within seconds',
   '已保存。现在分配给成员？': 'Saved. Assign it to members now?',

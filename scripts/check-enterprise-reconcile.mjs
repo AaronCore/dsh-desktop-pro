@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateOrganizationKey, signDocument } from '@dsh-desktop-pro/protocol'
-import { applyDesiredState, LEDGER_FILE, MANAGED_BLOCK_START, patchWithManagedBlock, removeManagedConfiguration } from '../src/main/enterprise/reconcile.ts'
+import { applyDesiredState, LEDGER_FILE, patchWithManagedBlock, removeManagedConfiguration } from '../src/main/enterprise/reconcile.ts'
 import { loadManagedSource } from '../src/main/enterprise/managed-source.ts'
 import { planPluginSync } from '../src/main/enterprise/plugin-sync.ts'
 import { createGuard, DEFAULT_MESSAGE, maskableNames } from '../src/main/enterprise/policy-plugin.ts'
