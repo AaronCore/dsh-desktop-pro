@@ -173,6 +173,7 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     + '<nav class="nav" aria-label="' + h('设置分类', 'Settings sections') + '">'
     + nav('org', h('组织', 'Organisation'), true)
     + nav('skills', h('公司 Skill', 'Company skills'), true)
+    + nav('mcp', h('公司 MCP', 'Company MCP'), true)
     + nav('connection', h('连接', 'Connection'))
     + nav('data', h('数据环境', 'Data environment'))
     + nav('updates', h('应用更新', 'App updates'))
@@ -183,9 +184,9 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     + '<section class="pane" data-pane="org" id="ent-section" hidden>'
     + '<div class="pane-head"><h1 class="pane-title">' + h('组织', 'Organisation') + '</h1></div>'
     + '<div id="ent-join" hidden>'
-    + '<p class="lead">' + h('输入 IT 提供的组织地址并登录，即可应用组织配置。组织数据与个人数据隔离，随时可离开。', 'Enter the organisation address from IT to sign in and apply its configuration. Organisation data stays separate and you can leave any time.') + '</p>'
+    + '<p class="lead">' + h('输入 IT 提供的组织地址并登录，组织数据与个人环境隔离', 'Enter the organisation address from IT to sign in. Organisation data stays isolated.') + '</p>'
     + '<div class="group"><div class="row"><div class="field-row">'
-    + '<input id="join-url" placeholder="' + h('输入组织加入地址，如 https://dsh.example.com', 'Organisation URL, e.g. https://dsh.example.com') + '" spellcheck="false" autocomplete="url" aria-label="' + h('加入地址', 'Join address') + '">'
+    + '<input id="join-url" placeholder="https://dsh.example.com" spellcheck="false" autocomplete="url" aria-label="' + h('加入地址', 'Join address') + '">'
     + '<button type="button" id="join-go" class="primary">' + h('登录并加入', 'Sign in and join') + '</button>'
     + '</div></div></div>'
     + '<p class="caption status-text" id="join-status" role="status" aria-live="polite"></p>'
@@ -198,15 +199,15 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     + '<p class="caption status-text" id="ent-problems" hidden></p>'
     + '<h2 class="group-title">' + h('操作', 'Actions') + '</h2>'
     + '<div class="group">'
-    + actionRow(h('企业账号', 'Organisation account'), h('登录后应用组织配置的模型、插件和工具权限。', 'Sign in to use the models, plugins and tool permissions your organisation set up.'),
+    + actionRow(h('企业账号', 'Organisation account'), h('登录后应用组织模型、插件与策略', 'Sign in to apply organisation models, plugins, and policies'),
       '<button type="button" id="ent-organisation" class="primary" hidden>' + h('使用企业账号登录', 'Sign in to organisation') + '</button>')
-    + actionRow(h('同步配置', 'Sync configuration'), h('组织修改配置后会自动推送到这台电脑。', 'Changes from your organisation arrive on their own.'),
+    + actionRow(h('同步配置', 'Sync configuration'), h('手动拉取最新组织配置', 'Pull the latest configuration from your organisation'),
       '<button type="button" id="ent-sync" hidden>' + h('立即同步', 'Sync now') + '</button>')
-    + actionRow(h('诊断信息', 'Diagnostics'), h('导出日志和配置状态，发给 IT 排查问题。', 'Export logs and configuration state for your IT team.'),
+    + actionRow(h('诊断信息', 'Diagnostics'), h('导出日志与配置状态供 IT 排查', 'Export logs and state for IT support'),
       '<button type="button" id="ent-diagnostics">' + h('导出诊断信息', 'Export diagnostics') + '</button>')
-    + actionRow(h('个人模式', 'Personal mode'), h('改用自己的模型 Key 和个人数据，组织配置原样保留。', 'Use your own model key and personal data; the organisation configuration is kept.'),
+    + actionRow(h('个人模式', 'Personal mode'), h('使用个人 Key 与独立数据，保留组织配置', 'Use your own API key and personal data while keeping organisation settings'),
       '<button type="button" id="ent-personal" hidden>' + h('改用个人模式', 'Use personal mode') + '</button>')
-    + actionRow(h('退出登录', 'Sign out'), h('清除组织下发的配置，对话记录保留。', 'Removes what the organisation installed and keeps your conversations.'),
+    + actionRow(h('退出登录', 'Sign out'), h('清除组织下发的配置，保留对话记录', 'Clear managed configuration while keeping conversations'),
       '<button type="button" id="ent-sign-out" class="danger" hidden>' + h('退出企业账号', 'Sign out') + '</button>')
     + '</div>'
     + '<p class="caption" id="ent-locked"></p>'
@@ -215,9 +216,16 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     // Company skills: the organisation's skill library (server mode, signed in).
     + '<section class="pane" data-pane="skills" hidden>'
     + '<div class="pane-head"><h1 class="pane-title">' + h('公司 Skill', 'Company skills') + '</h1></div>'
-    + '<p class="lead">' + h('公司整理好的做事方法。标着「全员」的已经装好；其他的按需安装，装好后在新对话里直接用。', 'Ways of working your organisation has written down. Those marked Everyone are already installed; install the others when you need them and use them in a new conversation.') + '</p>'
+    + '<p class="lead">' + h('全员 Skill 自动安装，其余按需安装后在新对话生效', 'Mandatory skills install automatically; optional ones apply to new conversations.') + '</p>'
     + '<div class="group" id="skills-list"></div>'
     + '<p class="caption status-text" id="skills-status"></p>'
+    + '</section>'
+    // Company MCP servers: the organisation's MCP library (server mode, signed in).
+    + '<section class="pane" data-pane="mcp" hidden>'
+    + '<div class="pane-head"><h1 class="pane-title">' + h('公司 MCP', 'Company MCP') + '</h1></div>'
+    + '<p class="lead">' + h('全员 MCP 自动配置，其余按需启用后在新对话生效', 'Mandatory MCP servers are configured automatically; optional ones apply to new conversations.') + '</p>'
+    + '<div class="group" id="mcp-list"></div>'
+    + '<p class="caption status-text" id="mcp-status"></p>'
     + '</section>'
     // Connection pane: matches the DSH host desktop settings panel layout.
     + '<section class="pane" data-pane="connection">'
@@ -231,12 +239,12 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     + '</div></div>'
     + '<div id="smart-block">'
     + '<div id="runtime-editor">'
-    + '<p class="caption" style="margin:12px 0 0">' + h('可多选，应用后生效，至少保留一种。勾选客户端内置时总是用它，其余来源只在关掉内置后按顺序尝试；勾选本机已运行时，如果共用数据且本机已有 dsh 在运行，会直接连上它。', 'Pick any; changes take effect when applied. Keep at least one. When Bundled is on it is always used; the others are tried in order only after you turn it off. With Already running on and shared data, a dsh already running on this machine is connected to directly.') + '</p>'
+    + '<p class="caption" style="margin:12px 0 0">' + h('多选来源，启用客户端内置时优先使用，应用后生效', 'Select sources; Bundled takes priority when enabled. Changes apply on reconnect.') + '</p>'
     + '<div class="runtime-checks runtime-picks">'
-    + '<button type="button" data-smart-runtime="bundled" class="primary" data-tip="' + h('用安装包自带的官方运行时，不用另装 Node 或 dsh。', 'Use the official runtime shipped inside this client. No separate Node or dsh needed.') + '" aria-description="' + h('用安装包自带的官方运行时，不用另装 Node 或 dsh。', 'Use the official runtime shipped inside this client. No separate Node or dsh needed.') + '">' + h('客户端内置', 'Bundled') + '</button>'
-    + '<button type="button" data-smart-runtime="probe" class="primary" data-tip="' + h('本机已有官方 Web UI 在跑时直接连上（默认 3080），不另起一份。', 'Connect to an official Web UI already running on this machine (3080 by default) instead of starting another.') + '" aria-description="' + h('本机已有官方 Web UI 在跑时直接连上（默认 3080），不另起一份。', 'Connect to an official Web UI already running on this machine (3080 by default) instead of starting another.') + '">' + h('本机已运行', 'Already running') + '</button>'
-    + '<button type="button" data-smart-runtime="installed" class="primary" data-tip="' + h('用你 PATH 上自己安装的 dsh，由客户端在后台启动。', 'Start the dsh on your own PATH, in the background, from this client.') + '" aria-description="' + h('用你 PATH 上自己安装的 dsh，由客户端在后台启动。', 'Start the dsh on your own PATH, in the background, from this client.') + '">' + h('本机已安装', 'Installed') + '</button>'
-    + '<button type="button" data-smart-runtime="npx" class="primary" data-tip="' + h('用你跑过 npx @deepseek-ai/dsh 留下的缓存包启动，不联网。', 'Start from the package that npx @deepseek-ai/dsh left in your cache. No network.') + '" aria-description="' + h('用你跑过 npx @deepseek-ai/dsh 留下的缓存包启动，不联网。', 'Start from the package that npx @deepseek-ai/dsh left in your cache. No network.') + '">' + h('npx 缓存', 'npx cache') + '</button>'
+    + '<button type="button" data-smart-runtime="bundled" class="primary" data-tip="' + h('使用内置官方运行时，无需另装 Node 或 dsh', 'Use the bundled official runtime with no separate Node or dsh needed') + '" aria-description="' + h('使用内置官方运行时，无需另装 Node 或 dsh', 'Use the bundled official runtime with no separate Node or dsh needed') + '">' + h('客户端内置', 'Bundled') + '</button>'
+    + '<button type="button" data-smart-runtime="probe" class="primary" data-tip="' + h('直连本机已运行的官方 Web UI（默认 3080）', 'Connect to an official Web UI already running on this machine (3080 by default)') + '" aria-description="' + h('直连本机已运行的官方 Web UI（默认 3080）', 'Connect to an official Web UI already running on this machine (3080 by default)') + '">' + h('本机已运行', 'Already running') + '</button>'
+    + '<button type="button" data-smart-runtime="installed" class="primary" data-tip="' + h('由客户端在后台启动本机 PATH 中的 dsh', 'Start the dsh binary on your PATH in the background') + '" aria-description="' + h('由客户端在后台启动本机 PATH 中的 dsh', 'Start the dsh binary on your PATH in the background') + '">' + h('本机已安装', 'Installed') + '</button>'
+    + '<button type="button" data-smart-runtime="npx" class="primary" data-tip="' + h('离线使用本地 npx 缓存包启动', 'Start offline from the local npx cache') + '" aria-description="' + h('离线使用本地 npx 缓存包启动', 'Start offline from the local npx cache') + '">' + h('npx 缓存', 'npx cache') + '</button>'
     + '</div>'
     + '<p class="caption" style="margin:8px 0 0" data-runtime-status role="status" aria-live="polite"></p>'
     + '<div class="action-bar"><button type="button" data-runtime-undo disabled>' + h('撤销更改', 'Undo changes') + '</button>'
@@ -251,20 +259,20 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     + '<input id="port" inputmode="numeric" placeholder="' + h('例如 13080', 'e.g. 13080') + '" spellcheck="false">'
     + '<button id="port-save">' + h('保存', 'Save') + '</button>'
     + '</div>'
-    + '<p class="caption" style="margin:10px 0 0" id="port-note">' + h('仅影响客户端自己启动的 dsh。自动依次尝试 3080、13080，均被占用时使用随机端口；固定端口不自动回退。', 'Only a dsh this client starts. Automatic mode tries 3080, then 13080, then an OS-assigned port. A pinned port does not fall back.') + '</p>'
+    + '<p class="caption" style="margin:10px 0 0" id="port-note">' + h('仅作用于客户端启动的服务；自动优先 3080 / 13080，固定端口不回退', 'Applies to client-started services; Auto tries 3080, 13080, then random. Fixed ports do not fall back.') + '</p>'
     + '</div>'
     + '<div id="custom-block" hidden>'
     + '<div class="field-row flat-field">'
     + '<input id="url" placeholder="' + h('例如 http://127.0.0.1:3080', 'e.g. http://127.0.0.1:3080') + '" spellcheck="false">'
     + '<button id="save" class="primary">' + h('保存并连接', 'Save and connect') + '</button>'
     + '</div>'
-    + '<p class="caption" style="margin:10px 0 0">' + h('直连该地址上的 Web UI。服务停掉后不会自动改用本地运行时。', 'Connects straight to the Web UI at that address. If it stops, this client does not fall back to a local runtime.') + '</p>'
+    + '<p class="caption" style="margin:10px 0 0">' + h('直连指定 Web UI，断开时不自动回退本地运行时', 'Connect directly to this Web UI without falling back to a local runtime.') + '</p>'
     + '</div>'
     + '<p class="caption" style="margin:10px 0 0" id="note"></p>'
     + '</section>'
     // Data environment pane: matches the DSH host settings flow.
     + '<section class="pane" data-pane="data" hidden>'
-    + '<div class="pane-head"><h1 class="pane-title">' + h('数据环境', 'Data environment') + '<span class="tag" id="data-badge">DSH_HOME</span></h1></div>'
+    + '<div class="pane-head"><h1 class="pane-title">' + h('数据环境', 'Data environment') + '<span class="tag" id="data-badge" hidden></span></h1></div>'
     + '<div class="runtime-picks data-mode-picks" id="data-picks" role="radiogroup" aria-label="' + h('DSH 数据环境', 'DSH data environment') + '">'
     + '<button type="button" role="radio" aria-checked="true" id="data-shared" class="primary" disabled>' + h('共享环境', 'Shared') + '</button>'
     + '<button type="button" role="radio" aria-checked="false" id="data-isolated" disabled>' + h('桌面端独立环境', 'Desktop isolated') + '</button>'

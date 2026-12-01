@@ -29,8 +29,8 @@ export function renderOnboardingPageUrl(chinese: boolean, icon: string): string 
     + 'main{flex:1;display:grid;place-items:center;padding:36px 24px 20px}'
     + '.shell{width:min(760px,100%)}'
     + '.head{text-align:center;margin-bottom:28px}'
-    + '.mark{width:48px;height:48px;border-radius:var(--dsw-radius-lg);display:block;margin:0 auto 16px}'
-    + 'h1{font-size:20px;line-height:28px;font-weight:500;color:var(--dsw-alias-label-primary)}'
+    + '.mark{width:44px;height:44px;border-radius:var(--dsw-radius-md);display:block;margin:0 auto 14px;box-shadow:var(--dsw-elevation-panel)}'
+    + 'h1{font-size:20px;line-height:28px;font-weight:500;letter-spacing:-.01em;color:var(--dsw-alias-label-primary)}'
     + '.lead{margin:6px 0 0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}'
     + '.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:stretch}'
     + '.card{display:flex;flex-direction:column;background:var(--dsw-alias-settings-card-fill);border:.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl);padding:24px 24px 20px;transition:border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}'
@@ -69,29 +69,29 @@ export function renderOnboardingPageUrl(chinese: boolean, icon: string): string 
     + '</style></head><body><main><div class="shell">'
     + '<div class="head">' + icon
     + '<h1>' + escapeHtml(title) + '</h1>'
-    + '<p class="lead">' + escapeHtml(h('选择你的使用方式，之后随时可在桌面设置中切换。', 'Choose how you want to use it. You can switch any time in Desktop settings.')) + '</p>'
+    + '<p class="lead">' + escapeHtml(h('选择使用方式，随时可在桌面设置中切换', 'Choose how to start. Switch any time in Desktop settings.')) + '</p>'
     + '</div>'
     + '<div class="grid">'
     + '<section class="card">'
     + '<div class="card-head"><span class="badge-icon">' + USER_SVG + '</span><h2>' + escapeHtml(h('个人使用', 'Personal use')) + '</h2></div>'
-    + '<p class="desc">' + escapeHtml(h('直接启动本地内置 DSH 运行时，用自己的 DeepSeek 账号或模型 API Key 开始使用。', 'Start the bundled local DSH runtime with your own DeepSeek account or model API keys.')) + '</p>'
+    + '<p class="desc">' + escapeHtml(h('使用个人账号或 API Key，本地即开即用', 'Start locally with your own account or API key')) + '</p>'
     + '<ul>'
-    + item('开箱即用，自动启动内置 DSH 运行时', 'Ready out of the box with the bundled DSH runtime')
-    + item('使用个人数据目录，支持自定义模型与插件', 'Uses your personal data directory, models and plugins')
-    + item('内置精选插件索引与 DSH Market Pro', 'Includes the curated plugin index and DSH Market Pro')
+    + item('内置官方 DSH 运行时', 'Bundled official DSH runtime')
+    + item('独立个人数据与插件配置', 'Personal data, models, and plugins')
+    + item('内置 DSH Market Pro', 'Curated plugin index and DSH Market Pro')
     + '</ul>'
     + '<div class="card-foot"><button id="onboarding-personal" class="primary" type="button">' + escapeHtml(h('开始个人使用', 'Continue for personal use')) + '</button></div>'
     + '</section>'
     + '<section class="card">'
-    + '<div class="card-head"><span class="badge-icon">' + ORG_SVG + '</span><h2>' + escapeHtml(h('加入企业 / 组织', 'Join an organisation')) + '</h2></div>'
-    + '<p class="desc">' + escapeHtml(h('输入 IT 提供的组织地址，用公司账号登录后自动完成配置。', 'Enter the address from IT and sign in with your company account.')) + '</p>'
+    + '<div class="card-head"><span class="badge-icon">' + ORG_SVG + '</span><h2>' + escapeHtml(h('加入组织', 'Join organisation')) + '</h2></div>'
+    + '<p class="desc">' + escapeHtml(h('输入 IT 提供的组织地址，企业账号一键接入', 'Enter the organisation address from IT to sign in')) + '</p>'
     + '<ul>'
-    + item('自动配置组织提供的模型，无需自填 API Key', 'Uses organisation models with no personal API key needed')
-    + item('同步团队所需的插件、公司 Skill 与工具权限', 'Syncs team plugins, company skills and tool permissions')
-    + item('组织数据与个人 ~/.dsh 分开存放，随时可离开', 'Kept separate from your personal ~/.dsh; leave any time')
+    + item('自动配置企业模型与权限', 'Managed models and permissions, no personal key')
+    + item('同步团队插件与公司 Skill', 'Synced team plugins and company skills')
+    + item('与个人数据目录完全隔离', 'Isolated from your personal ~/.dsh; leave any time')
     + '</ul>'
     + '<div class="card-foot"><div class="join-form">'
-    + '<input id="onboarding-join-url" spellcheck="false" autocomplete="url" placeholder="' + escapeHtml(h('输入组织加入地址，如 https://dsh.example.com', 'Organisation URL, e.g. https://dsh.example.com')) + '" aria-label="' + escapeHtml(h('加入地址', 'Join address')) + '">'
+    + '<input id="onboarding-join-url" spellcheck="false" autocomplete="url" placeholder="https://dsh.example.com" aria-label="' + escapeHtml(h('加入地址', 'Join address')) + '">'
     + '<button id="onboarding-join-go" class="secondary" type="button">' + escapeHtml(h('登录并加入', 'Sign in and join')) + '</button>'
     + '</div><p id="onboarding-join-status" class="status" role="status" aria-live="polite"></p></div>'
     + '</section>'

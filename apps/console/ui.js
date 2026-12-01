@@ -53,6 +53,7 @@ const PATHS = {
   chart: ['M3 3v18h18', 'M8 17v-4', 'M13 17V8', 'M18 17v-7'],
   cpu: ['M6 6h12v12H6z', 'M10 10h4v4h-4z', 'M9 2v4', 'M15 2v4', 'M9 18v4', 'M15 18v4', 'M2 9h4', 'M2 15h4', 'M18 9h4', 'M18 15h4'],
   store: ['M3 9l1.5-5h15L21 9', 'M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z', 'M5 13v8h14v-8', 'M10 21v-5h4v5'],
+  plug: ['M12 22v-5', 'M9 8V2', 'M15 8V2', 'M18 8v5a6 6 0 0 1-12 0V8z'],
   gauge: ['M3.5 18a10 10 0 1 1 17 0', 'm12 14 4-5', 'M12 14h.01'],
 }
 
@@ -128,6 +129,35 @@ export function table(columns, rows, { onRow, emptyState } = {}) {
     }, columns.map(column => h('td', { class: column.className ?? null }, column.cell(row))))))))
 }
 
+/** A two-up grid of rich resource cards. renderCard(row) should return resourceCard(). */
+export function cardGrid(rows, renderCard, { emptyState } = {}) {
+  if (rows.length === 0 && emptyState) return emptyState
+  return h('div', { class: 'resource-grid' }, rows.map(renderCard))
+}
+
+/** Rich list item: icon/title header, optional description, labelled facts and footer actions. */
+export function resourceCard({ leading, title, titleExtras = [], subtitle, description, meta = [], actions = [], onclick }) {
+  const clickable = typeof onclick === 'function'
+  const ignoreAction = (event) => event.target.closest('button, a, select, input')
+  return h('article', {
+    class: 'resource-card' + (clickable ? ' clickable' : ''),
+    tabindex: clickable ? '0' : null,
+    onclick: clickable ? (event) => { if (!ignoreAction(event)) onclick() } : null,
+    onkeydown: clickable ? (event) => { if (event.key === 'Enter' && !ignoreAction(event)) onclick() } : null,
+  },
+  h('div', { class: 'resource-card-head' },
+    leading,
+    h('div', { class: 'resource-card-heading' },
+      h('div', { class: 'resource-card-title-line' }, h('span', { class: 'resource-card-title' }, title), titleExtras),
+      subtitle && h('div', { class: 'resource-card-subtitle' }, subtitle)),
+    clickable && h('span', { class: 'resource-card-open' }, icon('chevron'))),
+  description && h('div', { class: 'resource-card-desc' }, description),
+  meta.length > 0 && h('dl', { class: 'resource-card-meta' }, meta.map(item => h('div', { class: 'resource-meta' + (item.wide ? ' wide' : '') },
+    h('dt', {}, item.label),
+    h('dd', { class: item.mono ? 'mono' : null }, item.value)))),
+  actions.length > 0 && h('div', { class: 'resource-card-foot' }, h('div', { class: 'row-actions' }, actions)))
+}
+
 export function searchBox(placeholder, oninput, value = '') {
   return h('div', { class: 'search' }, icon('search'), h('input', { type: 'search', placeholder, value, oninput: (event) => oninput(event.target.value), 'aria-label': placeholder }))
 }
@@ -184,9 +214,10 @@ function raiseToasts() {
  * is never dropped silently. Pages opt in per dialog; explicit footer buttons
  * (cancel/save) keep their own semantics and are not guarded.
  */
-export function openDialog({ title, wide = false, drawer = false, isDirty, build }) {
+export function openDialog({ title, compact = false, wide = false, drawer = false, isDirty, build }) {
   return new Promise((resolve) => {
-    const dialog = h('dialog', { class: (wide ? 'wide ' : '') + (drawer ? 'drawer' : ''), 'aria-label': title })
+    const classes = [compact ? 'compact' : '', wide ? 'wide' : '', drawer ? 'drawer' : ''].filter(Boolean).join(' ')
+    const dialog = h('dialog', { class: classes || null, 'aria-label': title })
     let settled = false
     const close = (value) => {
       if (settled) return
@@ -226,6 +257,7 @@ export function openDialog({ title, wide = false, drawer = false, isDirty, build
 export function confirmAction({ title, text, confirmLabel, typeToConfirm, danger = true }) {
   return openDialog({
     title,
+    compact: true,
     build: (close) => {
       const confirmButton = button(confirmLabel, { kind: danger ? 'danger' : 'primary', disabled: typeToConfirm !== undefined, onclick: () => close(true) })
       const input = typeToConfirm === undefined ? null : h('input', {

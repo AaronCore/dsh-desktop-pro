@@ -45,6 +45,27 @@ export function createWeCom(config: WeComConfig, fetchImpl: typeof fetch = fetch
     return body
   }
 
+  /** Turn WeCom's common visible-range, API-permission and trusted-IP failures into the action IT has to take. */
+  function explainDirectoryError(error: unknown): unknown {
+    if (!(error instanceof IdentityError)) return error
+    const text = error.message
+    const code = /(?:failed|answered HTTP \d+):\s*(\d{4,6})\b/.exec(text)?.[1]
+    let message: string | undefined
+    if (code === '60011') {
+      message = '企业微信通讯录可见范围不足（60011）：应用没有读取指定部门或成员的权限。请在企业微信管理后台把自建应用的「可见范围」设为全部成员，或至少覆盖整个组织架构，再重试同步。'
+    } else if (code === '50002' || code === '60021') {
+      message = '企业微信成员不在应用可见范围（' + code + '）：请把自建应用的「可见范围」设为全部成员，或至少覆盖需要同步的成员及其部门，再重试同步。'
+    } else if (code === '60020') {
+      message = '企业微信服务器出口 IP 不可信（60020）：请把 DSH 服务端所在机器的公网出口 IP 加入企业微信应用的企业可信 IP / 可信 IP 配置，再重试同步。'
+    } else if (code === '48001' || code === '48002' || code === '48008' || code === '48009') {
+      message = '企业微信通讯录 API 权限不足（' + code + '）：请确认使用的是企业自建应用的 Secret，而不是「通讯录同步」Secret；自建应用应通过可见范围读取通讯录。'
+    } else if (code === '40001' || code === '40013') {
+      message = '企业微信应用凭证无效（' + code + '）：请核对 Corp ID 与自建应用 Secret 是否属于同一企业、同一个应用；Secret 重置后需要在控制台重新保存。'
+    }
+    if (message === undefined) return error
+    return new IdentityError(error.code, message, error.status)
+  }
+
   const signIn: SignInConnector = {
     id: 'wecom',
     label: { zh: '企业微信', en: 'WeCom' },
@@ -70,34 +91,36 @@ export function createWeCom(config: WeComConfig, fetchImpl: typeof fetch = fetch
   const directory: DirectoryConnector = {
     source: 'wecom',
     async fetch() {
-      const list = await get<WeComAnswer & { department?: Array<{ id?: number; name?: string; parentid?: number }> }>('/cgi-bin/department/list', {}, 'WeCom departments')
-      const all = (list.department ?? []).filter(dep => dep.id !== undefined)
-      const ids = new Set(all.map(dep => String(dep.id)))
-      // The organisation itself is the department without a parent in the list; its children are top level here.
-      const roots = new Set(all.filter(dep => dep.parentid === undefined || dep.parentid === 0 || !ids.has(String(dep.parentid))).map(dep => String(dep.id)))
-      const departments = all.filter(dep => !roots.has(String(dep.id))).map(dep => ({
-        externalId: String(dep.id),
-        name: dep.name ?? String(dep.id),
-        parentExternalId: roots.has(String(dep.parentid)) ? null : String(dep.parentid),
-      }))
-      const users = new Map<string, DirectoryUser>()
-      for (const department of all) {
-        const members = await get<WeComAnswer & { userlist?: Array<{ userid?: string; name?: string; email?: string; biz_mail?: string; department?: number[]; main_department?: number; status?: number }> }>(
-          '/cgi-bin/user/list', { department_id: String(department.id) }, 'WeCom department members')
-        for (const member of members.userlist ?? []) {
-          if (typeof member.userid !== 'string' || users.has(member.userid)) continue
-          const primary = member.main_department ?? member.department?.[0]
-          users.set(member.userid, {
-            externalId: member.userid,
-            name: member.name ?? member.userid,
-            email: (member.biz_mail || member.email || '').toLowerCase() || null,
-            // 1 active, 4 not yet activated: members. 2 disabled, 5 left: not.
-            active: member.status !== 2 && member.status !== 5,
-            departmentExternalId: primary === undefined || roots.has(String(primary)) ? null : String(primary),
-          })
+      try {
+        const list = await get<WeComAnswer & { department?: Array<{ id?: number; name?: string; parentid?: number }> }>('/cgi-bin/department/list', {}, 'WeCom departments')
+        const all = (list.department ?? []).filter(dep => dep.id !== undefined)
+        const ids = new Set(all.map(dep => String(dep.id)))
+        // The organisation itself is the department without a parent in the list; its children are top level here.
+        const roots = new Set(all.filter(dep => dep.parentid === undefined || dep.parentid === 0 || !ids.has(String(dep.parentid))).map(dep => String(dep.id)))
+        const departments = all.filter(dep => !roots.has(String(dep.id))).map(dep => ({
+          externalId: String(dep.id),
+          name: dep.name ?? String(dep.id),
+          parentExternalId: roots.has(String(dep.parentid)) ? null : String(dep.parentid),
+        }))
+        const users = new Map<string, DirectoryUser>()
+        for (const department of all) {
+          const members = await get<WeComAnswer & { userlist?: Array<{ userid?: string; name?: string; email?: string; biz_mail?: string; department?: number[]; main_department?: number; status?: number }> }>(
+            '/cgi-bin/user/list', { department_id: String(department.id) }, 'WeCom department members')
+          for (const member of members.userlist ?? []) {
+            if (typeof member.userid !== 'string' || users.has(member.userid)) continue
+            const primary = member.main_department ?? member.department?.[0]
+            users.set(member.userid, {
+              externalId: member.userid,
+              name: member.name ?? member.userid,
+              email: (member.biz_mail || member.email || '').toLowerCase() || null,
+              // 1 active, 4 not yet activated: members. 2 disabled, 5 left: not.
+              active: member.status !== 2 && member.status !== 5,
+              departmentExternalId: primary === undefined || roots.has(String(primary)) ? null : String(primary),
+            })
+          }
         }
-      }
-      return { departments, users: [...users.values()] }
+        return { departments, users: [...users.values()] }
+      } catch (error) { throw explainDirectoryError(error) }
     },
   }
 

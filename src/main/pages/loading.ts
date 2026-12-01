@@ -11,8 +11,8 @@ export function renderLoadingPageUrl(chinese: boolean, icon: string): string {
     + '<meta name="color-scheme" content="light dark"><title>' + title + '</title><style>'
     + hostTokensCss()
     + '*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center}'
-    + 'main{width:min(360px,calc(100vw - 40px));text-align:center}.mark{width:56px;height:56px;border-radius:var(--dsw-radius-lg);box-shadow:var(--dsw-elevation-panel)}'
-    + 'h1{margin:20px 0 8px;font-size:20px;line-height:28px;font-weight:500;color:var(--dsw-alias-label-primary)}'
+    + 'main{width:min(360px,calc(100vw - 40px));text-align:center}.mark{width:48px;height:48px;border-radius:var(--dsw-radius-md);box-shadow:var(--dsw-elevation-panel)}'
+    + 'h1{margin:18px 0 6px;font-size:20px;line-height:28px;font-weight:500;letter-spacing:-.01em;color:var(--dsw-alias-label-primary)}'
     + '#loading-status{margin:0;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:22px}.hint{margin:8px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}'
     + '.activity{height:20px;margin:20px auto 0;display:flex;justify-content:center;align-items:center;gap:6px}'
     // An author rule beats the UA stylesheet, so [hidden] needs restating here.

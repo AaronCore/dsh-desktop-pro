@@ -8,14 +8,14 @@ import { createServer, type Server } from 'node:http'
 import { extname, join, normalize, sep } from 'node:path'
 import { createPublicKey } from 'node:crypto'
 import {
-  API, checkDeviceProof, DEVICE_ID_HEADER, DEVICE_PROOF_HEADER, DEVICE_PROOF_WINDOW_MS, ENROLLMENT_SCHEMA, keyFingerprint, PROTOCOL_VERSION,
-  validateProfileSpec, type AuditBatch, type DiscoveryResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
+  API, checkDeviceProof, DEVICE_ID_HEADER, DEVICE_PROOF_HEADER, DEVICE_PROOF_WINDOW_MS, ENROLLMENT_SCHEMA, keyFingerprint, PROTOCOL_HEADER, PROTOCOL_VERSION,
+  validateProfileSpec, type AuditBatch, type DiscoveryResponse, type ManagedMcpServer, type McpListResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
 } from '@dsh-desktop-pro/protocol'
 import { queryAudit, verifyAudit } from './audit.ts'
 import { createAuth, isLoopbackRedirect, type Auth } from './auth.ts'
 import { messagePage, pageLanguage, signInPage } from './pages.ts'
 import { createComposer, type Composer } from './compose.ts'
-import type { ServerConfig } from './config.ts'
+import type { DirectoryConfig, OidcConfig, ServerConfig } from './config.ts'
 import { createSealer, newId } from './crypto.ts'
 import { parseCsv } from './csv.ts'
 import type { Db } from './db.ts'
@@ -26,11 +26,58 @@ import {
   bearer, cookies, createRouter, HttpError, readForm, readJson, readText, redirect, securityHeaders, sendHtml, sendJson, setCookie, type Context,
 } from './http.ts'
 import { migrate } from './migrations.ts'
-import { createMarket, type Market } from './market.ts'
+import { createMarket, type LibraryMcp, type Market } from './market.ts'
 import { createMetering, localDay, type Metering } from './metering.ts'
 import { startRetention } from './retention.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
 import { createStore, ROLES, type Role, type Store, type User } from './store.ts'
+
+/** Placeholder shown instead of MCP env/header values; saving it back preserves the stored value. */
+const MCP_SECRET_MASK = '••••••'
+
+function redactMcpConfig(config: ManagedMcpServer): ManagedMcpServer {
+  return {
+    ...config,
+    ...config.env !== undefined && { env: Object.fromEntries(Object.keys(config.env).map(key => [key, MCP_SECRET_MASK])) },
+    ...config.headers !== undefined && { headers: Object.fromEntries(Object.keys(config.headers).map(key => [key, MCP_SECRET_MASK])) },
+  }
+}
+
+function redactMcp<T extends { config: ManagedMcpServer }>(item: T): T {
+  return { ...item, config: redactMcpConfig(item.config) } as T
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]') return true
+  const octets = host.split('.')
+  return octets.length === 4 && Number(octets[0]) === 127 && octets.every(part => /^\d+$/.test(part) && Number(part) >= 0 && Number(part) <= 255)
+}
+
+function normalizeOidcIssuer(value: string): string | undefined {
+  let url: URL
+  try { url = new URL(value) } catch { return undefined }
+  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHostname(url.hostname))) return undefined
+  return url.href.replace(/\/$/, '')
+}
+
+/** The console never reads secrets back. When an edit carries the mask unchanged, restore that key's stored value before validating. */
+function restoreMaskedMcpSecrets(input: Record<string, unknown>, current: LibraryMcp | undefined): void {
+  if (current === undefined || input['config'] === null || typeof input['config'] !== 'object' || Array.isArray(input['config'])) return
+  const config = input['config'] as Record<string, unknown>
+  const restore = (field: 'env' | 'headers'): void => {
+    const values = config[field]
+    const existing = (current.config as unknown as Record<string, Record<string, string> | undefined>)[field]
+    if (values === null || typeof values !== 'object' || Array.isArray(values) || existing === undefined) return
+    const mutable = values as Record<string, unknown>
+    for (const [key, value] of Object.entries(mutable)) {
+      if (value === MCP_SECRET_MASK && existing[key] !== undefined) mutable[key] = existing[key]
+    }
+  }
+  restore('env')
+  restore('headers')
+}
 
 const CONSOLE_COOKIE = 'dsh_console'
 
@@ -86,9 +133,42 @@ export async function createApp(options: AppOptions): Promise<App> {
   const sealer = createSealer(config.secret)
   const store = createStore(db, config.tenant.id, sealer)
   await store.ensureTenant(config.tenant.name)
-  const identity = createIdentitySources(config, fetchImpl)
-  const auth = createAuth(store, config, identity.signIn)
-  const market = createMarket(db, store.tenantId, config, fetchImpl)
+
+  // Live identity settings: database overrides .env so IT can connect Feishu,
+  // DingTalk, WeCom or OIDC right from the console without editing .env or restarting.
+  interface StoredIdentity { directory?: DirectoryConfig; oidc?: OidcConfig }
+  async function loadStoredIdentity(): Promise<StoredIdentity> {
+    const row = await db.get<{ directory_sealed: string | null; oidc_sealed: string | null }>(
+      'SELECT directory_sealed, oidc_sealed FROM identity_settings WHERE tenant_id = $1', [store.tenantId])
+    if (row === undefined) return {}
+    return {
+      ...row.directory_sealed !== null && { directory: JSON.parse(sealer.open(row.directory_sealed)) as DirectoryConfig },
+      ...row.oidc_sealed !== null && { oidc: JSON.parse(sealer.open(row.oidc_sealed)) as OidcConfig },
+    }
+  }
+  async function saveStoredIdentity(next: StoredIdentity): Promise<void> {
+    const dirSealed = next.directory === undefined ? null : sealer.seal(JSON.stringify(next.directory))
+    const oidcSealed = next.oidc === undefined ? null : sealer.seal(JSON.stringify(next.oidc))
+    const now = Date.now()
+    const updated = await db.run('UPDATE identity_settings SET directory_sealed = $1, oidc_sealed = $2, updated_at = $3 WHERE tenant_id = $4', [dirSealed, oidcSealed, now, store.tenantId])
+    if (updated === 0) {
+      await db.run('INSERT INTO identity_settings (tenant_id, directory_sealed, oidc_sealed, updated_at) VALUES ($1, $2, $3, $4)', [store.tenantId, dirSealed, oidcSealed, now])
+    }
+  }
+
+  let storedIdentity = await loadStoredIdentity()
+  const activeDirectoryConfig = (): DirectoryConfig | undefined => storedIdentity.directory ?? config.directory
+  const activeOidcConfig = (): OidcConfig | undefined => storedIdentity.oidc ?? config.oidc
+  const effectiveIdentityConfig = (): ServerConfig => ({
+    ...config,
+    directory: activeDirectoryConfig(),
+    oidc: activeOidcConfig(),
+  })
+
+  const initialIdentity = createIdentitySources(effectiveIdentityConfig(), fetchImpl)
+  const auth = createAuth(store, config, initialIdentity.signIn)
+  const market = createMarket(db, store.tenantId, config, fetchImpl, sealer)
+  await market.sealMcpConfigsAtRest()
   const composer = createComposer(store, config, sealer, createGateway(config.gateway, fetchImpl, db, store.tenantId), market)
   const metering = createMetering(db, store.tenantId, sealer, config)
   const router = createRouter()
@@ -98,9 +178,43 @@ export async function createApp(options: AppOptions): Promise<App> {
   /** Ends waiting long polls before the database closes. */
   let shuttingDown = false
   const stopRetention = startRetention(db, store.tenantId, config.retention)
-  const directory = identity.directory === undefined ? undefined
-    : createDirectorySync({ db, store, connector: identity.directory, config: config.directorySync, onDisabled: userId => offboard(userId) })
+  let directory: DirectorySync | undefined = initialIdentity.directory === undefined ? undefined
+    : createDirectorySync({ db, store, connector: initialIdentity.directory, config: config.directorySync, onDisabled: userId => offboard(userId) })
   directory?.start()
+
+  // Identity reloads and writes are serialised as one critical section. Without
+  // this, two console saves can both wait for the same worker to stop and then
+  // start two directory sync loops, one of which is no longer referenced.
+  let identityChain: Promise<unknown> = Promise.resolve()
+  function mutateIdentity<T>(work: () => Promise<T>): Promise<T> {
+    const run = identityChain.then(work)
+    identityChain = run.catch(() => undefined)
+    return run
+  }
+
+  async function reloadIdentity(startTimer = true): Promise<void> {
+    await directory?.stop()
+    const next = createIdentitySources(effectiveIdentityConfig(), fetchImpl)
+    auth.setConnectors(next.signIn)
+    directory = next.directory === undefined ? undefined
+      : createDirectorySync({ db, store, connector: next.directory, config: config.directorySync, onDisabled: userId => offboard(userId) })
+    if (startTimer) directory?.start()
+  }
+
+  /** Persist before committing process state; roll the write back if the new connectors cannot be loaded. */
+  async function commitIdentity(nextIdentity: StoredIdentity): Promise<void> {
+    const previous = storedIdentity
+    await saveStoredIdentity(nextIdentity)
+    storedIdentity = nextIdentity
+    try {
+      await reloadIdentity(true)
+    } catch (error) {
+      storedIdentity = previous
+      await saveStoredIdentity(previous).catch(() => undefined)
+      await reloadIdentity(true).catch(() => undefined)
+      throw error
+    }
+  }
 
   /**
    * The console authenticates with a cookie, so a change must come from the
@@ -120,9 +234,25 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   // ---------- client API ----------
 
-  router.get(API.discovery, async ({ res }) => {
+  /** Protocol versions are capabilities, not passwords: absent or malformed means the safe legacy profile. */
+  function requestedProtocol(value: string | string[] | undefined, fallback = 2): number {
+    const raw = Array.isArray(value) ? value[0] : value
+    const version = Number(raw)
+    return Number.isInteger(version) && version >= 1 && version <= 99 ? version : fallback
+  }
+
+  /** MCP was introduced in protocol 3; protocol 2 clients reject unknown desired-state keys. */
+  function composeCapabilities(protocol: number): { mcp: boolean } {
+    return { mcp: protocol >= 3 }
+  }
+
+  router.get(API.discovery, async ({ req, res }) => {
     const tenant = await store.tenant()
-    const body: DiscoveryResponse = { protocol: PROTOCOL_VERSION, organization: { id: tenant.id, name: tenant.name }, signIn: auth.signInMethods() }
+    // Answer with the highest version both sides know. A protocol-2 client can
+    // keep working because the server filters newer optional document sections;
+    // a newer client still rejects a lower answer when it needs newer semantics.
+    const protocol = Math.min(requestedProtocol(req.headers[PROTOCOL_HEADER], PROTOCOL_VERSION), PROTOCOL_VERSION)
+    const body: DiscoveryResponse = { protocol, organization: { id: tenant.id, name: tenant.name }, signIn: auth.signInMethods() }
     sendJson(res, 200, body)
   })
 
@@ -191,10 +321,11 @@ export async function createApp(options: AppOptions): Promise<App> {
    * Bearer token plus a proof from the device key the server enrolled. The
    * proof signs the body too, so the body is read here and handed back parsed.
    */
-  async function device(ctx: Context): Promise<{ person: User; deviceId: string; body: unknown }> {
+  async function device(ctx: Context): Promise<{ person: User; deviceId: string; body: unknown; protocol: number }> {
     const { person } = await signedIn(ctx)
     const raw = ctx.method === 'GET' || ctx.method === 'HEAD' ? '' : await readText(ctx.req, 1_000_000)
     const deviceId = String(ctx.req.headers[DEVICE_ID_HEADER] ?? '')
+    const protocol = requestedProtocol(ctx.req.headers[PROTOCOL_HEADER])
     const row = await db.get<{ user_id: string; public_key: string; status: string }>(
       'SELECT user_id, public_key, status FROM devices WHERE tenant_id = $1 AND id = $2', [store.tenantId, deviceId])
     if (row === undefined || row.user_id !== person.id) throw new HttpError(401, 'unknown_device')
@@ -206,12 +337,12 @@ export async function createApp(options: AppOptions): Promise<App> {
     if ((usedProofs.get(proof) ?? 0) > now) throw new HttpError(401, 'replayed_device_proof')
     for (const [seen, until] of usedProofs) if (until <= now) usedProofs.delete(seen)
     usedProofs.set(proof, now + DEVICE_PROOF_WINDOW_MS * 2)
-    await db.run('UPDATE devices SET last_seen_at = $1 WHERE id = $2', [now, deviceId])
+    await db.run('UPDATE devices SET last_seen_at = $1, protocol = $2 WHERE id = $3', [now, protocol, deviceId])
     let body: unknown = {}
     if (raw !== '') {
       try { body = JSON.parse(raw) as unknown } catch { throw new HttpError(400, 'invalid_json') }
     }
-    return { person, deviceId, body }
+    return { person, deviceId, body, protocol }
   }
 
   /**
@@ -241,16 +372,17 @@ export async function createApp(options: AppOptions): Promise<App> {
     }
     const id = newId('dev')
     const now = Date.now()
-    await db.run('INSERT INTO devices (id, tenant_id, user_id, public_key, platform, arch, hostname, client_version, status, created_at, last_seen_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)',
+    const protocol = requestedProtocol(ctx.req.headers[PROTOCOL_HEADER])
+    await db.run('INSERT INTO devices (id, tenant_id, user_id, public_key, platform, arch, hostname, client_version, status, created_at, last_seen_at, protocol) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)',
       [id, store.tenantId, person.id, publicKey, String(body.platform ?? '').slice(0, 40), String(body.arch ?? '').slice(0, 40),
-        String(body.hostname ?? '').slice(0, 200), String(body.clientVersion ?? '').slice(0, 40), 'active', now])
+        String(body.hostname ?? '').slice(0, 200), String(body.clientVersion ?? '').slice(0, 40), 'active', now, protocol])
     await store.audit({ actorType: 'user', actorId: person.id, action: 'device.enrolled', target: id, detail: { platform: String(body.platform ?? ''), hostname: String(body.hostname ?? '') } })
     sendJson(ctx.res, 200, { deviceId: id })
   })
 
   router.get(API.desiredState, async (ctx) => {
-    const { person, deviceId } = await device(ctx)
-    const { signed, fingerprint } = await composer.signedFor(person, deviceId)
+    const { person, deviceId, protocol } = await device(ctx)
+    const { signed, fingerprint } = await composer.signedFor(person, deviceId, composeCapabilities(protocol))
     const served = await db.get<{ served_fingerprint: string | null }>('SELECT served_fingerprint FROM devices WHERE id = $1', [deviceId])
     await db.run('UPDATE devices SET served_revision = $1, served_fingerprint = $2 WHERE id = $3', [signed.payload.revision, fingerprint, deviceId])
     // Audited when the device is given something new, not on every fetch.
@@ -269,7 +401,7 @@ export async function createApp(options: AppOptions): Promise<App> {
    * the expected content is recomputed only when the revision moves.
    */
   router.get(API.watch, async (ctx) => {
-    const { person, deviceId } = await device(ctx)
+    const { person, deviceId, protocol } = await device(ctx)
     const deadline = Date.now() + 50_000
     let closed = false
     ctx.res.on('close', () => { closed = true })
@@ -284,7 +416,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       if (revision !== seenRevision) {
         seenRevision = revision
         const current = await store.user(person.id)
-        expected = current === undefined ? undefined : (await composer.expected([{ id: deviceId, user_id: person.id }])).get(deviceId)
+        expected = current === undefined ? undefined : (await composer.expected([{ id: deviceId, user_id: person.id, protocol }])).get(deviceId)
       }
       const changed = row?.device_status !== 'active' || row.person_status !== 'active' || expected !== row.served_fingerprint
       if (changed || closed || Date.now() >= deadline) {
@@ -387,6 +519,13 @@ export async function createApp(options: AppOptions): Promise<App> {
     const me = await admin(ctx, false)
     const tenant = await store.tenant()
     sendJson(ctx.res, 200, { ...me, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) })
+  })
+  router.patch('/admin/api/organization', async (ctx) => {
+    const me = await admin(ctx)
+    const body = await readJson(ctx.req) as { name?: unknown }
+    const updated = await store.updateTenantName(body.name)
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'organization.updated', target: updated.id, detail: { name: updated.name } })
+    sendJson(ctx.res, 200, { id: updated.id, name: updated.name, revision: updated.config_revision })
   })
 
   router.get('/admin/api/users', async (ctx) => { await admin(ctx, false); sendJson(ctx.res, 200, await store.users()) })
@@ -530,15 +669,16 @@ export async function createApp(options: AppOptions): Promise<App> {
     const person = await store.user(ctx.params['id'] ?? '')
     if (person === undefined) throw new HttpError(404, 'user_not_found')
     const state = await composer.compose(person)
-    if (state.credentials !== undefined) state.credentials = Object.fromEntries(Object.keys(state.credentials).map(name => [name, '••••••']))
+    if (state.credentials !== undefined) state.credentials = Object.fromEntries(Object.keys(state.credentials).map(name => [name, MCP_SECRET_MASK]))
+    if (state.mcp !== undefined) state.mcp = state.mcp.map(redactMcpConfig)
     sendJson(ctx.res, 200, state)
   })
 
   router.get('/admin/api/devices', async (ctx) => {
     await admin(ctx, false)
-    const rows = await db.all('SELECT d.id AS id, d.user_id AS user_id, u.name AS user_name, d.platform AS platform, d.arch AS arch, d.hostname AS hostname, d.client_version AS client_version, d.dsh_version AS dsh_version, d.status AS status, d.applied_revision AS applied_revision, d.applied_result AS applied_result, d.applied_problems AS applied_problems, d.applied_at AS applied_at, d.served_revision AS served_revision, d.last_seen_at AS last_seen_at, d.created_at AS created_at, d.mode AS mode FROM devices d LEFT JOIN users u ON u.id = d.user_id WHERE d.tenant_id = $1 ORDER BY d.last_seen_at DESC', [store.tenantId])
-    const fingerprints = await db.all<{ id: string; user_id: string; applied_fingerprint: string | null }>(
-      "SELECT id, user_id, applied_fingerprint FROM devices WHERE tenant_id = $1 AND status = 'active'", [store.tenantId])
+    const rows = await db.all('SELECT d.id AS id, d.user_id AS user_id, u.name AS user_name, d.platform AS platform, d.arch AS arch, d.hostname AS hostname, d.client_version AS client_version, d.dsh_version AS dsh_version, d.status AS status, d.applied_revision AS applied_revision, d.applied_result AS applied_result, d.applied_problems AS applied_problems, d.applied_at AS applied_at, d.served_revision AS served_revision, d.last_seen_at AS last_seen_at, d.created_at AS created_at, d.mode AS mode, d.protocol AS protocol FROM devices d LEFT JOIN users u ON u.id = d.user_id WHERE d.tenant_id = $1 ORDER BY d.last_seen_at DESC', [store.tenantId])
+    const fingerprints = await db.all<{ id: string; user_id: string; protocol: number | null; applied_fingerprint: string | null }>(
+      "SELECT id, user_id, protocol, applied_fingerprint FROM devices WHERE tenant_id = $1 AND status = 'active'", [store.tenantId])
     const expected = await composer.expected(fingerprints)
     const inSync = new Map(fingerprints.map(row => [row.id, row.applied_fingerprint !== null && row.applied_fingerprint === expected.get(row.id)]))
     sendJson(ctx.res, 200, rows.map(row => ({
@@ -572,10 +712,38 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   // ---------- identity sources ----------
 
+  function safeDirectorySummary(cfg: DirectoryConfig | undefined, fromEnv: boolean) {
+    if (cfg === undefined) return null
+    if (cfg.kind === 'feishu') {
+      return { kind: 'feishu', appId: cfg.feishu.appId, lark: cfg.feishu.apiUrl.includes('larksuite.com'), hasSecret: cfg.feishu.appSecret !== '', fromEnv }
+    }
+    if (cfg.kind === 'dingtalk') {
+      return { kind: 'dingtalk', clientId: cfg.dingtalk.clientId, corpId: cfg.dingtalk.corpId, hasSecret: cfg.dingtalk.clientSecret !== '', fromEnv }
+    }
+    return { kind: 'wecom', corpId: cfg.wecom.corpId, agentId: cfg.wecom.agentId, hasSecret: cfg.wecom.secret !== '', fromEnv }
+  }
+
+  function safeOidcSummary(cfg: OidcConfig | undefined, fromEnv: boolean) {
+    if (cfg === undefined) return null
+    return { issuer: cfg.issuer, clientId: cfg.clientId, label: cfg.label, trustEmail: cfg.trustEmail, hasSecret: Boolean(cfg.clientSecret), fromEnv }
+  }
+
   router.get('/admin/api/identity', async (ctx) => {
     await admin(ctx, false)
+    const dirCfg = activeDirectoryConfig()
+    const oidcCfg = activeOidcConfig()
     sendJson(ctx.res, 200, {
       signIn: auth.signInMethods().map(method => ({ ...method, ...method.id !== 'dev' && { callbackUrl: auth.callbackUrl(method.id) } })),
+      callbacks: {
+        feishu: auth.callbackUrl('feishu'),
+        dingtalk: auth.callbackUrl('dingtalk'),
+        wecom: auth.callbackUrl('wecom'),
+        oidc: auth.callbackUrl('oidc'),
+      },
+      configured: {
+        directory: safeDirectorySummary(dirCfg, storedIdentity.directory === undefined && config.directory !== undefined),
+        oidc: safeOidcSummary(oidcCfg, storedIdentity.oidc === undefined && config.oidc !== undefined),
+      },
       directory: directory === undefined ? null : {
         source: directory.source,
         intervalMinutes: directory.intervalMinutes,
@@ -585,6 +753,107 @@ export async function createApp(options: AppOptions): Promise<App> {
         managed: (await db.get<{ count: number }>("SELECT COUNT(*) AS count FROM users WHERE tenant_id = $1 AND source = $2 AND status = 'active'", [store.tenantId, directory.source]))?.count ?? 0,
       },
     })
+  })
+  router.put('/admin/api/identity/directory', async (ctx) => {
+    const me = await admin(ctx)
+    const body = await readJson(ctx.req) as Record<string, unknown>
+    const kind = typeof body['kind'] === 'string' ? body['kind'] : ''
+    const prev = activeDirectoryConfig()
+    const pick = (key: string, fallback = ''): string => {
+      const value = typeof body[key] === 'string' ? body[key].trim() : ''
+      return value !== '' ? value : fallback
+    }
+    let nextDir: DirectoryConfig
+    if (kind === 'feishu') {
+      const appId = pick('appId')
+      const appSecret = pick('appSecret', prev?.kind === 'feishu' ? prev.feishu.appSecret : '')
+      if (appId === '' || appSecret === '') throw new HttpError(400, 'invalid_identity_config', 'App ID and App Secret are required')
+      const lark = body['lark'] === true
+      nextDir = {
+        kind: 'feishu',
+        feishu: {
+          appId, appSecret,
+          apiUrl: lark ? 'https://open.larksuite.com' : 'https://open.feishu.cn',
+          accountsUrl: lark ? 'https://accounts.larksuite.com' : 'https://accounts.feishu.cn',
+        },
+      }
+    } else if (kind === 'dingtalk') {
+      const clientId = pick('clientId')
+      const clientSecret = pick('clientSecret', prev?.kind === 'dingtalk' ? prev.dingtalk.clientSecret : '')
+      const corpId = pick('corpId')
+      if (clientId === '' || clientSecret === '' || corpId === '') throw new HttpError(400, 'invalid_identity_config', 'Client ID, Client Secret and Corp ID are required')
+      nextDir = {
+        kind: 'dingtalk',
+        dingtalk: {
+          clientId, clientSecret, corpId,
+          apiUrl: 'https://api.dingtalk.com', oapiUrl: 'https://oapi.dingtalk.com', loginUrl: 'https://login.dingtalk.com',
+        },
+      }
+    } else if (kind === 'wecom') {
+      const corpId = pick('corpId')
+      const agentId = pick('agentId')
+      const secret = pick('secret', prev?.kind === 'wecom' ? prev.wecom.secret : '')
+      if (corpId === '' || agentId === '' || secret === '') throw new HttpError(400, 'invalid_identity_config', 'Corp ID, Agent ID and Secret are required')
+      nextDir = {
+        kind: 'wecom',
+        wecom: { corpId, agentId, secret, apiUrl: 'https://qyapi.weixin.qq.com', loginUrl: 'https://login.work.weixin.qq.com' },
+      }
+    } else {
+      throw new HttpError(400, 'invalid_identity_config', 'kind must be feishu, dingtalk or wecom')
+    }
+    // Switching providers is not a configuration edit: external ids and department
+    // trees do not translate automatically. Refuse it while legacy rows exist;
+    // otherwise the first sync of the new source can duplicate the whole organisation.
+    const legacy = await db.get<{ count: number }>(
+      'SELECT (SELECT COUNT(*) FROM users WHERE tenant_id = $1 AND source IS NOT NULL AND source <> $2) + (SELECT COUNT(*) FROM departments WHERE tenant_id = $1 AND source IS NOT NULL AND source <> $2) AS count',
+      [store.tenantId, kind])
+    if ((legacy?.count ?? 0) > 0) {
+      throw new HttpError(409, 'identity_provider_switch', 'Refusing to switch directory provider while members or departments managed by the previous provider still exist.')
+    }
+    await mutateIdentity(async () => {
+      // Construct once before persisting, so malformed settings cannot leave the
+      // database ahead of the connectors actually in use.
+      createIdentitySources({ ...config, directory: nextDir, oidc: activeOidcConfig() }, fetchImpl)
+      await commitIdentity({ ...storedIdentity, directory: nextDir })
+    })
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'identity.directory.saved', target: kind })
+    sendJson(ctx.res, 200, { ok: true, directory: safeDirectorySummary(nextDir, false) })
+  })
+  router.delete('/admin/api/identity/directory', async (ctx) => {
+    const me = await admin(ctx)
+    const prevKind = storedIdentity.directory?.kind ?? config.directory?.kind ?? ''
+    await mutateIdentity(() => commitIdentity({ ...storedIdentity, directory: undefined }))
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'identity.directory.removed', target: prevKind })
+    sendJson(ctx.res, 200, { ok: true })
+  })
+  router.put('/admin/api/identity/oidc', async (ctx) => {
+    const me = await admin(ctx)
+    const body = await readJson(ctx.req) as Record<string, unknown>
+    const prev = activeOidcConfig()
+    const issuerRaw = typeof body['issuer'] === 'string' ? body['issuer'].trim() : ''
+    const clientId = typeof body['clientId'] === 'string' ? body['clientId'].trim() : ''
+    const issuer = normalizeOidcIssuer(issuerRaw)
+    if (issuer === undefined) throw new HttpError(400, 'invalid_oidc_issuer')
+    if (clientId === '') throw new HttpError(400, 'invalid_identity_config', 'Client ID is required')
+    const clientSecretRaw = typeof body['clientSecret'] === 'string' ? body['clientSecret'].trim() : ''
+    const clientSecret = clientSecretRaw !== '' ? clientSecretRaw : prev?.clientSecret
+    const label = typeof body['label'] === 'string' && body['label'].trim() !== '' ? body['label'].trim().slice(0, 60) : 'Company SSO'
+    const nextOidc: OidcConfig = {
+      issuer, clientId, scopes: 'openid profile email', label, trustEmail: body['trustEmail'] === true,
+      ...clientSecret !== undefined && clientSecret !== '' && { clientSecret },
+    }
+    await mutateIdentity(async () => {
+      createIdentitySources({ ...config, directory: activeDirectoryConfig(), oidc: nextOidc }, fetchImpl)
+      await commitIdentity({ ...storedIdentity, oidc: nextOidc })
+    })
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'identity.oidc.saved', target: issuer })
+    sendJson(ctx.res, 200, { ok: true, oidc: safeOidcSummary(nextOidc, false) })
+  })
+  router.delete('/admin/api/identity/oidc', async (ctx) => {
+    const me = await admin(ctx)
+    await mutateIdentity(() => commitIdentity({ ...storedIdentity, oidc: undefined }))
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'identity.oidc.removed', target: 'oidc' })
+    sendJson(ctx.res, 200, { ok: true })
   })
   router.post('/admin/api/identity/directory/preview', async (ctx) => {
     await admin(ctx, false)
@@ -794,6 +1063,22 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, { skills: await market.skillsForClient(person.id) } satisfies SkillListResponse)
   })
 
+  router.get(API.mcp, async (ctx) => {
+    const { person } = await device(ctx)
+    sendJson(ctx.res, 200, { mcps: await market.mcpsForClient(person.id) } satisfies McpListResponse)
+  })
+  router.put(API.mcp + '/:id/subscription', async (ctx) => {
+    const { person, deviceId, body: payload } = await device(ctx)
+    const body = payload as { installed?: unknown }
+    if (typeof body.installed !== 'boolean') throw new HttpError(400, 'invalid_installed')
+    const id = ctx.params['id'] ?? ''
+    if (await market.subscribeMcp(person.id, id, body.installed)) {
+      await store.bumpRevision()
+      await store.audit({ actorType: 'user', actorId: person.id, action: body.installed ? 'mcp.installed' : 'mcp.removed', target: id, detail: { device: deviceId } })
+    }
+    sendJson(ctx.res, 200, { mcps: await market.mcpsForClient(person.id) } satisfies McpListResponse)
+  })
+
   router.get('/admin/api/market', async (ctx) => {
     await admin(ctx, false)
     sendJson(ctx.res, 200, { plugins: await market.plugins(), sources: await market.sources() })
@@ -887,6 +1172,35 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, { ok: true })
   })
 
+  router.get('/admin/api/mcps', async (ctx) => {
+    await admin(ctx, false)
+    sendJson(ctx.res, 200, (await market.mcps()).map(redactMcp))
+  })
+  router.get('/admin/api/mcps/:id', async (ctx) => {
+    await admin(ctx, false)
+    const found = await market.mcp(ctx.params['id'] ?? '')
+    if (found === undefined) throw new HttpError(404, 'mcp_not_found')
+    sendJson(ctx.res, 200, { ...redactMcp(found), subscriberIds: await market.mcpSubscribers(found.id) })
+  })
+  router.put('/admin/api/mcps/:id', async (ctx) => {
+    const me = await admin(ctx)
+    const input = await readJson(ctx.req) as Record<string, unknown>
+    restoreMaskedMcpSecrets(input, await market.mcp(ctx.params['id'] ?? ''))
+    const result = await market.saveMcp(ctx.params['id'] ?? '', input, me.id)
+    await store.bumpRevision()
+    await store.audit({ actorType: 'admin', actorId: me.id, action: result.created ? 'mcp.created' : 'mcp.updated', target: result.mcp.id, detail: {
+      version: result.mcp.version, distribution: result.mcp.distribution, transport: result.mcp.config.transport,
+    } })
+    sendJson(ctx.res, 200, redactMcp(result.mcp))
+  })
+  router.delete('/admin/api/mcps/:id', async (ctx) => {
+    const me = await admin(ctx)
+    await market.deleteMcp(ctx.params['id'] ?? '')
+    await store.bumpRevision()
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'mcp.deleted', target: ctx.params['id'] })
+    sendJson(ctx.res, 200, { ok: true })
+  })
+
   installProxy(router, store, config, fetchImpl, metering)
 
   // ---------- console static files ----------
@@ -942,7 +1256,8 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   return {
-    server, store, metering, market, auth, composer, directory,
+    server, store, metering, market, auth, composer,
+    get directory() { return directory },
     listen: () => new Promise((resolve) => {
       server.listen(config.port, config.host, () => {
         const address = server.address()

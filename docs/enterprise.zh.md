@@ -122,6 +122,7 @@ docker compose up -d
 `.env` 里至少要填：`DSH_PUBLIC_URL`（员工电脑访问服务端的地址）、`DSH_SERVER_SECRET`（32 位以上随机字符，用来加密存储的 Key，**务必备份**）、`POSTGRES_PASSWORD`，以及一种登录方式。
 
 - **公司 SSO**：任意 OpenID Connect 提供方都可以，比如 Azure AD / Entra ID、Okta、Keycloak、Authing。在 IdP 里登记回调地址 `<DSH_PUBLIC_URL>/v1/auth/oidc/callback`，再填写 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`。
+  - Issuer 必须使用 `https://`，且不能带凭据、查询参数或 fragment；`http://` 只允许指向 `localhost`、`127.0.0.0/8` 或 `::1` 的本机开发 IdP。
   - 成员第一次登录时靠邮箱认人，**只认 IdP 标明已验证（`email_verified`）的邮箱**；之后靠 IdP 的用户 ID 认人。有些 IdP（例如部分 Entra ID 配置）不发送 `email_verified`，如果你的 IdP 里邮箱只能由管理员设置，可以设 `OIDC_TRUST_EMAIL=1`；否则任何能在 IdP 注册账号的人都可能冒用成员的邮箱。
 - **试用**：`DSH_DEV_LOGIN=1` 会提供一个只填邮箱的登录页，**只能在内网试用时开**。
 
@@ -152,21 +153,22 @@ DSH_PUBLIC_URL=http://127.0.0.1:8080 DSH_SERVER_SECRET=$(openssl rand -base64 48
 1. 在飞书开放平台创建**企业自建应用**，开启「网页应用」，记下 App ID 和 App Secret。
 2. 「安全设置」里添加重定向 URL：`<DSH_PUBLIC_URL>/v1/auth/feishu/callback`。
 3. 「权限管理」里开通通讯录的只读权限：部门信息、成员基本信息、成员所属部门、成员状态（在职/离职）、邮箱（可选）。权限名称以开放平台后台为准。
-4. 把应用的**通讯录权限范围**设为全部成员（或你想同步的范围），然后发布应用版本。
+4. 把应用的**通讯录权限范围**设为全部成员，然后发布应用版本。当前实现从根部门 `0` 递归读取，飞书对部分范围会返回 `40004 no dept authority error`。
 5. `.env`：`FEISHU_APP_ID`、`FEISHU_APP_SECRET`。国际版 Lark 另设 `FEISHU_API_URL=https://open.larksuite.com`、`FEISHU_ACCOUNTS_URL=https://accounts.larksuite.com`。
 
 **钉钉**（`DSH_DIRECTORY=dingtalk`）
 
 1. 在钉钉开放平台创建**企业内部应用**，记下 Client ID（AppKey）、Client Secret 和企业的 CorpId。
-2. 「登录与分享」里添加回调域名，回调地址是 `<DSH_PUBLIC_URL>/v1/auth/dingtalk/callback`。
-3. 开通权限：通讯录部门信息读、成员信息读、个人信息读（`Contact.User.Read`）。通讯录可见范围设为全部员工。
-4. `.env`：`DINGTALK_CLIENT_ID`、`DINGTALK_CLIENT_SECRET`、`DINGTALK_CORP_ID`。登录时选择了其他组织的人会被拒绝。
+2. 「开发配置 → 安全设置」里添加重定向 URL（回调域名）：`<DSH_PUBLIC_URL>/v1/auth/dingtalk/callback`。
+3. 开通权限：通讯录部门信息读、通讯录部门成员读、个人信息读（`Contact.User.Read`）。通讯录授权范围与应用可使用范围都设为全部员工；不需要为登录额外申请手机号权限。
+4. 权限或授权范围修改后创建并发布新版本。部门/成员不在范围内会返回 `50004` / `50002`，未开通接口权限会返回 `60011`。
+5. `.env`：`DINGTALK_CLIENT_ID`、`DINGTALK_CLIENT_SECRET`、`DINGTALK_CORP_ID`。登录时选择了其他组织的人会被拒绝。
 
 **企业微信**（`DSH_DIRECTORY=wecom`）
 
-1. 在企业微信管理后台创建**自建应用**，记下 CorpID、AgentId、Secret。应用的**可见范围**就是同步范围。
-2. 设置「网页授权及 JS-SDK」的可信域名为服务端的域名（企业微信要求域名的备案主体与企业相关）。登录回调地址是 `<DSH_PUBLIC_URL>/v1/auth/wecom/callback`。
-3. 设置「企业可信 IP」为服务端访问企业微信接口时的出口 IP。
+1. 在企业微信管理后台创建**自建应用**，记下 CorpID、AgentId、Secret。这里必须使用自建应用 Secret，不要使用「通讯录同步」Secret；应用的**可见范围**就是同步范围，建议设为全部成员。
+2. 设置 OAuth 可信域名或「网页授权及 JS-SDK」可信域名为服务端的域名（企业微信要求域名的备案主体与企业相关）。登录回调地址是 `<DSH_PUBLIC_URL>/v1/auth/wecom/callback`。
+3. 设置「企业可信 IP」为服务端访问企业微信接口时的出口 IP；漏配常见表现为 `60020`。
 4. `.env`：`WECOM_CORP_ID`、`WECOM_AGENT_ID`、`WECOM_SECRET`。
 5. 2022 年 6 月以后创建的应用拿不到成员邮箱，不影响登录和同步。
 

@@ -1,6 +1,6 @@
 import { t, tf } from './i18n.js'
 import { ACTION_GROUPS, actionLabel, actionTone, api } from './api.js'
-import { absolute, badge, busy, button, empty, h, icon, openDialog, pageHead, panel, select, table, timeCell } from './ui.js'
+import { absolute, badge, busy, button, empty, h, openDialog, pageHead, panel, select, table, timeCell } from './ui.js'
 
 const PAGE = 100
 
@@ -10,6 +10,7 @@ export async function render(ctx) {
   const filters = { action: '', actor: '', days: '30' }
   let events = []
   const tableHost = h('div')
+  const result = h('span', { class: 'result' })
   const more = button(t('加载更早的记录'), { kind: 'small' })
   const integrity = h('div', { class: 'title-line integrity' })
 
@@ -23,6 +24,7 @@ export async function render(ctx) {
     return '/admin/api/audit?' + params.toString()
   }
   const draw = () => {
+    result.textContent = tf('{n} 条', { n: events.length })
     tableHost.replaceChildren(table([
       { label: t('时间'), cell: event => timeCell(event.at) },
       { label: t('操作人'), cell: event => event.actorId && names.has(event.actorId) ? h('a', { href: '#/members/' + event.actorId }, actorName(event)) : actorName(event) },
@@ -31,7 +33,7 @@ export async function render(ctx) {
       { label: t('序号'), className: 'right', cell: event => h('span', { class: 'num faint' }, '#' + event.seq) },
     ], events, {
       onRow: event => detail(event, actorName(event)),
-      emptyState: empty({ iconName: 'shield', title: t('没有符合条件的记录'), text: t('放宽时间范围或动作筛选试试。') }),
+      emptyState: empty({ iconName: 'shield', title: t('没有符合条件的记录'), text: t('尝试放宽时间范围或动作筛选') }),
     }))
     more.classList.toggle('hidden', events.length === 0 || events.length % PAGE !== 0)
   }
@@ -42,16 +44,16 @@ export async function render(ctx) {
     draw()
   }))
   const verify = button(t('校验完整性'), { iconName: 'shield', onclick: () => busy(verify, async () => {
-    const result = await api('GET', '/admin/api/audit/verify')
-    integrity.replaceChildren(result.ok
-      ? badge(tf('完整，共 {n} 条，未被删改', { n: result.events }), 'ok')
-      : badge(tf('第 {n} 条起记录被删改过', { n: result.brokenAt }), 'bad'))
+    const res = await api('GET', '/admin/api/audit/verify')
+    integrity.replaceChildren(res.ok
+      ? badge(tf('完整，共 {n} 条，未被删改', { n: res.events }), 'ok')
+      : badge(tf('第 {n} 条起记录被删改过', { n: res.brokenAt }), 'bad'))
   }) })
 
   ctx.render([{ label: t('审计日志') }], [
     pageHead({
       title: t('审计日志'),
-      description: t('登录、设备注册、配置下发与生效、员工端的工具拦截、所有管理操作都会记录在这里。日志只能追加，每条都带上一条的哈希，任何删改都会被校验发现。'),
+      description: t('记录登录、配置变更、设备同步与工具拦截事件，支持链式完整性校验'),
       actions: [verify],
     }),
     integrity,
@@ -63,7 +65,7 @@ export async function render(ctx) {
           select([['', t('全部人员')], ...users.map(user => [user.id, user.name])], '', value => { filters.actor = value; void load() }, t('操作人')),
           select([['1', t('最近 24 小时')], ['7', t('最近 7 天')], ['30', t('最近 30 天')], ['', t('全部时间')]], '30', value => { filters.days = value; void load() }, t('时间范围')),
           h('span', { class: 'spacer' }),
-          h('span', { class: 'result' }, icon('info'), t(' 点击一行查看详情'))),
+          result),
         tableHost,
       ],
       foot: more,

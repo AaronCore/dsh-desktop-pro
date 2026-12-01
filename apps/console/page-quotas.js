@@ -2,7 +2,7 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
 import { METRIC_LABEL, PERIOD_LABEL, meter, quotaAmount } from './format.js'
-import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, pageHead, panel, select, table, toast } from './ui.js'
+import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, pageHead, panel, select, table, tabs, toast } from './ui.js'
 
 export const SCOPE_LABEL = { tenant: t('全公司合计'), department: t('部门合计'), member_default: t('每位成员（默认）'), user: t('指定成员') }
 
@@ -47,13 +47,17 @@ export async function render(ctx) {
     await busy(null, async () => { await api('DELETE', '/admin/api/quotas/' + quota.id); toast(t('已删除额度')); ctx.refresh() })
   }
 
-  ctx.render([{ label: t('额度') }], [
+  ctx.render([{ label: t('用量与额度'), href: '#/usage' }, { label: t('额度管控') }], [
     pageHead({
-      title: t('额度'),
-      description: t('给全公司、部门和每个人设置用量上限。网关在转发每个请求前检查：所有相关额度都还有余量才放行。'),
+      title: t('用量与额度'),
+      description: t('按全公司、部门或个人设置请求、Token 与费用上限'),
       actions: writable ? [button(t('新建额度'), { kind: 'primary', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog }) })] : [],
     }),
-    ctx.me.gateway !== 'direct' && callout('warn', t('额度只对内置网关生效（DSH_GATEWAY=direct）。')),
+    tabs([
+      { id: 'usage', label: t('用量分析'), href: '#/usage' },
+      { id: 'quotas', label: t('额度管控'), href: '#/quotas', count: rows.length },
+    ], 'quotas'),
+    ctx.me.gateway !== 'direct' && callout('warn', t('额度仅对内置网关生效（DSH_GATEWAY=direct）')),
     panel({
       title: t('额度规则'),
       flush: true,
@@ -61,26 +65,25 @@ export async function render(ctx) {
         { label: t('适用于'), cell: item => h('div', {}, h('div', { class: 'cell-title' }, scopeName(item.quota, people, deptName)), h('div', { class: 'cell-sub' }, PERIOD_LABEL[item.quota.period] + ' · ' + METRIC_LABEL[item.quota.metric])) },
         { label: t('上限'), className: 'num', cell: item => quotaAmount(item.quota.metric, item.quota.amount) },
         { label: t('已用'), cell: item => item.used === null
-          ? h('div', { class: 'cell-sub' }, item.people.length === 0 ? t('没有人超过 80%') : tf('{n} 人超过 80%', { n: item.people.length }))
+          ? h('div', { class: 'cell-sub' }, item.people.length === 0 ? t('无人超过 80%') : tf('{n} 人超过 80%', { n: item.people.length }))
           : h('div', { class: 'quota-use' }, meter(item.used, item.quota.amount), h('div', { class: 'cell-sub' }, quotaAmount(item.quota.metric, item.used) + ' · ' + resetText(item.reset))) },
         { label: t('用完后'), cell: item => badge(actionText(item.quota, modelName), item.quota.action === 'fallback' ? 'accent' : 'bad') },
         { label: '', className: 'right', cell: item => writable && h('div', { class: 'row-actions' },
           button(t('修改'), { kind: 'small ghost', onclick: () => quotaDialog(ctx, { users, departments, catalog }, item.quota) }),
           button(t('删除'), { kind: 'small ghost', onclick: () => remove(item.quota) })) },
-      ], rows, { emptyState: empty({ iconName: 'gauge', title: t('还没有额度'), text: t('不设额度时不限用量。建议先给每位成员设一个每月费用上限，再按部门设预算。'), action: writable && button(t('新建额度'), { kind: 'primary', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog }) }) }) }),
+      ], rows, { emptyState: empty({ iconName: 'gauge', title: t('暂无额度规则'), text: t('未设置额度时不限用量，可按成员或部门设定预算上限'), action: writable && button(t('新建额度'), { kind: 'primary', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog }) }) }) }),
     }),
     panel({
-      title: t('接近或已用完额度的成员'),
-      description: t('个人额度用到 80% 以上的人。用完后，按规则拦截或改用便宜的模型。'),
+      title: t('额度预警'),
+      description: t('个人用量达到 80% 及以上'),
       flush: true,
       body: table([
         { label: t('成员'), cell: row => h('a', { href: '#/members/' + row.userId }, people.get(row.userId)?.name ?? row.userId) },
         { label: t('额度'), cell: row => PERIOD_LABEL[row.quota.period] + ' ' + quotaAmount(row.quota.metric, row.quota.amount) },
         { label: t('已用'), cell: row => h('div', { class: 'quota-use' }, meter(row.used, row.quota.amount), h('div', { class: 'cell-sub' }, quotaAmount(row.quota.metric, row.used))) },
         { label: t('状态'), cell: row => row.used >= row.quota.amount ? badge(row.quota.action === 'fallback' ? t('已降级') : t('已用完'), row.quota.action === 'fallback' ? 'warn' : 'bad') : badge(t('接近上限'), 'warn') },
-      ], watch, { emptyState: empty({ iconName: 'check', title: t('没有人接近上限') }) }),
+      ], watch, { emptyState: empty({ iconName: 'check', title: t('暂无预警成员') }) }),
     }),
-    callout('info', t('「每位成员（默认）」对每个人单独计算；给某个人单独设了同周期、同指标的额度后，以他自己的为准。部门合计包含下级部门。')),
   ])
 }
 

@@ -94,6 +94,28 @@ try {
     console.log('✓ a same-named personal skill and a missing policy plugin are reported, not overwritten')
   }
   {
+    const userPatch = '# mine\n- id: mcp-manager\n  config:\n    servers:\n      personal:\n        transport: stdio\n        command: npx\n        args: ["-y", "personal-mcp"]\n      shared:\n        transport: stdio\n        command: personal-shared\n'
+    const dir = home({ patch: userPatch })
+    const mcpState = {
+      ...base,
+      mcp: [
+        { name: 'shared', transport: 'stdio', command: 'enterprise-shared', args: ['--volume', '/a:/a', '--volume', '/b:/b'] },
+        { name: 'enterprise', transport: 'streamable-http', url: 'https://mcp.acme.example/mcp' },
+      ],
+    }
+    assert.deepEqual(applyDesiredState(mcpState, { dshHome: dir }), { problems: [], changed: true })
+    const patch = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    assert.match(patch, /personal:/, 'personal static MCP entries survive the wholesale servers-map replacement')
+    assert.match(patch, /enterprise:/, 'enterprise MCP is written')
+    assert.match(patch, /command: enterprise-shared/, 'enterprise wins a same-named entry')
+    assert.equal((patch.match(/--volume/g) ?? []).length, 2, 'repeated flags survive')
+    applyDesiredState({ ...base, revision: 2 }, { dshHome: dir })
+    const removed = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    assert.doesNotMatch(removed, /enterprise-shared|mcp\.acme\.example/, 'removed enterprise MCP entries leave with the managed block')
+    assert.match(removed, /personal:/, 'personal entries remain when enterprise MCP is removed')
+    console.log('✓ enterprise MCP entries merge by name with personal static entries and retract cleanly')
+  }
+  {
     const userPatch = '# mine\n- id: webserver\n  config:\n    port: !!js "Number(3090)"\n'
     const next = patchWithManagedBlock(userPatch, [{ id: 'x', disabled: true }])
     assert.ok(next.startsWith(userPatch), 'user rows, comments and !!js stay byte for byte')

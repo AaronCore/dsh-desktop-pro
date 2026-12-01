@@ -1,7 +1,7 @@
 import { t, tf } from './i18n.js'
 import { api, DEVICE_STATE, deviceState } from './api.js'
 import { rolloutPanel } from './rollout.js'
-import { absolute, badge, busy, button, callout, confirmAction, empty, h, openDialog, pageHead, panel, searchBox, select, table, timeCell, toast } from './ui.js'
+import { absolute, badge, busy, button, callout, confirmAction, empty, h, icon, openDialog, pageHead, panel, searchBox, select, table, tabs, timeCell, toast } from './ui.js'
 
 const OS = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
 
@@ -28,15 +28,24 @@ export async function render(ctx) {
     ], rows, {
       onRow: device => deviceDrawer(ctx, device, revision),
       emptyState: empty({
-        iconName: 'device', title: devices.length === 0 ? t('还没有设备') : t('没有符合条件的设备'),
-        text: devices.length === 0 ? t('员工第一次用企业账号登录 DSH Desktop Pro 后，设备会出现在这里。') : t('换个筛选条件试试。'),
+        iconName: 'device', title: devices.length === 0 ? t('暂无设备') : t('没有符合条件的设备'),
+        text: devices.length === 0 ? t('员工登录企业账号后，设备会自动出现在这里') : t('尝试调整筛选条件'),
         action: devices.length === 0 ? h('a', { class: 'btn primary', href: '#/distribution' }, t('去员工接入')) : null,
       }),
     }))
   }
-  ctx.render([{ label: t('设备') }], [
-    pageHead({ title: t('设备'), description: t('员工登录过 DSH Desktop Pro 的电脑。配置一改，在线设备几秒内就会拉取新版本；离线的设备在下次联网时拉取。每台设备都会上报自己用上了哪个版本。') }),
-    h('section', { class: 'panel' }, rolloutPanel(devices.filter(device => device.status === 'active'), revision, { compact: true })),
+  const active = devices.filter(device => device.status === 'active')
+  ctx.render([{ label: t('设备与接入') }], [
+    pageHead({
+      title: t('设备与接入'),
+      description: t('管理已注册设备同步状态与员工接入部署'),
+      actions: [h('a', { class: 'btn primary', href: '#/distribution' }, icon('download'), t('接入新设备'))],
+    }),
+    tabs([
+      { id: 'devices', label: t('已注册设备'), href: '#/devices', count: active.length },
+      { id: 'distribution', label: t('员工接入'), href: '#/distribution' },
+    ], 'devices'),
+    active.length > 0 && h('section', { class: 'panel' }, rolloutPanel(active, revision, { compact: true })),
     panel({
       flush: true,
       body: [
@@ -48,7 +57,7 @@ export async function render(ctx) {
         tableHost,
       ],
     }),
-  ])
+  ].filter(Boolean))
   draw()
 }
 
@@ -68,9 +77,9 @@ function deviceDrawer(ctx, device, revision) {
       return {
         body: [
           device.applied_problems?.length > 0 && callout('bad', device.applied_problems.join('；')),
-          panel({ body: h('dl', { class: 'props' },
+          h('dl', { class: 'props' },
             h('dt', {}, t('配置')), h('dd', {}, badge(state.label, state.tone)),
-            h('dt', {}, t('已用版本')), h('dd', { class: 'num' }, device.applied_revision === null ? t('还没有上报') : tf('r{applied}（当前 r{current}）', { applied: device.applied_revision, current: revision })),
+            h('dt', {}, t('已用版本')), h('dd', { class: 'num' }, device.applied_revision === null ? t('尚未上报') : tf('r{applied}（当前 r{current}）', { applied: device.applied_revision, current: revision })),
             h('dt', {}, t('最近拉取')), h('dd', { class: 'num' }, device.served_revision === null ? '—' : 'r' + device.served_revision),
             h('dt', {}, t('上报时间')), h('dd', {}, absolute(device.applied_at)),
             h('dt', {}, t('成员')), h('dd', {}, h('a', { href: '#/members/' + device.user_id, onclick: () => close() }, device.user_name ?? device.user_id)),
@@ -79,7 +88,7 @@ function deviceDrawer(ctx, device, revision) {
             h('dt', {}, t('DSH 运行时')), h('dd', {}, device.dsh_version || '—'),
             h('dt', {}, t('注册时间')), h('dd', {}, absolute(device.created_at)),
             h('dt', {}, t('最后在线')), h('dd', {}, absolute(device.last_seen_at)),
-            h('dt', {}, t('设备 ID')), h('dd', { class: 'mono' }, device.id)) }),
+            h('dt', {}, t('设备 ID')), h('dd', { class: 'mono' }, device.id)),
         ],
         actions: [revoke, button(t('关闭'), { onclick: () => close() })],
       }

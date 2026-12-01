@@ -57,6 +57,23 @@ export interface ManagedSkill {
   files: Record<string, string>
 }
 
+export const MCP_TRANSPORTS = ['stdio', 'streamable-http'] as const
+export type McpTransport = typeof MCP_TRANSPORTS[number]
+
+/** One managed MCP server entry matching `@deepseek-ai/dsh-mcp-manager`. */
+export interface ManagedMcpServer {
+  /** Entry key matching `SERVER_NAME_PATTERN` (`/^[A-Za-z0-9_-]{1,32}$/`). */
+  name: string
+  transport: McpTransport
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
+  url?: string
+  headers?: Record<string, string>
+  enabled?: boolean
+}
+
 export interface DesiredState {
   schema: typeof DESIRED_STATE_SCHEMA
   version: typeof DESIRED_STATE_VERSION
@@ -86,6 +103,8 @@ export interface DesiredState {
     blocked?: string[]
   }
   skills?: ManagedSkill[]
+  /** Managed MCP servers mounted into `@deepseek-ai/dsh-mcp-manager`. */
+  mcp?: ManagedMcpServer[]
   /** Tool names refused before dispatch, for every agent in the profile. */
   tools?: { deny?: string[]; message?: string }
   updates?: {
@@ -110,6 +129,7 @@ const PROVIDER_KEY = /^[a-z][a-z0-9-]{0,62}$/
 export const CREDENTIAL_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 const MODEL_ID = /^[\w./:@+-]{1,200}$/
 const SKILL_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
+const MCP_NAME = /^[A-Za-z0-9_-]{1,32}$/
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,127}$/
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
 const ID = /^[\w.-]{1,128}$/
@@ -163,10 +183,56 @@ function modelRoute(value: unknown, path: string): ModelRoute {
   return result
 }
 
+function stringDict(value: unknown, path: string, maxEntries = 100): Record<string, string> {
+  const obj = record(value, path)
+  const keys = Object.keys(obj)
+  if (keys.length > maxEntries) fail(path, 'has too many entries')
+  const out: Record<string, string> = {}
+  for (const key of keys) {
+    if (key.trim() === '' || key.length > 200) fail(path + '.' + key, 'must be a non-empty key')
+    out[key] = string(obj[key], path + '.' + key, { max: 4096 })
+  }
+  return out
+}
+
+function mcpServer(value: unknown, path: string): ManagedMcpServer {
+  const entry = record(value, path)
+  onlyKeys(entry, path, ['name', 'transport', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'enabled'])
+  const name = string(entry['name'], path + '.name', { pattern: MCP_NAME })
+  const transport = string(entry['transport'], path + '.transport')
+  if (!(MCP_TRANSPORTS as readonly string[]).includes(transport)) fail(path + '.transport', 'must be one of ' + MCP_TRANSPORTS.join(', '))
+  const enabled = optionalBoolean(entry['enabled'], path + '.enabled')
+  if (transport === 'stdio') {
+    if (entry['url'] !== undefined) fail(path + '.url', 'is not allowed for stdio transport')
+    if (entry['headers'] !== undefined) fail(path + '.headers', 'is not allowed for stdio transport')
+    const command = string(entry['command'], path + '.command', { max: 512 })
+    const out: ManagedMcpServer = { name, transport: 'stdio', command }
+    if (entry['args'] !== undefined) {
+      // Unlike names and URLs, process arguments may repeat: repeated flags
+      // such as `--volume` or `--env` are meaningful and order-sensitive.
+      out.args = array(entry['args'], path + '.args', 200).map((item, index) => string(item, path + '.args[' + String(index) + ']', { max: 1024 }))
+    }
+    if (entry['env'] !== undefined) out.env = stringDict(entry['env'], path + '.env')
+    const cwd = optionalString(entry['cwd'], path + '.cwd', { max: 1024 })
+    if (cwd !== undefined) out.cwd = cwd
+    if (enabled !== undefined) out.enabled = enabled
+    return out
+  }
+  if (entry['command'] !== undefined) fail(path + '.command', 'is not allowed for streamable-http transport')
+  if (entry['args'] !== undefined) fail(path + '.args', 'is not allowed for streamable-http transport')
+  if (entry['env'] !== undefined) fail(path + '.env', 'is not allowed for streamable-http transport')
+  if (entry['cwd'] !== undefined) fail(path + '.cwd', 'is not allowed for streamable-http transport')
+  const url = httpUrl(entry['url'], path + '.url')
+  const out: ManagedMcpServer = { name, transport: 'streamable-http', url }
+  if (entry['headers'] !== undefined) out.headers = stringDict(entry['headers'], path + '.headers')
+  if (enabled !== undefined) out.enabled = enabled
+  return out
+}
+
 function parse(value: unknown): DesiredState {
   const doc = record(value, '$')
   onlyKeys(doc, '$', ['schema', 'version', 'revision', 'issuedAt', 'expiresAt', 'organization', 'source', 'models',
-    'credentials', 'plugins', 'skills', 'tools', 'updates', 'offline', 'wipe', 'allowPersonal'])
+    'credentials', 'plugins', 'skills', 'mcp', 'tools', 'updates', 'offline', 'wipe', 'allowPersonal'])
   if (doc['schema'] !== DESIRED_STATE_SCHEMA) fail('$.schema', 'must be ' + DESIRED_STATE_SCHEMA)
   if (doc['version'] !== DESIRED_STATE_VERSION) fail('$.version', 'unsupported version; update DSH Desktop Pro')
   const organization = record(doc['organization'], '$.organization')
@@ -271,6 +337,16 @@ function parse(value: unknown): DesiredState {
       if (!Object.hasOwn(out, 'SKILL.md')) fail(at + '.files', 'must include SKILL.md')
       if (bytes > 2_000_000) fail(at + '.files', 'is larger than 2 MB')
       return { name, files: out }
+    })
+  }
+  if (doc['mcp'] !== undefined) {
+    const names = new Set<string>()
+    state.mcp = array(doc['mcp'], '$.mcp', 200).map((item, index) => {
+      const at = '$.mcp[' + String(index) + ']'
+      const parsed = mcpServer(item, at)
+      if (names.has(parsed.name)) fail(at + '.name', 'is a duplicate')
+      names.add(parsed.name)
+      return parsed
     })
   }
   if (doc['tools'] !== undefined) {

@@ -10,6 +10,8 @@ interface Options {
   joinOrganisation: (value: unknown) => Promise<{ saved: boolean; error?: string }>
   enterpriseSkills: () => Promise<{ ok: boolean; skills?: unknown; error?: string }>
   setEnterpriseSkill: (value: unknown) => Promise<{ saved: boolean; skills?: unknown; synced?: boolean; error?: string }>
+  enterpriseMcps: () => Promise<{ ok: boolean; mcps?: unknown; error?: string }>
+  setEnterpriseMcp: (value: unknown) => Promise<{ saved: boolean; mcps?: unknown; synced?: boolean; error?: string }>
   setBundledMarketEnabled: (enabled: unknown, remoteCaller: boolean) => Promise<{ enabled: boolean }>
   bridgeCaller: (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => BridgeCaller
   bridgeDenied: () => Error
@@ -82,6 +84,16 @@ export function createDesktopIpc(options: Options) {
       const caller = bridgeCaller(event)
       if (!caller.trusted || caller.remote) throw bridgeDenied()
       return options.setEnterpriseSkill(skill)
+    })
+    ipcMain.handle('desktop:enterprise:mcps', async (event) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      return options.enterpriseMcps()
+    })
+    ipcMain.handle('desktop:enterprise:mcp', async (event, mcp: unknown) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      return options.setEnterpriseMcp(mcp)
     })
     ipcMain.handle('desktop:market:set', async (event, enabled: unknown) => {
       const caller = bridgeCaller(event)

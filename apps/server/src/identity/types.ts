@@ -89,6 +89,25 @@ export class IdentityError extends Error {
   }
 }
 
+function errorSummary(body: unknown, text: string): string {
+  if (typeof body !== 'object' || body === null) return text.slice(0, 300)
+  const record = body as Record<string, unknown>
+  const nested = typeof record.error === 'object' && record.error !== null ? record.error as Record<string, unknown> : undefined
+  const field = (source: Record<string, unknown> | undefined, keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = source?.[key]
+      if (typeof value === 'string' && value !== '') return value
+      if (typeof value === 'number') return String(value)
+    }
+    return undefined
+  }
+  const code = field(record, ['code', 'errcode'])
+  const message = field(record, ['error_description', 'msg', 'errmsg', 'message', 'error']) ?? field(nested, ['message', 'msg'])
+  const logId = field(record, ['log_id', 'logId', 'request_id', 'requestid']) ?? field(nested, ['log_id', 'logId', 'request_id', 'requestid'])
+  const summary = [code, message, logId !== undefined ? 'log_id: ' + logId : undefined].filter(Boolean).join(' ')
+  return (summary === '' ? text : summary).slice(0, 300)
+}
+
 /** A JSON call to a provider API, failing with the provider's own error text. */
 export async function callJson<T>(fetchImpl: typeof fetch, url: string, init: RequestInit & { what: string }): Promise<T> {
   let response: Response
@@ -100,7 +119,7 @@ export async function callJson<T>(fetchImpl: typeof fetch, url: string, init: Re
   const text = await response.text()
   let body: unknown
   try { body = JSON.parse(text) } catch { throw new IdentityError('idp_error', init.what + ' answered HTTP ' + String(response.status) + ' with no JSON', 502) }
-  if (!response.ok) throw new IdentityError('idp_error', init.what + ' answered HTTP ' + String(response.status) + ': ' + text.slice(0, 300), 502)
+  if (!response.ok) throw new IdentityError('idp_error', init.what + ' answered HTTP ' + String(response.status) + ': ' + errorSummary(body, text), 502)
   return body as T
 }
 

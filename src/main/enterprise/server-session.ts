@@ -23,7 +23,7 @@ import { hostTokensCss } from '../pages/tokens.ts'
 import {
   API, createDeviceProof, DEVICE_ID_HEADER, DEVICE_PROOF_HEADER, pkceChallenge, PROTOCOL_HEADER, PROTOCOL_VERSION,
   validateDesiredState, validateEnrollment, verifyDocument,
-  type AuditEventInput, type CompanySkill, type DesiredState, type DiscoveryResponse, type Enrollment, type EnrollResponse, type StatusReport, type TokenResponse, type WatchResponse,
+  type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type DiscoveryResponse, type Enrollment, type EnrollResponse, type StatusReport, type TokenResponse, type WatchResponse,
 } from '@dsh-desktop-pro/protocol'
 
 export interface SecretCodec {
@@ -189,6 +189,20 @@ async function skillList(response: Response, chinese?: () => boolean): Promise<C
     && typeof (item as CompanySkill).id === 'string' && typeof (item as CompanySkill).title === 'string' && typeof (item as CompanySkill).installed === 'boolean')
     .map(item => ({
       id: item.id, title: item.title.slice(0, 120), ...typeof item.description === 'string' && { description: item.description.slice(0, 500) },
+      distribution: item.distribution === 'optional' ? 'optional' : 'everyone', version: Number(item.version) || 1,
+      updatedAt: String(item.updatedAt), installed: item.installed,
+    }))
+}
+
+/** Validate the employee-facing MCP list before the settings UI trusts it. */
+async function mcpList(response: Response, chinese?: () => boolean): Promise<CompanyMcpServer[]> {
+  const body = await response.json().catch(() => undefined) as { mcps?: unknown } | undefined
+  if (!Array.isArray(body?.mcps)) throw new SessionError('invalid-response', malformedServerMessage(chinese, 'the MCP list is malformed'))
+  return body.mcps.filter((item): item is CompanyMcpServer => item !== null && typeof item === 'object'
+    && typeof (item as CompanyMcpServer).id === 'string' && typeof (item as CompanyMcpServer).title === 'string' && typeof (item as CompanyMcpServer).installed === 'boolean')
+    .map(item => ({
+      id: item.id, title: item.title.slice(0, 120), ...typeof item.description === 'string' && { description: item.description.slice(0, 500) },
+      transport: item.transport === 'streamable-http' ? 'streamable-http' : 'stdio',
       distribution: item.distribution === 'optional' ? 'optional' : 'everyone', version: Number(item.version) || 1,
       updatedAt: String(item.updatedAt), installed: item.installed,
     }))
@@ -567,6 +581,21 @@ export class ServerSession {
         'The skill request is invalid. Refresh and try again; if it still fails, contact your administrator/IT.'), 'not a skill id'))
     }
     return skillList(await this.call('PUT', API.skills + '/' + id + '/subscription', { installed }), this.options.chinese)
+  }
+
+  /** The organisation's MCP library and which of its servers this person has. */
+  async listMcps(): Promise<CompanyMcpServer[]> {
+    return mcpList(await this.call('GET', API.mcp), this.options.chinese)
+  }
+
+  /** Enable or disable an optional MCP server; the next desired state carries the change. */
+  async setMcp(id: string, installed: boolean): Promise<CompanyMcpServer[]> {
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) {
+      throw new SessionError('invalid-response', withDetail(zh(this.options.chinese,
+        'MCP 请求无效。请刷新后重试；如果仍然失败，请联系管理员/IT。',
+        'The MCP request is invalid. Refresh and try again; if it still fails, contact your administrator/IT.'), 'not an MCP id'))
+    }
+    return mcpList(await this.call('PUT', API.mcp + '/' + id + '/subscription', { installed }), this.options.chinese)
   }
 
   async sendAudit(events: AuditEventInput[]): Promise<void> {

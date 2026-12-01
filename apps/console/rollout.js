@@ -28,13 +28,13 @@ export function rolloutPanel(devices, revision, { compact = false, caption } = {
     h('i', { class: DEVICE_STATE[state].segment }), h('span', { class: 'legend-label' }, DEVICE_STATE[state].label), h('b', {}, counts[state]))))
   if (total === 0) {
     return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
-      h('div', { class: 'muted' }, t('还没有设备注册。把注册文件分发给员工电脑后，这里会显示配置的生效进度。'), ' ', h('a', { href: '#/distribution' }, t('去员工接入'))))
+      h('div', { class: 'muted' }, t('暂无已注册设备'), ' · ', h('a', { href: '#/distribution' }, t('去员工接入'))))
   }
   return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
     !compact && h('div', { class: 'rollout-top' },
       h('div', { class: 'rollout-figure' }, percent, h('small', {}, '%')),
-      h('div', { class: 'rollout-caption' }, caption ?? tf('的设备已用上最新配置（{n} / {total} 台）', { n: counts.current, total })),
-      h('div', { class: 'rollout-revision' }, h('div', { class: 'faint' }, t('当前配置版本')), h('b', {}, 'r' + revision))),
+      h('div', { class: 'rollout-caption' }, caption ?? tf('{n} / {total} 台设备已生效', { n: counts.current, total })),
+      h('div', { class: 'rollout-revision' }, h('span', {}, t('当前版本')), h('b', {}, 'r' + revision))),
     compact && h('div', { class: 'muted' }, caption ?? tf('已生效 {n} / {total} 台', { n: counts.current, total })),
     bar, legend)
 }

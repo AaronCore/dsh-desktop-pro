@@ -1,7 +1,7 @@
 // Shell, routing and sign-in.
-import { lang, setLang, t, tf } from './i18n.js'
+import { lang, setLang, t } from './i18n.js'
 import { api, ROLE_LABEL } from './api.js'
-import { button, h, icon, initials, toast } from './ui.js'
+import { busy, button, field, h, icon, initials, openDialog, toast } from './ui.js'
 import * as overview from './page-overview.js'
 import * as members from './page-members.js'
 import * as profiles from './page-profiles.js'
@@ -14,6 +14,7 @@ import * as identity from './page-identity.js'
 import * as quotas from './page-quotas.js'
 import * as market from './page-market.js'
 import * as skills from './page-skills.js'
+import * as mcps from './page-mcps.js'
 
 const root = document.getElementById('app')
 let me = null
@@ -25,29 +26,19 @@ let lastHash = location.hash
 
 const NAV = [
   { group: null, items: [{ href: '#/overview', label: t('概览'), icon: 'overview' }] },
-  { group: t('人员与组织'), items: [
-    { href: '#/members', label: t('成员'), icon: 'people', count: () => counts.members },
-    { href: '#/departments', label: t('部门'), icon: 'tree' },
-    { href: '#/identity', label: t('登录方式'), icon: 'key' },
-  ] },
-  { group: t('配置'), items: [
+  { group: t('工作区配置'), items: [
     { href: '#/profiles', label: t('场景包'), icon: 'layers', count: () => counts.profiles },
-  ] },
-  { group: t('插件与 Skill'), items: [
+    { href: '#/models', match: ['#/models', '#/gateway'], label: t('模型与网关'), icon: 'cpu' },
     { href: '#/market', label: t('插件市场'), icon: 'store' },
     { href: '#/skills', label: t('Skill 库'), icon: 'book' },
+    { href: '#/mcps', label: t('MCP 库'), icon: 'plug' },
   ] },
-  { group: t('模型与用量'), items: [
-    { href: '#/models', label: t('模型目录'), icon: 'cpu' },
-    { href: '#/usage', label: t('用量分析'), icon: 'chart' },
-    { href: '#/quotas', label: t('额度'), icon: 'gauge' },
-    { href: '#/gateway', label: t('网关设置'), icon: 'gateway' },
-  ] },
-  { group: t('设备与安全'), items: [
-    { href: '#/devices', label: t('设备'), icon: 'device', count: () => counts.devices },
+  { group: t('组织与管控'), items: [
+    { href: '#/members', match: ['#/members', '#/departments', '#/identity'], label: t('成员与组织'), icon: 'people', count: () => counts.members },
+    { href: '#/devices', match: ['#/devices', '#/distribution'], label: t('设备与接入'), icon: 'device', count: () => counts.devices },
+    { href: '#/usage', match: ['#/usage', '#/quotas'], label: t('用量与额度'), icon: 'chart' },
     { href: '#/audit', label: t('审计日志'), icon: 'shield' },
   ] },
-  { group: t('分发'), items: [{ href: '#/distribution', label: t('员工接入'), icon: 'download' }] },
 ]
 
 const ROUTES = [
@@ -66,20 +57,53 @@ const ROUTES = [
   [/^#\/market\/(blocked|sources)$/, market.render],
   [/^#\/skills$/, skills.renderList],
   [/^#\/skills\/([^/]+)$/, skills.renderDetail],
+  [/^#\/mcps$/, mcps.render],
   [/^#\/devices$/, devices.render],
   [/^#\/audit$/, audit.render],
   [/^#\/distribution$/, settings.renderDistribution],
 ]
 
+function orgDisplayName(name) {
+  return lang === 'zh' && name === 'My Organisation' ? '我的组织' : name
+}
+
+function editOrganizationDialog() {
+  const current = me.organization.name
+  const input = h('input', { value: orgDisplayName(current), autocomplete: 'off', placeholder: t('例如：星辰科技') })
+  return openDialog({
+    title: t('修改组织名称'),
+    compact: true,
+    isDirty: () => input.value.trim() !== orgDisplayName(current),
+    build: (close) => {
+      const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
+        const next = await api('PATCH', '/admin/api/organization', { name: input.value.trim() })
+        me.organization.name = next.name
+        me.organization.revision = next.revision
+        toast(t('已更新组织名称，在线设备将自动同步'))
+        close(true)
+        ctx.refresh()
+      }) })
+      input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click() } })
+      return {
+        body: [field(t('组织名称'), input, t('展示在管理控制台、员工登录页与客户端设置中'))],
+        actions: [button(t('取消'), { onclick: () => close() }), save],
+      }
+    },
+  })
+}
+
 function shell(crumbs, content) {
   const hash = (location.hash || '#/overview').split('?')[0]
+  const shownOrg = orgDisplayName(me.organization.name)
   const menuHost = h('div')
   const toggleMenu = (event) => {
     event.stopPropagation()
     if (menuHost.firstChild) { menuHost.replaceChildren(); return }
     const menu = h('div', { class: 'menu', role: 'menu' },
       h('div', { class: 'menu-head' }, h('div', { class: 'cell-title' }, displayName()), h('div', { class: 'cell-sub' }, ROLE_LABEL[me.role] ?? me.role)),
+      ctx.canWrite() && h('button', { role: 'menuitem', onclick: () => { menuHost.replaceChildren(); void editOrganizationDialog() } }, icon('edit'), t('修改组织名称')),
       h('a', { href: '#/distribution', role: 'menuitem', onclick: () => menuHost.replaceChildren() }, icon('download'), t('员工接入')),
+      h('a', { href: 'https://github.com/bruc3van/dsh-desktop-pro/blob/main/docs/enterprise' + (lang === 'zh' ? '.zh' : '') + '.md', target: '_blank', rel: 'noreferrer', role: 'menuitem', onclick: () => menuHost.replaceChildren() }, icon('book'), t('部署指南')),
       h('button', { role: 'menuitem', onclick: async () => { await api('POST', '/admin/api/logout'); history.replaceState(null, '', location.pathname); location.reload() } }, icon('logout'), t('退出登录')))
     menuHost.replaceChildren(menu)
     document.addEventListener('click', function away(click) {
@@ -88,17 +112,19 @@ function shell(crumbs, content) {
   }
   root.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'sidebar' },
-      h('div', { class: 'brand' }, h('img', { class: 'brand-mark', src: '/console/logo.svg', alt: '' }), h('div', { class: 'brand-name' }, 'DSH Desktop Pro')),
-      h('div', { class: 'org' }, h('div', { class: 'org-avatar' }, initials(me.organization.name)),
-        h('div', {}, h('div', { class: 'org-name' }, me.organization.name), h('div', { class: 'org-meta num' }, tf('当前配置版本 r{n}', { n: me.organization.revision })))),
+      h('a', { class: 'workspace-head', href: '#/overview', title: shownOrg },
+        h('img', { class: 'brand-mark', src: '/console/logo.svg', alt: '' }),
+        h('div', { class: 'workspace-meta' },
+          h('div', { class: 'workspace-name' }, shownOrg),
+          h('div', { class: 'workspace-sub' }, t('管理控制台')))),
       h('nav', { class: 'nav', 'aria-label': t('主导航') }, NAV.map(group => h('div', { class: 'nav-group' },
         group.group && h('div', { class: 'nav-group-label' }, group.group),
         group.items.map(item => {
-          const active = hash === item.href || hash.startsWith(item.href + '/')
+          const prefixes = item.match ?? [item.href]
+          const active = prefixes.some(prefix => hash === prefix || hash.startsWith(prefix + '/'))
           return h('a', { href: item.href, class: active ? 'active' : null, 'aria-current': active ? 'page' : null },
             icon(item.icon), item.label, item.count && h('span', { class: 'count' }, item.count()))
-        })))),
-      h('div', { class: 'sidebar-foot' }, t('开源社区项目，Apache-2.0'))),
+        }))))),
     h('header', { class: 'topbar' },
       h('nav', { class: 'crumbs', 'aria-label': t('位置') }, crumbs.map((crumb, index) => [
         index > 0 && h('span', { class: 'sep' }, '/'),
@@ -106,7 +132,6 @@ function shell(crumbs, content) {
       ])),
       h('div', { class: 'spacer' }),
       languageSwitch(),
-      h('a', { class: 'btn ghost small', href: 'https://github.com/bruc3van/dsh-desktop-pro/blob/main/docs/enterprise' + (lang === 'zh' ? '.zh' : '') + '.md', target: '_blank', rel: 'noreferrer' }, icon('book'), t('部署指南')),
       h('button', { class: 'menu-trigger', onclick: toggleMenu, 'aria-haspopup': 'menu' }, h('span', { class: 'avatar' }, initials(displayName())), h('span', {}, displayName()), icon('down')),
       menuHost),
     h('main', { class: 'content' }, content)))
@@ -202,15 +227,14 @@ async function login() {
   try { setupOpen = (await api('GET', '/admin/api/bootstrap'))?.open === true } catch { setupOpen = false }
   root.replaceChildren(h('main', { class: 'login' }, h('div', { class: 'login-card' },
     h('div', { class: 'login-top' }, h('img', { class: 'brand-mark', src: '/console/logo.svg', alt: '' }), languageSwitch()),
-    h('h1', {}, t('登录 DSH Desktop Pro 控制台')),
-    h('p', {}, t('管理员和审计员使用企业账号登录。')),
+    h('h1', {}, t('DSH Desktop Pro 控制台')),
+    h('p', {}, t('管理员与审计员登录')),
     h('a', { class: 'btn primary wide', href: '/admin/login' }, t('使用企业账号登录')),
     h('details', { open: setupOpen ? true : null },
-      h('summary', {}, t('还没有管理员？使用初始管理员令牌')),
+      h('summary', {}, t('使用初始管理员令牌')),
       h('form', { onsubmit: submit },
-        h('p', { class: 'help login-guide' }, t('首次使用：先用令牌登录，然后创建管理员账号。')),
         h('div', { class: 'field' }, h('label', { for: 'bootstrap-token' }, t('初始管理员令牌')), token,
-          h('div', { class: 'help' }, t('部署时生成的初始令牌，保存在服务端的环境变量里，查看方式见服务端文档。请确认管理员能登录后，再从服务端配置里删除它。')), error),
+          h('div', { class: 'help' }, t('见服务端环境变量，创建管理员后建议移除')), error),
         button(t('用令牌登录'), { type: 'submit', kind: 'wide' }))))))
 }
 

@@ -1,6 +1,7 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { badge, callout, copyButton, h, icon, pageHead, panel, tabs } from './ui.js'
+import { price } from './format.js'
+import { badge, callout, copyButton, empty, h, icon, pageHead, panel, table, tabs } from './ui.js'
 
 const PLATFORMS = {
   macos: {
@@ -41,11 +42,13 @@ export async function renderDistribution(ctx) {
     api('GET', '/admin/api/identity'),
     api('GET', '/admin/api/bindings'),
   ])
+  const mode = ctx.query.get('mode') === 'mdm' ? 'mdm' : 'self'
   const platform = ctx.query.get('os') ?? 'macos'
   const here = (changes) => {
-    const query = new URLSearchParams({ os: platform, ...personal && { personal: '1' }, ...changes })
+    const query = new URLSearchParams({ mode, os: platform, ...personal && { personal: '1' }, ...changes })
     if (query.get('personal') !== '1') query.delete('personal')
-    return '#/distribution?' + query.toString()
+    if (query.get('mode') === 'self') query.delete('mode')
+    return '#/distribution' + (query.toString() ? '?' + query.toString() : '')
   }
   const chosen = PLATFORMS[platform] ?? PLATFORMS.macos
   const command = chosen.command('enrollment.json')
@@ -59,107 +62,146 @@ export async function renderDistribution(ctx) {
 
   const noticeText = tf('大家好：\n\n公司已开始使用 DSH Desktop Pro 作为工作 AI 助手，请按下面的步骤加入组织：\n\n1. 在电脑上安装并打开 DSH Desktop Pro。\n2. 打开「桌面设置 → 组织」，粘贴加入地址：\n   {address}\n3. 用公司账号登录。登录成功即加入组织，公司的模型、插件和 Skill 配置会自动下发到电脑。\n\n遇到问题请联系 IT。', { address: joining.address })
 
-  ctx.render([{ label: t('员工接入') }], [
-    pageHead({
-      title: t('员工接入'),
-      description: t('让员工电脑认识这个组织：把加入地址发给员工自己加入；或者把注册文件放进系统目录统一安装，员工打开 DSH Desktop Pro 时就只看到「使用企业账号登录」。'),
-      actions: [h('a', { class: 'btn primary', href: '/admin/api/enrollment' + (personal ? '?personal=1' : ''), download: 'enrollment.json' }, icon('download'), t('下载 enrollment.json'))],
+  const modeSwitch = h('div', { class: 'filters' },
+    h('div', { class: 'segmented', role: 'group', 'aria-label': t('接入方式') }, [
+      ['self', t('自助加入（推荐）')],
+      ['mdm', t('MDM / 系统目录批量部署')],
+    ].map(([id, label]) => h('a', { href: here({ mode: id }), class: id === mode ? 'active' : null, 'aria-current': id === mode ? 'true' : null }, label))))
+
+  const selfView = [
+    panel({
+      title: t('加入地址'),
+      description: t('员工在客户端「桌面设置 → 组织」粘贴以下地址并登录'),
+      body: [
+        h('div', { class: 'title-line' }, h('code', { class: 'mono' }, joining.address), copyButton(joining.address)),
+        gaps.length > 0 && h('div', { class: 'notice warn' }, icon('alert'), h('div', {},
+          t('员工现在加入还收不到配置：缺少'), gaps.flatMap((link, index) => (index === 0 ? [link] : [lang === 'en' ? ', ' : '、', link])), lang === 'en' ? '.' : '。')),
+        h('p', { class: 'muted' }, t('末尾校验码对应组织签名公钥，请通过邮件或企业 IM 等独立渠道发送')),
+        ...joining.secure ? [] : [callout('warn', t('当前为 HTTP 地址：需使用含校验码的加入地址，建议条件允许时启用 HTTPS'))],
+      ],
     }),
-    h('div', { class: 'grid-2' },
-      h('div', {},
-        panel({
-          title: t('员工自己加入'),
-          description: t('没有 MDM 时，把下面的加入地址发给员工。员工在 DSH Desktop Pro 的「桌面设置 → 组织」里粘贴这个地址，用公司账号登录后就加入了组织。'),
-          body: [
-            h('div', { class: 'field' }, h('div', { class: 'label' }, t('加入地址')), h('div', { class: 'title-line' }, h('code', { class: 'mono' }, joining.address), copyButton(joining.address))),
-            gaps.length > 0 && h('div', { class: 'notice warn' }, icon('alert'), h('div', {},
-              t('员工现在加入还收不到配置：缺少'), gaps.flatMap((link, index) => (index === 0 ? [link] : [lang === 'en' ? ', ' : '、', link])), lang === 'en' ? '.' : '。')),
-            h('p', { class: 'muted' }, t('地址末尾的校验码对应组织的签名公钥。客户端登录后会核对它，对不上就拒绝加入，所以内网用 HTTP 也不会被同网段的人冒充。请用企业微信、邮件等其他渠道发送，不要只靠这个服务端本身告诉员工。')),
-            ...joining.secure ? [] : [callout('warn', t('服务地址是 HTTP：员工必须用带校验码的加入地址才能加入。登录令牌和组织下发的网关 Key 在内网里仍是明文传输，条件允许时请改用 HTTPS（内网 CA 也可以）。'))],
-          ],
-        }),
-        panel({
-          title: t('通知员工'),
-          description: t('参考文案，加入地址已经填好。按公司情况改一改，用企业微信、邮件等渠道发给员工。'),
-          actions: [copyButton(noticeText)],
-          body: h('pre', { class: 'code notice-text' }, noticeText),
-        }),
-        panel({
-          title: t('安装到员工电脑'),
-          body: [
-            tabs(Object.entries(PLATFORMS).map(([id, item]) => ({ id, label: item.label, href: here({ os: id }) })), platform),
-            h('ol', { class: 'muted' }, chosen.steps.map(step => h('li', {}, step))),
-            h('div', { class: 'field' }, h('div', { class: 'label' }, t('放置目录')), h('div', { class: 'title-line' }, h('code', { class: 'mono' }, chosen.dir), copyButton(chosen.dir))),
-            h('div', { class: 'field' }, h('div', { class: 'label' }, t('手动安装命令')), h('pre', { class: 'code' }, command), h('div', {}, copyButton(command))),
-          ],
-        }),
-        panel({
-          title: t('员工能否改用个人模式'),
-          description: t('决定用这份文件注册的设备上，登录页有没有「改用个人模式」。个人模式下员工用自己的模型 Key 和自己的数据目录，不受组织配置约束；组织的数据仍然单独保存，随时可以切回企业账号。这不是全组织统一的设置，只写进本次下载的 enrollment.json：公司电脑下载「不允许」的文件，员工自带电脑下载「允许」的文件，按设备分别下发即可。'),
-          body: [
-            tabs([
-              { id: 'no', label: t('不允许（公司电脑推荐）'), href: here({ personal: '0' }) },
-              { id: 'yes', label: t('允许（员工自带电脑）'), href: here({ personal: '1' }) },
-            ], personal ? 'yes' : 'no'),
-            h('p', { class: 'muted' }, personal
-              ? t('下载的 enrollment.json 会带上 "allowPersonal": true。')
-              : t('用这份文件注册的设备，员工只能使用企业账号登录，绕不开组织配置。')),
-          ],
-        }),
-        panel({ title: t('文件内容'), description: t('只有服务地址和组织公钥，不含任何密钥，可以放心分发。'), body: h('pre', { class: 'code' }, JSON.stringify(enrollment, null, 2)) })),
-      panel({
-        title: t('这个文件做什么'),
-        body: h('dl', { class: 'props' },
+    panel({
+      title: t('员工通知模板'),
+      actions: [copyButton(noticeText)],
+      body: h('pre', { class: 'code notice-text' }, noticeText),
+    }),
+  ]
+
+  const mdmView = [
+    panel({
+      title: t('配置文件 enrollment.json'),
+      description: t('按设备归属选择是否允许切换个人模式，下载后部署至系统目录'),
+      actions: [h('a', { class: 'btn primary small', href: '/admin/api/enrollment' + (personal ? '?personal=1' : ''), download: 'enrollment.json' }, icon('download'), t('下载 enrollment.json'))],
+      body: [
+        h('div', { class: 'filters' },
+          h('div', { class: 'segmented small', role: 'group', 'aria-label': t('个人模式权限') }, [
+            ['0', t('不允许个人模式（公司设备）')],
+            ['1', t('允许个人模式（自带设备）')],
+          ].map(([value, label]) => h('a', { href: here({ personal: value }), class: (value === '1') === personal ? 'active' : null }, label)))),
+        h('dl', { class: 'props' },
           h('dt', {}, t('服务地址')), h('dd', { class: 'mono' }, enrollment.server),
           h('dt', {}, t('组织')), h('dd', {}, enrollment.organization.name),
-          h('dt', {}, t('个人模式')), h('dd', {}, personal ? t('允许员工改用') : t('不允许')),
-          h('dt', {}, t('签名公钥')), h('dd', {}, tf('{n} 把', { n: enrollment.keys.length }), h('div', { class: 'cell-sub mono' }, enrollment.keys.map(key => key.keyId).join('\n'))),
-          h('dt', {}, t('作用')), h('dd', { class: 'muted' }, t('客户端只接受用这些公钥签过名的配置。即使网络被劫持、本地缓存被改，员工电脑也不会用上别人伪造的配置。'))),
-      })),
-    callout('info', t('还没有服务端、只想给小团队统一配置？可以不用注册文件，直接放一份 managed.json（文件模式），见部署指南。')),
+          h('dt', {}, t('个人模式')), h('dd', {}, personal ? t('允许') : t('不允许')),
+          h('dt', {}, t('签名公钥')), h('dd', {}, tf('{n} 把', { n: enrollment.keys.length }), h('span', { class: 'faint mono' }, ' · ' + enrollment.keys.map(key => key.keyId).join(', ')))),
+        h('details', { class: 'details-box' },
+          h('summary', {}, t('查看 JSON 内容（不含密钥）')),
+          h('pre', { class: 'code' }, JSON.stringify(enrollment, null, 2))),
+      ],
+    }),
+    panel({
+      title: t('系统目录与安装命令'),
+      body: [
+        tabs(Object.entries(PLATFORMS).map(([id, item]) => ({ id, label: item.label, href: here({ os: id }) })), platform),
+        h('ol', { class: 'muted' }, chosen.steps.map(step => h('li', {}, step))),
+        h('div', { class: 'field' }, h('div', { class: 'label' }, t('放置目录')), h('div', { class: 'title-line' }, h('code', { class: 'mono' }, chosen.dir), copyButton(chosen.dir))),
+        h('div', { class: 'field' }, h('div', { class: 'label' }, t('安装命令')), h('pre', { class: 'code' }, command), h('div', { class: 'inline-add' }, copyButton(command))),
+      ],
+    }),
+  ]
+
+  ctx.render([{ label: t('设备与接入'), href: '#/devices' }, { label: t('员工接入') }], [
+    pageHead({
+      title: t('设备与接入'),
+      description: t('管理已注册设备同步状态与员工接入部署'),
+      actions: [h('a', { class: 'btn', href: '/admin/api/enrollment' + (personal ? '?personal=1' : ''), download: 'enrollment.json' }, icon('download'), t('下载 enrollment.json'))],
+    }),
+    tabs([
+      { id: 'devices', label: t('已注册设备'), href: '#/devices' },
+      { id: 'distribution', label: t('员工接入'), href: '#/distribution' },
+    ], 'distribution'),
+    modeSwitch,
+    ...(mode === 'mdm' ? mdmView : selfView),
   ])
 }
 
 export async function renderGateway(ctx) {
   const kind = ctx.me.gateway
-  ctx.render([{ label: t('网关设置') }], [
+  const [catalog, quotas] = kind === 'direct'
+    ? await Promise.all([api('GET', '/admin/api/catalog'), api('GET', '/admin/api/quotas')])
+    : [{ upstreams: [], models: [] }, []]
+  ctx.render([{ label: t('模型与网关'), href: '#/models' }, { label: t('网关与路由') }], [
     pageHead({
-      title: t('网关设置'),
-      description: t('真实的模型 Key 只放在网关里。员工拿到的是网关为每个人签发的个人 Key：只能用场景包里列出的模型，停用员工时立即作废。'),
+      title: t('模型与网关'),
+      description: t('内置主流模型服务商预设，支持粘贴配置一键接入与自动参考计费'),
       badges: [kind === 'direct' ? badge(t('内置网关'), 'ok') : kind === 'litellm' ? badge(t('已接入 LiteLLM'), 'ok') : badge(t('未接入'), 'warn')],
     }),
-    kind === 'direct' ? directPanel(ctx) : kind === 'litellm' ? litellmPanel(ctx) : setupPanel(),
-    callout('info', t('硬限制都在网关上执行：能用哪些模型、额度、个人 Key 何时作废。客户端上的工具禁用是防误操作的，不是安全边界。')),
-    h('div', { class: 'title-line' },
-      kind === 'direct' && h('a', { class: 'btn', href: '#/models' }, icon('cpu'), t('模型目录')),
-      kind === 'direct' && h('a', { class: 'btn', href: '#/usage' }, icon('chart'), t('用量分析')),
-      kind === 'direct' && h('a', { class: 'btn', href: '#/quotas' }, icon('gauge'), t('额度')),
-      h('a', { class: 'btn', href: '#/profiles' }, icon('layers'), t('场景包'))),
+    tabs([
+      { id: 'models', label: t('服务商与模型'), href: '#/models', count: kind === 'direct' ? catalog.models.length : undefined },
+      { id: 'gateway', label: t('网关与路由'), href: '#/gateway' },
+    ], 'gateway'),
+    kind === 'direct' ? directPanel(ctx, catalog, quotas) : kind === 'litellm' ? litellmPanel(ctx) : setupPanel(),
   ])
 }
 
-function directPanel(ctx) {
-  return panel({
-    title: t('内置网关'),
-    description: t('服务端自己做网关：检查每个人的 Key 和可用模型，再用组织的真实 Key 转发给上游。'),
-    body: h('dl', { class: 'props' },
-      h('dt', {}, t('上游')), h('dd', {}, h('a', { href: '#/models' }, t('在模型目录里管理')), h('div', { class: 'cell-sub' }, ctx.me.upstream ? tf('默认上游 {host}（服务端 .env 里的 DSH_UPSTREAM_URL）；模型目录里可以再添加其他上游。', { host: ctx.me.upstream }) : t('任意 OpenAI 兼容接口，可以添加多个；不在模型目录里的模型发往默认上游 DSH_UPSTREAM_URL。'))),
-      h('dt', {}, t('网关地址')), h('dd', {}, h('div', { class: 'title-line' }, h('code', { class: 'mono' }, ctx.me.gatewayUrl), copyButton(ctx.me.gatewayUrl)), h('div', { class: 'cell-sub' }, t('场景包里模型路由的「网关地址」填这个；新建的模型路由会自动填好。'))),
-      h('dt', {}, t('凭据名称')), h('dd', {}, h('span', { class: 'mono' }, ctx.me.gatewayCredential), h('div', { class: 'cell-sub' }, t('场景包里模型路由的「凭据」选这个名字，员工就会自动拿到自己的 Key。'))),
-      h('dt', {}, t('可用模型')), h('dd', {}, t('只放行这个人的场景包里、路由到内置网关的模型；场景包一改，下一个请求就按新的来。')),
-      h('dt', {}, t('额度')), h('dd', {}, t('转发前检查对他生效的所有额度；用完时拦截，或改用指定的模型。')),
-      h('dt', {}, t('记录')), h('dd', {}, t('每个请求记下成员、模型、Token、费用、耗时和结果，不记录对话内容。')),
-      h('dt', {}, t('吊销')), h('dd', {}, t('停用员工时，他的 Key 立即失效。'))),
-  })
+function directPanel(ctx, catalog, quotas) {
+  const upstreamName = new Map(catalog.upstreams.map(u => [u.id, u.builtin ? t('默认服务商') : u.name]))
+  const enabledModels = catalog.models.filter(m => m.enabled)
+  const pricedCount = enabledModels.filter(m => m.prices.input !== null).length
+  const sampleModel = enabledModels[0]?.id ?? 'deepseek-chat'
+  const envSnippet = 'export OPENAI_BASE_URL=' + ctx.me.gatewayUrl + '\nexport OPENAI_API_KEY=<personal-gateway-key>'
+  const curlSnippet = 'curl ' + ctx.me.gatewayUrl + '/chat/completions \\\n  -H "Authorization: Bearer <personal-gateway-key>" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"model":"' + sampleModel + '","messages":[{"role":"user","content":"Hi"}]}\''
+  return [
+    h('div', { class: 'route-flow' },
+      h('span', { class: 'route-step' }, t('员工客户端')), h('span', { class: 'route-arrow' }, '→'),
+      h('span', { class: 'route-step' }, t('个人密钥与场景包校验')), h('span', { class: 'route-arrow' }, '→'),
+      h('span', { class: 'route-step' }, tf('额度管控（{n} 条规则）', { n: quotas.length })), h('span', { class: 'route-arrow' }, '→'),
+      h('span', { class: 'route-step' }, tf('模型路由转发（{n} 个服务商）', { n: catalog.upstreams.length })), h('span', { class: 'route-arrow' }, '→'),
+      h('span', { class: 'route-step' }, t('用量与费用计量'))),
+    panel({
+      title: t('内置网关接入'),
+      body: [
+        h('dl', { class: 'props' },
+          h('dt', {}, t('网关地址')), h('dd', {}, h('div', { class: 'title-line' }, h('code', { class: 'mono' }, ctx.me.gatewayUrl), copyButton(ctx.me.gatewayUrl))),
+          h('dt', {}, t('凭据名称')), h('dd', {}, h('span', { class: 'mono' }, ctx.me.gatewayCredential)),
+          h('dt', {}, t('默认服务商')), h('dd', {}, ctx.me.upstream ? h('span', { class: 'mono' }, ctx.me.upstream) : h('span', { class: 'faint' }, t('未通过环境变量设置'))),
+          h('dt', {}, t('已启用模型')), h('dd', {}, tf('{enabled} 个启用，其中 {priced} 个已定价', { enabled: enabledModels.length, priced: pricedCount })),
+          h('dt', {}, t('计量范围')), h('dd', {}, t('记录请求、Token、缓存命中、费用与延迟，不记录对话内容'))),
+        h('details', { class: 'details-box' },
+          h('summary', {}, t('查看 SDK / curl 接入示例')),
+          h('div', { class: 'field' }, h('div', { class: 'label' }, t('环境变量')), h('pre', { class: 'code' }, envSnippet), h('div', { class: 'inline-add' }, copyButton(envSnippet))),
+          h('div', { class: 'field' }, h('div', { class: 'label' }, 'curl'), h('pre', { class: 'code' }, curlSnippet), h('div', { class: 'inline-add' }, copyButton(curlSnippet)))),
+      ],
+    }),
+    panel({
+      title: t('模型路由与计费表'),
+      actions: [h('a', { class: 'btn small ghost', href: '#/models' }, t('管理服务商与模型'))],
+      flush: true,
+      body: table([
+        { label: t('对外模型 ID'), cell: m => h('div', {}, h('div', { class: 'cell-title mono' }, m.id), h('div', { class: 'cell-sub' }, m.name)) },
+        { label: t('路由目标'), cell: m => h('div', {}, h('div', {}, upstreamName.get(m.upstreamId) ?? m.upstreamId), m.upstreamModel !== m.id && h('div', { class: 'cell-sub mono' }, '→ ' + m.upstreamModel)) },
+        { label: t('计费（元 / 百万 Token）'), className: 'num', cell: m => m.prices.input === null ? badge(t('未定价'), 'warn') : price(m.prices.input) + ' / ' + price(m.prices.output) },
+        { label: t('状态'), cell: m => badge(m.enabled ? t('启用') : t('已停用'), m.enabled ? 'ok' : '') },
+      ], catalog.models, { emptyState: empty({ iconName: 'cpu', title: t('尚未配置模型路由'), text: t('前往「服务商与模型」添加服务商并导入模型'), action: h('a', { class: 'btn primary', href: '#/models' }, t('去添加服务商')) }) }),
+    }),
+  ]
 }
 
 function litellmPanel(ctx) {
   return panel({
     title: 'LiteLLM',
     body: h('dl', { class: 'props' },
-      h('dt', {}, t('签发方式')), h('dd', {}, t('员工第一次拉取配置时，通过 LiteLLM 的 /key/generate 为他签发；快到期时自动换新。')),
-      h('dt', {}, t('凭据名称')), h('dd', {}, h('span', { class: 'mono' }, ctx.me.gatewayCredential), h('div', { class: 'cell-sub' }, t('场景包里模型路由的「凭据」选这个名字，员工就会自动拿到自己的 Key。'))),
-      h('dt', {}, t('吊销')), h('dd', {}, t('停用员工时调用 /key/delete，立即作废。'))),
+      h('dt', {}, t('凭据名称')), h('dd', {}, h('span', { class: 'mono' }, ctx.me.gatewayCredential)),
+      h('dt', {}, t('签发与吊销')), h('dd', {}, t('首次拉取配置自动签发与续期，停用成员时调用 /key/delete 立即作废'))),
   })
 }
 

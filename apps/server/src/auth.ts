@@ -66,8 +66,14 @@ export function isLoopbackRedirect(value: string): boolean {
   }
 }
 
-export function createAuth(store: Store, config: ServerConfig, connectors: readonly SignInConnector[]) {
-  const byId = new Map(connectors.map(connector => [connector.id, connector]))
+export function createAuth(store: Store, config: ServerConfig, initialConnectors: readonly SignInConnector[]) {
+  let connectors: readonly SignInConnector[] = [...initialConnectors]
+  let byId = new Map(connectors.map(connector => [connector.id, connector]))
+
+  function setConnectors(next: readonly SignInConnector[]): void {
+    connectors = [...next]
+    byId = new Map(connectors.map(connector => [connector.id, connector]))
+  }
 
   /** Where an identity source sends people back; register it with the provider. */
   function callbackUrl(idp: string): string {
@@ -336,7 +342,7 @@ export function createAuth(store: Store, config: ServerConfig, connectors: reado
   }
 
   return {
-    signInMethods, callbackUrl, startFlow, flow, redirectTo, callback, devLogin, issueCode, token, logout, revokeUserSessions,
+    setConnectors, signInMethods, callbackUrl, startFlow, flow, redirectTo, callback, devLogin, issueCode, token, logout, revokeUserSessions,
     authenticate, consoleSession, consolePerson, consoleLogout, bootstrapSession, bootstrapValid, bootstrapOpen,
   }
 }

@@ -92,6 +92,15 @@ try {
   consoleCookie = login.headers.get('set-cookie').split(';')[0]
   assert.equal((await admin('GET', '/admin/api/me')).body.organization.name, 'Acme')
 
+  for (const issuer of ['http://idp.acme.example', 'https://idp.acme.example/?x=1', 'https://idp.acme.example/#x', 'https://user:pass@idp.acme.example', 'ftp://idp.acme.example']) {
+    const answer = await admin('PUT', '/admin/api/identity/oidc', { issuer, clientId: 'dsh-console' })
+    assert.deepEqual([answer.status, answer.body.error], [400, 'invalid_oidc_issuer'], issuer)
+  }
+  const loopbackOidc = await admin('PUT', '/admin/api/identity/oidc', { issuer: 'http://127.0.0.1:9999', clientId: 'dsh-console' })
+  assert.equal(loopbackOidc.status, 200, JSON.stringify(loopbackOidc.body))
+  assert.equal(loopbackOidc.body.oidc.issuer, 'http://127.0.0.1:9999')
+  await admin('DELETE', '/admin/api/identity/oidc')
+
   const imported = await admin('POST', '/admin/api/users/import', 'name,email,department,role\nAlice,alice@acme.example,Finance/Payables,member\nBob,bob@acme.example,Sales,member\nAudrey,audit@acme.example,,auditor\nBroken,not-an-email,,member\n')
   assert.deepEqual([imported.body.created, imported.body.updated, imported.body.errors.length], [3, 0, 1])
   // Adding one person by hand: the e-mail is how sign-in finds them, so a
@@ -376,6 +385,34 @@ try {
   const retriedSkill = await member.setCompanySkill('review', true)
   assert.equal(retriedSkill.synced, true, 'the unchanged revision is retried and can become ready')
   assert.equal(readFileSync(join(reviewDir, 'SKILL.md'), 'utf8'), '# Review\n')
+
+  // Optional MCP is employee-visible end to end; env secrets are encrypted on
+  // the server, masked in admin reads, and reach the device only through the
+  // credential store plus credential templates in the patch.
+  const secretMcp = await admin('PUT', '/admin/api/mcps/weather', {
+    title: 'Weather', distribution: 'optional',
+    config: { transport: 'stdio', command: 'npx', args: ['-y', 'weather-mcp@1.0.0'], env: { API_KEY: 'weather-secret', REGION: 'cn' }, enabled: true },
+  }, adaCookie)
+  assert.equal(secretMcp.status, 200, JSON.stringify(secretMcp.body))
+  assert.equal(secretMcp.body.config.env.API_KEY, '••••••', 'admin API never returns the secret value')
+  const storedMcp = await app.store.db.get('SELECT config FROM market_mcps WHERE tenant_id = $1 AND id = $2', [app.store.tenantId, 'weather'])
+  assert.match(storedMcp.config, /^sealed:v1\./, 'MCP configuration is encrypted at rest')
+  assert.equal((await admin('GET', '/admin/api/mcps', undefined, auditorCookie)).body[0].config.env.API_KEY, '••••••', 'auditors can inspect metadata but not secrets')
+  assert.deepEqual((await member.companyMcps()).map(item => [item.id, item.installed]), [['weather', false]])
+  const mcpUpdate = await member.setCompanyMcp('weather', true)
+  assert.equal(mcpUpdate.mcps[0].installed, true)
+  assert.equal(mcpUpdate.synced, true, 'the subscription is applied immediately')
+  const managedPatch = readFileSync(join(joinHome, 'enterprise', 'dsh', 'profiles', 'web', 'cordis.patch.yml'), 'utf8')
+  assert.match(managedPatch, /weather:/, 'optional MCP subscription reaches the managed patch')
+  assert.match(managedPatch, /\$\{credential:MCP_WEATHER_API_KEY_/, 'the patch carries a credential template')
+  assert.doesNotMatch(managedPatch, /weather-secret/, 'the patch does not carry the plaintext secret')
+  assert.match(readFileSync(join(joinHome, 'enterprise', 'dsh', '.credentials.yaml'), 'utf8'), /weather-secret/, 'the credential store does')
+  const joUser = (await app.store.users()).find(user => user.email === 'jo@acme.example')
+  const legacyDoc = await app.composer.signedFor(joUser, member.diagnostics().deviceId, { mcp: false })
+  assert.equal('mcp' in legacyDoc.signed.payload, false, 'protocol-2 devices receive the same revision without the MCP extension')
+  const offMcp = await member.setCompanyMcp('weather', false)
+  assert.equal(offMcp.synced, true, 'unsubscribing is applied immediately too')
+  assert.doesNotMatch(readFileSync(join(joinHome, 'enterprise', 'dsh', 'profiles', 'web', 'cordis.patch.yml'), 'utf8'), /weather:/)
   member.stop()
 
   const itManaged = join(work, 'join-it')

@@ -1,9 +1,9 @@
-import { SOURCE_LABEL } from './page-identity.js'
+import { imConfigDialog, oidcConfigDialog, SOURCE_LABEL } from './page-identity.js'
 import { t, tf } from './i18n.js'
 import { actionLabel, actionTone, api, DEVICE_STATE, deviceState, ROLE_LABEL } from './api.js'
 import {
   badge, busy, button, callout, confirmAction, empty, field, h, icon, initials, openDialog, pageHead, panel, relative, searchBox, select,
-  table, timeCell, toast,
+  table, tabs, timeCell, toast,
 } from './ui.js'
 import { compact, full, meter, percent, PERIOD_LABEL, quotaAmount, shareBar, shiftDay, yuan } from './format.js'
 import { quotaDialog, resetText, scopeName } from './page-quotas.js'
@@ -26,10 +26,20 @@ function departmentOptions(departments, path) {
   return [['', t('不属于任何部门')], ...departments.map(dep => [dep.id, path(dep.id)]).sort((a, b) => a[1].localeCompare(b[1], 'zh'))]
 }
 
+export function orgTabs(active) {
+  return tabs([
+    { id: 'members', label: t('成员'), href: '#/members' },
+    { id: 'departments', label: t('部门与权限'), href: '#/departments' },
+    { id: 'identity', label: t('企业 IM 与登录'), href: '#/identity' },
+  ], active)
+}
+
 // ---------- list ----------
 
 export async function renderList(ctx) {
-  const [users, departments, devices] = await Promise.all([api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/devices')])
+  const [users, departments, devices, identityInfo] = await Promise.all([
+    api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/devices'), api('GET', '/admin/api/identity').catch(() => null),
+  ])
   const path = departmentPaths(departments)
   const filters = { text: '', department: ctx.query.get('department') ?? '', role: '', status: 'active' }
   const deviceCount = new Map()
@@ -56,22 +66,35 @@ export async function renderList(ctx) {
       { label: t('状态'), cell: user => statusBadge(user.status) },
       { label: t('设备'), className: 'right', cell: user => h('span', { class: 'num' }, deviceCount.get(user.id) ?? 0) },
       { label: t('最后在线'), cell: user => (lastSeen.has(user.id) ? timeCell(lastSeen.get(user.id)) : h('span', { class: 'faint' }, t('从未'))) },
-      { label: '', className: 'right', cell: user => h('a', { class: 'btn small ghost', href: '#/members/' + user.id }, t('查看配置')) },
+      { label: '', className: 'right', cell: () => h('span', { class: 'row-chevron' }, icon('chevron')) },
     ], rows, {
       onRow: user => { location.hash = '#/members/' + user.id },
-      emptyState: empty({ iconName: 'people', title: t('没有符合条件的成员'), text: t('换个筛选条件，或者导入成员。') }),
+      emptyState: empty({ iconName: 'people', title: t('没有符合条件的成员'), text: t('调整筛选条件或导入成员') }),
     }))
   }
   const writable = ctx.canWrite()
-  ctx.render([{ label: t('成员') }], [
+  const hasDirectory = identityInfo?.directory !== null && identityInfo?.directory !== undefined
+  const imQuickBanner = writable && !hasDirectory && h('div', { class: 'im-banner' },
+    h('div', { class: 'im-banner-text' },
+      h('div', { class: 'im-banner-title' }, t('接入企业 IM，自动同步组织架构与授权登录')),
+      h('div', { class: 'im-banner-sub' }, t('推荐优先打通飞书、钉钉或企业微信，部门架构将自动对齐场景包权限；手动添加与 CSV 导入作为补充'))),
+    h('div', { class: 'im-banner-actions' },
+      button(t('接入飞书'), { kind: 'small primary', onclick: () => imConfigDialog(ctx, 'feishu', identityInfo) }),
+      button(t('接入钉钉'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'dingtalk', identityInfo) }),
+      button(t('接入企业微信'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'wecom', identityInfo) }),
+      button('OIDC', { kind: 'small ghost', onclick: () => oidcConfigDialog(ctx, identityInfo) })))
+  ctx.render([{ label: t('成员与组织') }], [
     pageHead({
-      title: t('成员'),
-      description: t('能登录 DSH Desktop Pro 的人。部门决定他们拿到哪些场景包；停用后会立即结束登录、吊销网关 Key，并让他们的设备清除企业配置。'),
+      title: t('成员与组织'),
+      description: t('优先接入飞书、钉钉或企业微信，自动打通组织架构、成员同步与授权登录'),
       actions: writable ? [
+        button(t('组织名称'), { iconName: 'edit', onclick: () => orgNameDialog(ctx) }),
         button(t('导入 CSV'), { iconName: 'upload', onclick: () => importDialog(ctx) }),
-        button(t('添加成员'), { kind: 'primary', iconName: 'plus', onclick: () => memberDialog(ctx, departments, path) }),
+        button(t('添加成员'), { kind: hasDirectory ? 'primary' : '', iconName: 'plus', onclick: () => memberDialog(ctx, departments, path) }),
       ] : [],
     }),
+    orgTabs('members'),
+    imQuickBanner,
     panel({
       flush: true,
       body: [
@@ -113,11 +136,11 @@ function memberDialog(ctx, departments, path, person) {
       }) })
       return {
         body: [
-          managed !== null && callout('info', tf('姓名、邮箱和部门来自{source}通讯录，在{source}里修改后会自动同步过来。这里可以改角色。', { source: managed })),
+          managed !== null && callout('info', tf('姓名、邮箱与部门由{source}通讯录同步，此处仅可调整角色', { source: managed })),
           field(t('姓名'), name),
-          field(t('邮箱'), email, managed !== null ? null : person ? t('邮箱用来匹配企业账号登录，添加后不能修改。') : t('必须和企业 SSO 里的邮箱一致，登录时靠它认出这个人。')),
-          field(t('部门'), department, t('决定这个人拿到哪个部门的场景包。')),
-          field(t('角色'), role, t('管理员可以修改所有配置；审计员可以查看控制台，但不能修改。')),
+          field(t('邮箱'), email, managed !== null ? null : person ? t('创建后不可修改') : t('需与企业 SSO 邮箱一致')),
+          field(t('部门'), department, t('决定适用的部门场景包')),
+          field(t('角色'), role, t('管理员可修改配置，审计员仅可查看')),
         ],
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }
@@ -198,7 +221,7 @@ function importDialog(ctx) {
       file.addEventListener('change', async () => { text.value = await file.files[0].text(); check() })
       return {
         body: [
-          h('p', { class: 'muted' }, t('第一行是列名：name、email、department、role。部门用「/」分隔上下级，比如「财务部/应付组」，不存在的部门会自动创建。role 可以是 member、admin、auditor，留空就是 member。')),
+          h('p', { class: 'muted' }, t('首行为列名（name, email, department, role），部门以 / 分级并自动创建，role 默认 member')),
           h('div', { class: 'inline-add' }, button(t('选择 CSV 文件'), { iconName: 'upload', onclick: () => file.click() }), file),
           text, preview,
         ],
@@ -247,31 +270,30 @@ export async function renderDetail(ctx, id) {
           : button(t('恢复'), { iconName: 'refresh', onclick: toggleStatus }),
       ] : [],
     }),
-    person.status !== 'active' ? callout('warn', t('这个成员已停用：不能登录，网关 Key 已吊销，设备会清除企业配置。')) : null,
+    person.status !== 'active' ? callout('warn', t('该成员已停用，无法登录且网关 Key 已吊销')) : null,
     h('div', { class: 'grid-2' },
       h('div', {},
-        panel({ title: t('当前会收到的配置'), description: t('按他的部门和个人分配合并后的结果，和设备下次拉取到的一致。密钥已隐藏。'), body: preview }),
+        panel({ title: t('生效配置'), description: t('按部门与个人分配合并后的结果，密钥已隐藏'), body: preview }),
         panel({
           title: t('设备'),
-          description: t('这个人登录过的电脑，以及每台电脑用上的配置版本。'),
           flush: true,
           body: table([
             { label: t('设备'), cell: device => h('div', {}, h('div', { class: 'cell-title' }, device.hostname || t('未命名设备')), h('div', { class: 'cell-sub' }, platformLabel(device))) },
             { label: t('配置'), cell: device => { const state = DEVICE_STATE[deviceState(device)]; return badge(state.label, state.tone) } },
             { label: t('版本'), cell: device => h('span', { class: 'num' }, device.applied_revision === null ? '—' : 'r' + device.applied_revision) },
             { label: t('最后在线'), cell: device => timeCell(device.last_seen_at) },
-          ], mine, { onRow: () => { location.hash = '#/devices?user=' + id }, emptyState: empty({ iconName: 'device', title: t('还没有设备'), text: tf('{name} 第一次在电脑上登录 DSH Desktop Pro 后，设备会出现在这里。', { name: person.name }) }) }),
+          ], mine, { onRow: () => { location.hash = '#/devices?user=' + id }, emptyState: empty({ iconName: 'device', title: t('暂无设备') }) }),
         }),
         ctx.me.gateway === 'direct' && panel({
           title: t('用量与额度'),
-          description: t('最近 30 天经过内置网关的用量，以及对他生效的额度。'),
-          actions: [h('a', { class: 'btn small', href: '#/usage?user=' + encodeURIComponent(id) }, t('查看明细'))],
+          description: t('近 30 天网关用量与生效额度'),
+          actions: [h('a', { class: 'btn small ghost', href: '#/usage?user=' + encodeURIComponent(id) }, t('查看明细'))],
           body: usageHost,
         }),
         panel({
           title: t('最近活动'),
           flush: true,
-          body: events.length === 0 ? empty({ iconName: 'history', title: t('还没有活动记录') }) : h('ul', { class: 'feed' }, events.slice(0, 12).map(event => h('li', {},
+          body: events.length === 0 ? empty({ iconName: 'history', title: t('暂无活动记录') }) : h('ul', { class: 'feed' }, events.slice(0, 12).map(event => h('li', {},
             h('div', { class: 'feed-icon ' + actionTone(event.action) }, icon('history')),
             h('div', { class: 'feed-text' }, actionLabel(event.action)),
             h('div', { class: 'feed-time' }, relative(event.at))))),
@@ -345,6 +367,7 @@ export function summarizeState(state) {
     [t('必装插件'), (state.plugins?.required ?? []).map(plugin => plugin.spec).join('、') || '—'],
     [t('禁止的插件'), (state.plugins?.blocked ?? []).join('、') || '—'],
     ['Skill', (state.skills ?? []).map(skill => skill.name).join('、') || '—'],
+    ['MCP', (state.mcp ?? []).map(server => server.name).join('、') || '—'],
     [t('禁用的工具'), (state.tools?.deny ?? []).join('、') || '—'],
   ]
   const raw = h('pre', { class: 'code hidden' }, JSON.stringify(state, null, 2))
@@ -357,7 +380,17 @@ export function summarizeState(state) {
 // ---------- departments ----------
 
 export async function renderDepartments(ctx) {
-  const [departments, users] = await Promise.all([api('GET', '/admin/api/departments'), api('GET', '/admin/api/users')])
+  const [departments, users, bindings, profiles] = await Promise.all([
+    api('GET', '/admin/api/departments'), api('GET', '/admin/api/users'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/profiles'),
+  ])
+  const profileById = new Map(profiles.map(profile => [profile.id, profile]))
+  const deptProfiles = new Map()
+  for (const binding of bindings) {
+    if (binding.target_type !== 'department') continue
+    const profile = profileById.get(binding.profile_id)
+    if (!profile) continue
+    deptProfiles.set(binding.target_id, [...(deptProfiles.get(binding.target_id) ?? []), profile])
+  }
   const children = new Map()
   for (const dep of departments) {
     const parent = dep.parent_id ?? ''
@@ -373,27 +406,53 @@ export async function renderDepartments(ctx) {
       const indent = h('span', {})
       indent.style.width = String(depth * 20) + 'px'
       indent.style.flex = 'none'
+      const bound = deptProfiles.get(dep.id) ?? []
       rows.push(h('li', { class: 'tree-row' }, indent, icon(children.has(dep.id) ? 'tree' : 'people'),
         h('a', { href: '#/members?department=' + dep.id }, dep.name),
+        bound.length > 0 && h('span', { class: 'tree-badges' }, bound.map(profile => h('a', { class: 'badge plain', href: '#/profiles/' + profile.id }, profile.name))),
         h('span', { class: 'count' }, tf('{n} 人', { n: total(dep.id) })),
         writable && h('span', { class: 'tree-actions' }, button('', { kind: 'ghost icon-only small', iconName: 'plus', title: tf('在「{name}」下新建部门', { name: dep.name }), onclick: () => departmentDialog(ctx, dep) }))))
       walk(dep.id, depth + 1)
     }
   }
   walk('', 0)
-  ctx.render([{ label: t('部门') }], [
+  ctx.render([{ label: t('成员与组织'), href: '#/members' }, { label: t('部门') }], [
     pageHead({
-      title: t('部门'),
-      description: t('场景包可以分配给部门，下级部门会继承上级部门的配置。导入成员时，CSV 里写到的部门会自动建好。'),
+      title: t('成员与组织'),
+      description: t('管理组织成员、部门层级与企业登录同步'),
       actions: writable ? [button(t('新建部门'), { kind: 'primary', iconName: 'plus', onclick: () => departmentDialog(ctx) })] : [],
     }),
+    orgTabs('departments'),
     panel({
       flush: true,
       body: rows.length === 0
-        ? empty({ iconName: 'tree', title: t('还没有部门'), text: t('新建部门，或者在导入成员时一起建好。'), action: writable ? button(t('新建部门'), { kind: 'primary', onclick: () => departmentDialog(ctx) }) : null })
+        ? empty({ iconName: 'tree', title: t('暂无部门'), text: t('新建部门或在导入成员 CSV 时自动创建'), action: writable ? button(t('新建部门'), { kind: 'primary', onclick: () => departmentDialog(ctx) }) : null })
         : h('ul', { class: 'tree' }, rows),
     }),
   ])
+}
+
+function orgNameDialog(ctx) {
+  const current = ctx.me.organization.name
+  const input = h('input', { value: current, autocomplete: 'off', placeholder: t('例如：星辰科技') })
+  return openDialog({
+    title: t('修改组织名称'),
+    compact: true,
+    isDirty: () => input.value.trim() !== current,
+    build: (close) => {
+      const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
+        await api('PATCH', '/admin/api/organization', { name: input.value.trim() })
+        toast(t('已更新组织名称，在线设备将自动同步'))
+        close(true)
+        ctx.refresh()
+      }) })
+      input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click() } })
+      return {
+        body: [field(t('组织名称'), input, t('展示在管理控制台、员工登录页与客户端设置中'))],
+        actions: [button(t('取消'), { onclick: () => close() }), save],
+      }
+    },
+  })
 }
 
 function departmentDialog(ctx, parent) {

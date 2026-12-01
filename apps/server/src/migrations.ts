@@ -182,6 +182,34 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       `CREATE INDEX IF NOT EXISTS directory_runs_time ON directory_runs (tenant_id, started_at)`,
     ],
   },
+  {
+    id: 7,
+    statements: [
+      // The MCP library: servers delivered to everyone, or chosen by each person in the client.
+      `CREATE TABLE IF NOT EXISTS market_mcps (
+        tenant_id TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, description TEXT, distribution TEXT NOT NULL, config TEXT NOT NULL,
+        version INTEGER NOT NULL, created_by TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (tenant_id, id))`,
+      `CREATE TABLE IF NOT EXISTS mcp_subscriptions (
+        tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, mcp_id TEXT NOT NULL, created_at BIGINT NOT NULL,
+        PRIMARY KEY (tenant_id, user_id, mcp_id))`,
+    ],
+  },
+  {
+    id: 8,
+    statements: [
+      // Console-configured IM directory (Feishu, DingTalk, WeCom) and OIDC SSO credentials, encrypted at rest.
+      `CREATE TABLE IF NOT EXISTS identity_settings (
+        tenant_id TEXT PRIMARY KEY, directory_sealed TEXT, oidc_sealed TEXT, updated_at BIGINT NOT NULL)`,
+    ],
+  },
+  {
+    id: 9,
+    statements: [
+      // Highest client protocol each device has used. MCP entries are sent only to protocol 3+;
+      // devices enrolled before this column existed are conservatively treated as protocol 2.
+      `ALTER TABLE devices ADD COLUMN protocol INTEGER NOT NULL DEFAULT 2`,
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

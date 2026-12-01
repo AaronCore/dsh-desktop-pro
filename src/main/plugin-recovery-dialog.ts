@@ -25,7 +25,7 @@ export function pluginRecoveryPage(options: MessageBoxOptions, plugins: string[]
     + '@media(hover:hover){a.primary:hover{background:var(--dsw-alias-button-primary-hover)}}'
     + 'a.primary:active{background:var(--dsw-alias-button-primary-hover);opacity:.9}'
     + (confirmation ? 'main{padding:24px;gap:20px}.content{max-height:none;flex:1}h1{font-size:16px;line-height:24px;font-weight:500;margin-bottom:8px}footer{display:flex;justify-content:flex-end}footer a{min-width:88px}.eyebrow{font-size:11px;line-height:17px;color:var(--dsw-alias-label-tertiary);margin-bottom:8px}' : '')
-    + '</style></head><body><main><div class="content">' + (confirmation ? '<div class="eyebrow">DSH Desktop Pro · ' + (chinese ? '操作确认' : 'Confirmation') + '</div>' : '') + '<h1>' + escapeHtml(options.message) + '</h1><p>' + escapeHtml(options.detail ?? '') + '</p></div>'
+    + '</style></head><body><main><div class="content">' + (confirmation ? '<div class="eyebrow">' + (chinese ? '操作确认' : 'Confirmation') + '</div>' : '') + '<h1>' + escapeHtml(options.message) + '</h1><p>' + escapeHtml(options.detail ?? '') + '</p></div>'
     + (plugins.length ? '<section class="plugins" aria-label="' + escapeHtml(label) + '"><div class="label">' + escapeHtml(label) + '</div><ul tabindex="0">' + plugins.map(name => '<li>' + escapeHtml(name) + '</li>').join('') + '</ul></section>' : '')
     + '<footer>' + (options.buttons ?? []).map((label, index) => '<a role="button" href="dsh-plugin-recovery:' + index + '"' + (index === (confirmation ? 1 : options.defaultId) ? ' class="primary"' : '') + (index === options.defaultId ? ' id="default-action"' : '') + '>' + escapeHtml(label) + '</a>').join('')
     + '</footer></main></body></html>'

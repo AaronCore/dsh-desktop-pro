@@ -48,10 +48,10 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   async function ensureTenant(name: string): Promise<void> {
     await db.transaction(async (tx) => {
-      const existing = await tx.get('SELECT id FROM tenants WHERE id = $1', [tenantId])
+      const existing = await tx.get<{ id: string; name: string }>('SELECT id, name FROM tenants WHERE id = $1', [tenantId])
       if (existing === undefined) {
         await tx.run('INSERT INTO tenants (id, name, config_revision, created_at) VALUES ($1, $2, 1, $3)', [tenantId, name, Date.now()])
-      } else {
+      } else if (existing.name === 'My Organisation' && name !== 'My Organisation') {
         await tx.run('UPDATE tenants SET name = $1 WHERE id = $2', [name, tenantId])
       }
       const key = await tx.get('SELECT key_id FROM org_keys WHERE tenant_id = $1 AND active = 1', [tenantId])
@@ -61,6 +61,13 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
           [tenantId, generated.record.keyId, generated.record.publicKey, sealer.seal(generated.privateKeyPem), Date.now()])
       }
     })
+  }
+
+  async function updateTenantName(rawName: unknown): Promise<{ id: string; name: string; config_revision: number }> {
+    const name = typeof rawName === 'string' ? rawName.trim() : ''
+    if (name === '' || name.length > 120) throw new HttpError(400, 'invalid_organization_name')
+    await db.run('UPDATE tenants SET name = $1, config_revision = config_revision + 1 WHERE id = $2', [name, tenantId])
+    return tenant()
   }
 
   async function tenant(): Promise<{ id: string; name: string; config_revision: number }> {
@@ -277,7 +284,7 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   }
 
   return {
-    db, tenantId, audit, bumpRevision, ensureTenant, tenant, signingKey, publicKeys,
+    db, tenantId, audit, bumpRevision, ensureTenant, updateTenantName, tenant, signingKey, publicKeys,
     users, user, userByEmail, userByIdentity, linkIdentity, createUser, updateUser,
     departments, createDepartment, departmentByPath,
     profiles, profile, profileVersions, createProfile, updateProfile, bindings, bind, unbind, profilesFor,

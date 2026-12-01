@@ -15,9 +15,9 @@
 import { DESIRED_STATE_SCHEMA, DESIRED_STATE_VERSION, validateDesiredState, type DesiredState } from './desired-state.ts'
 import type { Result } from './validation.ts'
 
-export type ProfileSpec = Pick<DesiredState, 'models' | 'plugins' | 'skills' | 'tools' | 'updates' | 'offline'>
+export type ProfileSpec = Pick<DesiredState, 'models' | 'plugins' | 'skills' | 'mcp' | 'tools' | 'updates' | 'offline'>
 
-const PROFILE_KEYS = ['models', 'plugins', 'skills', 'tools', 'updates', 'offline'] as const
+const PROFILE_KEYS = ['models', 'plugins', 'skills', 'mcp', 'tools', 'updates', 'offline'] as const
 
 /** Validate an authored profile with the desired-state rules for the same fields. */
 export function validateProfileSpec(value: unknown): Result<ProfileSpec> {
@@ -77,6 +77,11 @@ export function mergeProfiles(layers: readonly ProfileSpec[]): ProfileSpec {
       const byName = new Map((merged.skills ?? []).map(skill => [skill.name, skill]))
       for (const skill of layer.skills) byName.set(skill.name, skill)
       merged.skills = [...byName.values()]
+    }
+    if (layer.mcp !== undefined) {
+      const byName = new Map((merged.mcp ?? []).map(server => [server.name, server]))
+      for (const server of layer.mcp) byName.set(server.name, server)
+      merged.mcp = [...byName.values()]
     }
     if (layer.tools !== undefined) {
       const tools = { ...merged.tools }

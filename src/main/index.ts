@@ -415,6 +415,8 @@ const settingsServer = createSettingsServer({
   joinOrganisation,
   enterpriseSkills,
   setEnterpriseSkill,
+  enterpriseMcps,
+  setEnterpriseMcp,
   updater: () => desktopUpdater,
   getStatusJson,
   setBundledMarketEnabled,
@@ -1181,17 +1183,36 @@ function trayImage(): Electron.NativeImage {
   return nativeImage.createFromPath(join(APP_DIR, 'resources', 'iconTrayWhite.png'))
 }
 
+function formatOrgSwitchLabel(org: string | undefined, chinese: boolean): string {
+  const name = (org ?? '').trim()
+  const generic = name === '' || name === 'My Organisation'
+  if (chinese) return generic ? '切换至企业模式…' : '切换至 ' + name + '…'
+  return generic ? 'Switch to Enterprise Mode…' : 'Switch to ' + name + '…'
+}
+
+function currentTrayActions() {
+  const active = enterprise.active()
+  const org = enterprise.personalOption()
+  return {
+    openSettings: openSettingsWindow,
+    showWindow: showMainWindow,
+    checkUpdates: () => { void updateController.handleManualUpdateCheck(true) },
+    restart: restartApp,
+    quit: () => { app.quit() },
+    ...active && { exportDiagnostics: () => { void exportDiagnostics() } },
+    ...enterprise.source.kind === 'server' && (active || enterprise.status().joined === true) && { signOut: () => { void signOutOfOrganisation() }, leaves: enterprise.status().joined === true },
+    ...org !== undefined && { switchMode: active
+      ? { zh: '切换至个人模式…', en: 'Switch to Personal Mode…', click: () => { void switchPersonalMode(true) } }
+      : { zh: formatOrgSwitchLabel(org, true), en: formatOrgSwitchLabel(org, false), click: () => { void switchPersonalMode(false) } } },
+  }
+}
+
 const nativeMenuActions = {
   openSettings: openSettingsWindow,
   showWindow: showMainWindow,
   checkUpdates: () => { void updateController.handleManualUpdateCheck(true) },
   restart: restartApp,
   quit: () => { app.quit() },
-  ...enterprise.active() && { exportDiagnostics: () => { void exportDiagnostics() } },
-  ...enterprise.source.kind === 'server' && (enterprise.active() || enterprise.status().joined === true) && { signOut: () => { void signOutOfOrganisation() }, leaves: enterprise.status().joined === true },
-  ...enterprise.personalOption() !== undefined && { switchMode: enterprise.active()
-    ? { zh: '改用个人模式…', en: 'Use Personal Mode…', click: () => { void switchPersonalMode(true) } }
-    : { zh: '使用 ' + (enterprise.personalOption() ?? '') + ' 账号登录…', en: 'Sign In to ' + (enterprise.personalOption() ?? '') + '…', click: () => { void switchPersonalMode(false) } } },
 }
 
 const dockMenuActions = {
@@ -1207,7 +1228,7 @@ const dockMenuActions = {
 }
 
 function trayMenuTemplate(): Electron.MenuItemConstructorOptions[] {
-  return buildTrayMenu({ chinese: localeChinese(), state: desktopUpdater?.getState(), actions: nativeMenuActions })
+  return buildTrayMenu({ chinese: localeChinese(), state: desktopUpdater?.getState(), actions: currentTrayActions() })
 }
 
 function refreshDockMenu(): void {
@@ -1948,21 +1969,21 @@ function showEnterpriseGate(readiness: Exclude<Readiness, { kind: 'ready' }>): v
   const personalAllowed = readiness.personalAllowed === true
   void window.loadURL(renderGatePageUrl({
     kind: readiness.kind,
-    title: signIn ? zh('登录' + organization, 'Sign in to ' + organization) : readiness.title,
+    title: signIn ? zh('登录 ' + organization, 'Sign in to ' + organization) : readiness.title,
     lead: signIn
-      ? zh('这台电脑由组织统一管理。用企业账号登录后，下面这些会自动配好：', 'Your organisation manages this computer. Sign in and these are set up for you:')
-      : zh('可以稍后重试；如果问题一直存在，请导出诊断信息发给 IT。', 'Retry in a moment; if it persists, export diagnostics and send them to IT.'),
+      ? zh('使用企业账号登录以应用组织配置', 'Sign in with your company account to apply organisation settings')
+      : zh('请稍后重试，或导出诊断信息联系 IT', 'Retry in a moment, or export diagnostics for IT'),
     ...signIn && { benefits: [
-      zh('公司提供的模型，不用自己填 API Key', 'Your organisation\'s models, no API key to enter'),
-      zh('部门需要的插件和 Skill', 'The plugins and skills your team uses'),
-      zh('工具权限和更新设置', 'Tool permissions and update settings'),
+      zh('企业模型与网关凭据', 'Organisation models and gateway credentials'),
+      zh('团队插件与公司 Skill', 'Team plugins and company skills'),
+      zh('工具权限与更新策略', 'Tool permissions and update policy'),
     ] },
     primary: signIn ? zh('使用企业账号登录', 'Sign in with organisation account') : zh('重试', 'Retry'),
-    ...signIn && { primaryNote: zh('会在浏览器中打开登录页：', 'Opens the sign-in page in your browser: ') + new URL(readiness.server).host },
-    ...(signIn ? readiness.reason !== undefined && readiness.reason !== '' && { problem: readiness.reason, problemLabel: zh('上次登录没有完成', 'The last sign-in did not finish') } : { problem: readiness.reason }),
+    ...signIn && { primaryNote: zh('将在浏览器打开 ', 'Opens in browser: ') + new URL(readiness.server).host },
+    ...(signIn ? readiness.reason !== undefined && readiness.reason !== '' && { problem: readiness.reason, problemLabel: zh('上次登录未完成', 'Last sign-in incomplete') } : { problem: readiness.reason }),
     ...personalAllowed && { personal: {
-      title: zh('不用企业账号？', 'Not using the organisation account?'),
-      text: zh('改用个人模式：用你自己的模型 Key，数据和组织分开。', 'Use personal mode with your own model key; your data stays apart.'),
+      title: zh('个人模式', 'Personal mode'),
+      text: zh('使用个人 Key 与独立数据', 'Use your own API key and separate personal data'),
       action: zh('改用个人模式', 'Use personal mode'),
     } },
     diagnostics: zh('导出诊断信息', 'Export diagnostics'),
@@ -2068,6 +2089,24 @@ async function setEnterpriseSkill(value: unknown): Promise<{ saved: boolean; err
   if (typeof request.id !== 'string' || typeof request.installed !== 'boolean') return { saved: false, error: 'invalid request' }
   try {
     return { saved: true, ...await enterprise.setCompanySkill(request.id, request.installed) }
+  } catch (error) {
+    return { saved: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+async function enterpriseMcps(): Promise<{ ok: boolean; mcps?: unknown; error?: string }> {
+  try {
+    return { ok: true, mcps: await enterprise.companyMcps() }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+async function setEnterpriseMcp(value: unknown): Promise<{ saved: boolean; error?: string; mcps?: unknown; synced?: boolean }> {
+  const request = value !== null && typeof value === 'object' ? value as { id?: unknown; installed?: unknown } : {}
+  if (typeof request.id !== 'string' || typeof request.installed !== 'boolean') return { saved: false, error: 'invalid request' }
+  try {
+    return { saved: true, ...await enterprise.setCompanyMcp(request.id, request.installed) }
   } catch (error) {
     return { saved: false, error: error instanceof Error ? error.message : String(error) }
   }
@@ -2196,6 +2235,8 @@ const desktopIpc = createDesktopIpc({
   joinOrganisation,
   enterpriseSkills,
   setEnterpriseSkill,
+  enterpriseMcps,
+  setEnterpriseMcp,
   setBundledMarketEnabled,
   bridgeCaller,
   bridgeDenied,

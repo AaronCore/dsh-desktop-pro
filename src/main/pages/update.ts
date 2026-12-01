@@ -90,7 +90,7 @@ export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, ic
       border: 'var(--dsw-alias-border-l2)',
       surface: 'var(--dsw-alias-bg-module-platform)',
     })
-    + '.notes{--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2);max-height:238px;margin:0;padding:0 10px 0 0;scrollbar-gutter:stable}'
+    + '.notes{--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2);max-height:238px;margin:0;padding:12px 14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-module-platform);scrollbar-gutter:stable}'
     + 'main.updating{height:100vh}main.updating>*{flex-shrink:0}main.updating>.notes{flex-shrink:1;min-height:0}'
     + '.footer{margin-top:auto;padding-top:20px}.divider{border:0;border-top:.5px solid var(--dsw-alias-border-l2);margin:0 -24px 16px}'
     + '.actions{display:flex;align-items:center;gap:8px}.spacer{flex:1}'

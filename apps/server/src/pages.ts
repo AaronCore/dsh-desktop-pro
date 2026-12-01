@@ -31,41 +31,59 @@ function monogram(name: string): string {
   return first.toLocaleUpperCase()
 }
 
-const STYLE = ':root{color-scheme:light dark;--bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--muted:#6e6e73;--faint:#98989d;--line:rgba(0,0,0,.08);--field:#fff;--field-line:rgba(0,0,0,.16);'
-  + '--accent:#007aff;--btn:#1d1d1f;--btn-text:#fff;--soft:rgba(0,0,0,.05);--warn:#b25000}'
-  + '@media(prefers-color-scheme:dark){:root{--bg:#1c1c1e;--card:#2c2c2e;--text:#f5f5f7;--muted:#a1a1a6;--faint:#7c7c80;--line:rgba(255,255,255,.08);--field:#1c1c1e;--field-line:rgba(255,255,255,.16);'
-  + '--accent:#0a84ff;--btn:#f5f5f7;--btn-text:#1d1d1f;--soft:rgba(255,255,255,.06);--warn:#ff9f0a}}'
+const STYLE = ':root{color-scheme:light dark;--dsw-font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Helvetica Neue",Helvetica,Arial,sans-serif;'
+  + '--ds-ease-in-out:cubic-bezier(0.4,0,0.2,1);--ds-transition-duration-fast:0.1s;'
+  + '--dsw-radius-sm:8px;--dsw-radius-md:12px;--dsw-radius-panel:28px;'
+  + '--dsw-alias-label-primary:rgb(15,17,21);--dsw-alias-label-secondary:rgb(97,102,107);--dsw-alias-label-tertiary:rgb(129,133,140);--dsw-alias-label-caption:rgb(173,178,184);'
+  + '--dsw-alias-label-primary-foreground:#fff;--dsw-alias-bg-base:#fff;--dsw-alias-bg-layer-1:#fff;--dsw-alias-bg-layer-2:#fff;'
+  + '--dsw-alias-bg-module-platform:rgb(245,246,247);--dsw-alias-border-l2:rgba(0,0,0,.1);--dsw-alias-border-l3:rgba(0,0,0,.12);--dsw-alias-border-l4:rgba(0,0,0,.16);'
+  + '--dsw-alias-interactive-bg-hover:rgba(38,49,72,.06);--dsw-alias-interactive-bg-active:rgba(38,49,72,.1);'
+  + '--dsw-alias-brand-primary:rgb(15,17,21);--dsw-alias-button-primary-fill:var(--dsw-alias-brand-primary);--dsw-alias-button-primary-hover:rgb(67,69,74);'
+  + '--dsw-alias-state-business-primary:rgb(65,118,230);--dsw-alias-state-warn-primary:rgb(245,158,11);--dsw-alias-state-warn-label:rgb(221,134,41);--dsw-alias-state-warn-tertiary:rgb(254,245,231);'
+  + '--dsw-elevation-prominent:0 0 0 .5px var(--dsw-alias-border-l4),0 3px 8px 0 rgba(0,0,0,.04),0 0 20px 0 rgba(0,0,0,.05)}'
+  + '@media(prefers-color-scheme:dark){:root{--dsw-alias-label-primary:rgb(249,250,251);--dsw-alias-label-secondary:rgb(207,211,214);--dsw-alias-label-tertiary:rgb(173,178,184);--dsw-alias-label-caption:rgb(129,133,140);'
+  + '--dsw-alias-label-primary-foreground:rgb(15,17,21);--dsw-alias-bg-base:rgb(21,21,23);--dsw-alias-bg-layer-1:rgb(35,35,36);--dsw-alias-bg-layer-2:rgb(44,44,46);'
+  + '--dsw-alias-bg-module-platform:rgb(53,54,56);--dsw-alias-border-l2:rgba(255,255,255,.12);--dsw-alias-border-l3:rgba(255,255,255,.16);--dsw-alias-border-l4:rgba(255,255,255,.2);'
+  + '--dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);--dsw-alias-interactive-bg-active:rgba(255,255,255,.14);'
+  + '--dsw-alias-brand-primary:rgb(249,250,251);--dsw-alias-button-primary-hover:rgb(235,238,242);'
+  + '--dsw-alias-state-business-primary:rgb(122,170,255);--dsw-alias-state-warn-tertiary:rgb(39,36,31)}}'
+  + '@supports (corner-shape:superellipse(1.5)){*,*::before,*::after{corner-shape:superellipse(1.5)}}'
   + '*{box-sizing:border-box;margin:0;padding:0}'
-  + 'body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 16px;-webkit-font-smoothing:antialiased}'
-  + 'main{width:min(400px,100%);background:var(--card);border-radius:18px;box-shadow:0 0 0 .5px var(--line),0 18px 50px rgba(0,0,0,.08);padding:36px 32px 28px}'
-  + '.identity{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:22px}'
-  + '.tile{width:48px;height:48px;border-radius:12px;display:grid;place-items:center;flex:none}'
-  + '.tile-app{background:#1c1c1c;box-shadow:0 0 0 .5px var(--line)}.tile-app svg{width:30px;height:30px}'
-  + '.tile-org{background:linear-gradient(#7d7aff,#5856d6);color:#fff;font-size:21px;font-weight:600}'
-  + '.tile-alert{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}.tile-alert svg{width:26px;height:26px}'
-  + '.joint{color:var(--faint);display:flex}.joint svg{width:28px;height:8px}'
-  + 'h1{font-size:20px;font-weight:600;letter-spacing:-.01em;text-align:center;line-height:1.35;overflow-wrap:anywhere}'
-  + '.lead{margin-top:8px;font-size:14px;line-height:1.55;color:var(--muted);text-align:center}'
-  + '.methods{margin-top:26px;display:grid;gap:10px}'
-  + '.button,button{display:flex;align-items:center;justify-content:center;width:100%;min-height:42px;padding:10px 16px;border-radius:10px;border:0;font:inherit;font-size:14px;font-weight:500;text-decoration:none;cursor:pointer;background:var(--btn);color:var(--btn-text)}'
-  + '.button:hover,button:hover{opacity:.9}'
-  + '.button:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:1px}'
-  + 'button.secondary{background:var(--soft);color:var(--text);box-shadow:inset 0 0 0 .5px var(--line)}'
-  + '.or{display:flex;align-items:center;gap:12px;margin:20px 0 14px;font-size:12px;color:var(--faint)}.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}'
-  + '.dev-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:13px;font-weight:500}'
-  + '.chip{font-size:11px;font-weight:500;padding:1px 7px;border-radius:999px;color:var(--warn);background:color-mix(in srgb,var(--warn) 13%,transparent)}'
+  + 'body{font-family:var(--dsw-font-family);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 20px;-webkit-font-smoothing:antialiased}'
+  + 'main{width:min(400px,100%);background:var(--dsw-alias-bg-layer-2);border:0;border-radius:var(--dsw-radius-panel);box-shadow:var(--dsw-elevation-prominent);padding:28px 24px 24px}'
+  + '.identity{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:20px}'
+  + '.tile{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;flex:none}'
+  + '.tile-app{background:rgb(15,17,21);box-shadow:0 0 0 .5px var(--dsw-alias-border-l3)}.tile-app svg{width:26px;height:26px}'
+  + '.tile-org{background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary-foreground);font-size:16px;line-height:24px;font-weight:500}'
+  + '.tile-alert{background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-state-warn-label);border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 35%,transparent)}.tile-alert svg{width:20px;height:20px}'
+  + '.joint{color:var(--dsw-alias-label-caption);display:flex}.joint svg{width:28px;height:8px}'
+  + 'h1{font-size:20px;line-height:28px;font-weight:500;letter-spacing:-.01em;text-align:center;overflow-wrap:anywhere}'
+  + '.lead{margin-top:6px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary);text-align:center}'
+  + '.methods{margin-top:24px;display:grid;gap:8px}'
+  + '.button,button{display:flex;align-items:center;justify-content:center;width:100%;height:38px;padding:0 14px;border-radius:var(--dsw-radius-md);border:0;font:inherit;font-size:14px;line-height:22px;font-weight:500;text-decoration:none;cursor:pointer;background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground);transition:background var(--ds-transition-duration-fast) var(--ds-ease-in-out),opacity var(--ds-transition-duration-fast) var(--ds-ease-in-out)}'
+  + '@media(hover:hover){.button:hover,button:hover{background:var(--dsw-alias-button-primary-hover)}}'
+  + '.button:active,button:active{opacity:.9}'
+  + '.button:focus-visible,button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}'
+  + 'button.secondary{background:transparent;color:var(--dsw-alias-label-primary);font-weight:400;box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l3)}'
+  + '@media(hover:hover){button.secondary:hover{background:var(--dsw-alias-interactive-bg-hover)}}'
+  + 'button.secondary:active{background:var(--dsw-alias-interactive-bg-active);opacity:1}'
+  + '.or{display:flex;align-items:center;gap:12px;margin:20px 0 14px;font-size:12px;color:var(--dsw-alias-label-caption)}.or::before,.or::after{content:"";flex:1;height:.5px;background:var(--dsw-alias-border-l2)}'
+  + '.dev-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px;line-height:20px;font-weight:500}'
+  + '.chip{font-size:11px;line-height:17px;font-weight:500;padding:1px 8px;border-radius:999px;corner-shape:round;color:var(--dsw-alias-state-warn-label);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent)}'
   + 'form{display:grid;gap:10px}'
-  + 'input{width:100%;min-height:42px;padding:0 12px;border-radius:10px;border:.5px solid var(--field-line);background:var(--field);color:var(--text);font:inherit;font-size:14px}'
-  + 'input::placeholder{color:var(--faint)}'
-  + '.help{font-size:12px;color:var(--muted);line-height:1.5}'
-  + '.empty{margin-top:24px;padding:12px 14px;border-radius:10px;background:var(--soft);font-size:13px;color:var(--muted);text-align:center}'
-  + 'footer{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:18px;font-size:12px;color:var(--faint);text-align:center}footer svg{width:13px;height:13px;flex:none}'
+  + 'input{width:100%;height:36px;padding:0 12px;border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l4);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;outline:none;transition:border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}'
+  + 'input:focus{border-color:var(--dsw-alias-state-business-primary)}'
+  + 'input::placeholder{color:var(--dsw-alias-label-tertiary)}'
+  + '@media(pointer:coarse){input{font-size:16px}}'
+  + '.help{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}'
+  + '.empty{margin-top:20px;padding:12px 14px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary);text-align:center}'
+  + 'footer{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:16px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);text-align:center}footer svg{width:13px;height:13px;flex:none}'
 
 function page(lang: PageLanguage, title: string, body: string, host: string): string {
   return '<!doctype html><html lang="' + (lang === 'zh' ? 'zh-CN' : 'en') + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
     + '<meta name="color-scheme" content="light dark"><title>' + escapeHtml(title) + '</title><style>' + STYLE + '</style></head><body>'
     + '<main>' + body + '</main>'
-    + '<footer>' + LOCK + '<span>' + escapeHtml(host !== '' ? (lang === 'zh' ? '由 ' + host + ' 提供 · DSH Desktop Pro' : 'Served by ' + host + ' · DSH Desktop Pro') : 'DSH Desktop Pro') + '</span></footer>'
+    + '<footer>' + LOCK + '<span>' + escapeHtml(host !== '' ? host : 'DSH Desktop Pro') + '</span></footer>'
     + '</body></html>'
 }
 
@@ -93,20 +111,21 @@ export function signInPage(options: SignInPageOptions): string {
       + '<form method="post" action="/v1/auth/dev"><input type="hidden" name="flow" value="' + escapeHtml(options.flowId) + '">'
       + '<input name="email" type="email" required placeholder="name@example.com" autocomplete="email" aria-label="' + t('邮箱', 'Email') + '" autofocus>'
       + '<button type="submit"' + (sso.length > 0 ? ' class="secondary"' : '') + '>' + t('继续', 'Continue') + '</button>'
-      + '<p class="help">' + t('填写成员列表里的邮箱即可登录，不校验密码。正式使用前请接入公司 SSO 并关闭这个入口。', 'Any email on the member list signs in, without a password. Connect your company SSO and turn this off before real use.') + '</p></form>'
+      + '<p class="help">' + t('免密评估入口，正式使用前请接入企业 SSO 并关闭', 'Passwordless evaluation login. Connect company SSO and disable before production use.') + '</p></form>'
     : ''
   const none = sso.length === 0 && !options.devLogin
-    ? '<p class="empty">' + t('服务端还没有配置登录方式，请联系 IT 管理员。', 'No sign-in method is configured yet. Contact your IT administrator.') + '</p>'
+    ? '<p class="empty">' + t('暂未配置登录方式，请联系 IT 管理员', 'No sign-in method configured. Contact your IT administrator.') + '</p>'
     : ''
   const forConsole = options.audience === 'console'
+  const orgName = zh && options.organization === 'My Organisation' ? '我的组织' : options.organization
   const heading = forConsole
-    ? t('登录管理控制台', 'Sign in to the console')
-    : t('登录 ' + options.organization, 'Sign in to ' + options.organization)
+    ? t('登录管理控制台', 'Sign in to console')
+    : t('登录 ' + orgName, 'Sign in to ' + orgName)
   const lead = forConsole
-    ? t(options.organization + ' 的 DSH Desktop Pro 管理控制台，仅管理员和审计员可以进入。', 'The DSH Desktop Pro console for ' + options.organization + '. Administrators and auditors only.')
-    : t('使用公司账号登录 DSH Desktop Pro。登录后，公司配置好的模型、插件和 Skill 会自动就绪。', 'Use your company account for DSH Desktop Pro. Your organisation\'s models, plugins and skills are set up as soon as you sign in.')
+    ? t('仅限管理员与审计员', 'Administrators and auditors only')
+    : t('使用企业账号登录，自动应用组织配置', 'Sign in with your company account to apply organisation settings')
   return page(options.lang, heading,
-    '<div class="identity">' + MARK + DOTS + '<span class="tile tile-org" aria-hidden="true">' + escapeHtml(monogram(options.organization)) + '</span></div>'
+    '<div class="identity">' + MARK + DOTS + '<span class="tile tile-org" aria-hidden="true">' + escapeHtml(monogram(orgName)) + '</span></div>'
     + '<h1>' + escapeHtml(heading) + '</h1><p class="lead">' + escapeHtml(lead) + '</p>'
     + (buttons !== '' ? '<div class="methods">' + buttons + '</div>' : '') + dev + none,
     options.host)

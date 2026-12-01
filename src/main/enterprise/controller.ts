@@ -18,7 +18,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffline, validateDesiredState, type AuditEventInput, type CompanySkill, type DesiredState, type StatusReport } from '@dsh-desktop-pro/protocol'
+import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffline, validateDesiredState, type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type StatusReport } from '@dsh-desktop-pro/protocol'
 import type { ClientSettings } from '../client-settings.ts'
 import { MANAGED_STATE_VARIABLE, type ManagedBootRequest } from './managed-boot.ts'
 import { ENROLLMENT_FILE, loadManagedSource, type ManagedSource } from './managed-source.ts'
@@ -91,6 +91,12 @@ export type JoinResult =
 
 export interface CompanySkillUpdate {
   skills: CompanySkill[]
+  /** True only when the document carrying this change was applied locally without problems. */
+  synced: boolean
+}
+
+export interface CompanyMcpUpdate {
+  mcps: CompanyMcpServer[]
   /** True only when the document carrying this change was applied locally without problems. */
   synced: boolean
 }
@@ -581,6 +587,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         requiredPlugins: state.plugins?.required?.map(plugin => plugin.spec),
         blockedPlugins: state.plugins?.blocked,
         skills: state.skills?.map(skill => skill.name),
+        mcps: state.mcp?.map(server => server.name),
         deniedTools: state.tools?.deny,
       },
     }
@@ -608,6 +615,27 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     // cleanly, so both outcomes mean the subscription is in effect locally.
     const syncedNow = outcome === 'applied' || outcome === 'unchanged'
     return { skills, synced: reflected && syncedNow }
+  }
+
+  /** The organisation's MCP library as this person sees it (server mode, signed in). */
+  async function companyMcps(): Promise<CompanyMcpServer[]> {
+    const current = serverSession()
+    if (!active() || current?.isSignedIn() !== true) throw new Error(zh('登录企业账号后才能查看公司 MCP', 'Sign in to your organisation to see company MCP servers'))
+    return current.listMcps()
+  }
+
+  /** Enable or disable one optional MCP server, then apply the new document right away. */
+  async function setCompanyMcp(id: string, installed: boolean): Promise<CompanyMcpUpdate> {
+    const current = serverSession()
+    if (!active() || current?.isSignedIn() !== true) throw new Error(zh('登录企业账号后才能安装公司 MCP', 'Sign in to your organisation to install company MCP servers'))
+    const mcps = await current.setMcp(id, installed)
+    const outcome = await checkNow()
+    // As with skills, the server write is not enough: the signed revision must
+    // reach the managed profile before a new conversation can use the server.
+    const cached = readCache()
+    const reflected = cached !== undefined && ((cached.state.mcp ?? []).some(server => server.name === id) === installed)
+    const syncedNow = outcome === 'applied' || outcome === 'unchanged'
+    return { mcps, synced: reflected && syncedNow }
   }
 
   /**
@@ -727,7 +755,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
 
   return {
     source, active, dshHome, prepare, launchRequest, afterRuntimeReady, startPolling, checkNow,
-    overlaySettings, status, diagnostics, signOut, joinOrganisation, companySkills, setCompanySkill, managedUpdates, personalOption, choosePersonal, beforeLaunch,
+    overlaySettings, status, diagnostics, signOut, joinOrganisation, companySkills, setCompanySkill, companyMcps, setCompanyMcp, managedUpdates, personalOption, choosePersonal, beforeLaunch,
     stop: () => { stopped = true; if (pollTimer !== undefined) clearInterval(pollTimer) },
   }
 }

@@ -37,6 +37,14 @@ for (const [label, doc, path] of [
 }
 console.log('✓ desired-state validation accepts the full shape and names the first violation')
 
+const repeatedArgs = validateDesiredState({
+  ...base,
+  mcp: [{ name: 'docker', transport: 'stdio', command: 'docker', args: ['--volume', '/a:/a', '--volume', '/b:/b'] }],
+})
+assert.equal(repeatedArgs.ok, true, 'repeated CLI flags are meaningful and must be accepted')
+assert.equal(validateDesiredState({ ...base, mcp: [{ name: 'bad', transport: 'stdio', command: 'x', args: [1] }] }).ok, false, 'args remain strings')
+console.log('✓ MCP validation keeps ordered duplicate process arguments')
+
 assert.equal(canonicalJson({ b: 1, a: [true, { d: null, c: 'x' }], u: undefined }), '{"a":[true,{"c":"x","d":null}],"b":1}')
 const org = generateOrganizationKey()
 const signed = signDocument(full, org.privateKeyPem)

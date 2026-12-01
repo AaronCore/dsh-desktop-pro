@@ -1,7 +1,7 @@
 // Plugin market: plugins IT has reviewed for employees' Discover page, blocked plugins, and the public indexes they come from.
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, pageHead, panel, searchBox, select, table, tabs, timeCell, toast } from './ui.js'
+import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, select, tabs, timeCell, toast } from './ui.js'
 
 /** The community index this client offers to personal users. */
 const COMMUNITY_INDEX = 'https://bruc3van.com/dsh-plugins/index.json'
@@ -61,44 +61,63 @@ export async function render(ctx, section = 'approved') {
 
   const views = {
     approved: panel({
-      flush: true,
-      body: table([
-        { label: t('插件'), cell: plugin => pluginTitle(plugin, plugin.featured && badge(t('推荐'), 'accent'), plugin.category && badge(loc(plugin.category.title), 'plain')) },
-        { label: t('版本'), cell: plugin => h('div', {}, h('div', { class: 'mono' }, plugin.version?.version ?? '—'), h('div', { class: 'cell-sub' }, sourceText(plugin.version))) },
-        { label: t('来源'), cell: plugin => plugin.sourceId === null ? h('span', { class: 'muted' }, t('手动添加')) : sourceName.get(plugin.sourceId) ?? h('span', { class: 'muted' }, t('来源已删除')) },
-        { label: t('审核'), className: 'wrap', cell: plugin => h('div', {}, plugin.note ? h('div', { class: 'note-text' }, plugin.note) : h('div', { class: 'faint' }, t('没有备注')), h('div', { class: 'cell-sub' }, reviewer(plugin.reviewedBy), ' · ', timeCell(plugin.reviewedAt))) },
-        { label: '', className: 'right', cell: plugin => writable && h('div', { class: 'row-actions' },
+      actions: approved.length > 0 ? [h('a', { class: 'btn small ghost', href: '/admin/api/market/index', target: '_blank', rel: 'noopener' }, t('预览索引'))] : [],
+      title: approved.length > 0 ? t('已上架插件') : undefined,
+      body: cardGrid(approved, plugin => resourceCard({
+        leading: pluginIcon(plugin),
+        title: loc(plugin.title) || plugin.name,
+        titleExtras: [plugin.featured && badge(t('推荐'), 'accent'), plugin.category && badge(loc(plugin.category.title), 'plain')],
+        subtitle: h('span', { class: 'mono' }, plugin.name),
+        description: loc(plugin.description),
+        meta: [
+          { label: t('版本'), value: [h('span', { class: 'mono' }, plugin.version?.version ?? '—'), plugin.version ? ' · ' + sourceText(plugin.version) : null] },
+          { label: t('来源'), value: plugin.sourceId === null ? t('手动添加') : sourceName.get(plugin.sourceId) ?? t('来源已删除') },
+          { label: t('审核'), value: [reviewer(plugin.reviewedBy), ' · ', timeCell(plugin.reviewedAt)] },
+          ...(plugin.note ? [{ label: t('审核备注'), value: plugin.note, wide: true }] : []),
+        ],
+        actions: writable ? [
           h('span', { title: plugin.featured ? t('取消后回到普通顺序，员工仍能自行安装') : t('排在发现页「公司精选插件」的最前面，不影响能否安装') },
             button(plugin.featured ? t('取消推荐') : t('推荐'), { kind: 'small ghost', onclick: (event) => feature(plugin, event.currentTarget) })),
           button(t('换版本'), { kind: 'small ghost', onclick: () => changeVersion(plugin) }),
-          button(t('下架'), { kind: 'small ghost', onclick: () => remove(plugin) })) },
-      ], approved, { emptyState: empty({
-        iconName: 'store', title: t('还没有上架插件'),
-        text: market.sources.length === 0 ? t('先添加一个公开插件索引作为来源，再从里面挑选审核过的插件上架；公司自己的插件可以手动添加。') : t('从来源里挑选插件，审核后上架到员工的发现页。'),
+          button(t('下架'), { kind: 'small ghost', onclick: () => remove(plugin) }),
+        ] : [],
+      }), { emptyState: empty({
+        iconName: 'store', title: t('暂无已上架插件'),
+        text: market.sources.length === 0 ? t('添加插件来源以挑选审核，或手动添加企业内部插件') : t('从来源中挑选审核通过的插件上架'),
         action: writable && (market.sources.length === 0
           ? button(t('添加来源'), { kind: 'primary', iconName: 'plus', onclick: () => sourceDialog(ctx) })
           : button(t('从来源挑选'), { kind: 'primary', iconName: 'search', onclick: () => browseDialog(ctx, market) })),
       }) }),
     }),
     blocked: panel({
-      description: t('被禁用的插件会从每位员工的电脑上卸载，之后也装不上。场景包里设为必装的同名插件同样不会安装。'),
-      flush: true,
-      body: table([
-        { label: t('插件'), cell: plugin => pluginTitle(plugin) },
-        { label: t('原因'), cell: plugin => plugin.note ?? h('span', { class: 'faint' }, t('没有填写')) },
-        { label: t('操作人'), cell: plugin => h('div', {}, reviewer(plugin.reviewedBy), h('div', { class: 'cell-sub' }, timeCell(plugin.reviewedAt))) },
-        { label: '', className: 'right', cell: plugin => writable && button(t('解除禁用'), { kind: 'small ghost', onclick: () => remove(plugin) }) },
-      ], blocked, { emptyState: empty({ iconName: 'check', title: t('没有禁用的插件'), text: t('发现有风险的插件时，在这里禁用它：所有员工的电脑都会卸载它。') }) }),
+      description: t('全员自动卸载并禁止安装'),
+      body: cardGrid(blocked, plugin => resourceCard({
+        leading: pluginIcon(plugin),
+        title: loc(plugin.title) || plugin.name,
+        subtitle: h('span', { class: 'mono' }, plugin.name),
+        description: loc(plugin.description),
+        meta: [
+          { label: t('操作人'), value: reviewer(plugin.reviewedBy) },
+          { label: t('时间'), value: timeCell(plugin.reviewedAt) },
+          { label: t('原因'), value: plugin.note ?? '—', wide: true },
+        ],
+        actions: writable ? [button(t('解除禁用'), { kind: 'small ghost', onclick: () => remove(plugin) })] : [],
+      }), { emptyState: empty({ iconName: 'check', title: t('暂无禁用插件') }) }),
     }),
     sources: panel({
-      description: t('管理员从这些公开索引里挑选插件。员工看不到这里的来源，只看到审核通过的插件。'),
+      description: t('管理员从中挑选并审核上架插件，员工仅见已上架项'),
       actions: writable ? [button(t('添加来源'), { kind: 'small', iconName: 'plus', onclick: () => sourceDialog(ctx) })] : [],
-      flush: true,
-      body: table([
-        { label: t('来源'), cell: source => h('div', {}, h('div', { class: 'cell-title' }, loc(source.title) || source.url), h('div', { class: 'cell-sub mono' }, source.url)) },
-        { label: t('插件'), className: 'num', cell: source => String(source.pluginCount) },
-        { label: t('上次读取'), cell: source => h('div', {}, timeCell(source.fetchedAt), source.error && h('div', { class: 'cell-sub bad-text' }, tf('上次刷新失败：{reason}', { reason: source.error }))) },
-        { label: '', className: 'right', cell: source => h('div', { class: 'row-actions' },
+      body: cardGrid(market.sources, source => resourceCard({
+        leading: h('span', { class: 'plugin-icon letter' }, icon('book')),
+        title: loc(source.title) || source.url,
+        subtitle: h('span', { class: 'mono' }, source.url),
+        description: loc(source.description),
+        meta: [
+          { label: t('插件'), value: String(source.pluginCount) },
+          { label: t('上次读取'), value: timeCell(source.fetchedAt) },
+          ...(source.error ? [{ label: t('状态'), value: tf('上次刷新失败：{reason}', { reason: source.error }), wide: true }] : []),
+        ],
+        actions: [
           button(t('挑选插件'), { kind: 'small ghost', onclick: () => browseDialog(ctx, market, source.id) }),
           writable && button(t('刷新'), { kind: 'small ghost', onclick: (event) => busy(event.currentTarget, async () => {
             const result = await api('POST', '/admin/api/market/sources/' + encodeURIComponent(source.id) + '/refresh')
@@ -108,15 +127,16 @@ export async function render(ctx, section = 'approved') {
           writable && button(t('删除'), { kind: 'small ghost', onclick: async () => {
             if (!await confirmAction({ title: tf('删除来源 {name}', { name: loc(source.title) || source.url }), text: t('删除后不能再从它挑选插件。已经上架的插件不受影响。'), confirmLabel: t('删除') })) return
             await busy(null, async () => { await api('DELETE', '/admin/api/market/sources/' + encodeURIComponent(source.id)); toast(t('已删除来源')); ctx.refresh() })
-          } })) },
-      ], market.sources, { emptyState: empty({ iconName: 'book', title: t('还没有来源'), text: t('来源是公开的插件索引（格式与 DSH 发现页相同）。可以先添加 DSH 社区精选。'), action: writable && button(t('添加来源'), { kind: 'primary', iconName: 'plus', onclick: () => sourceDialog(ctx) }) }) }),
+          } }),
+        ],
+      }), { emptyState: empty({ iconName: 'book', title: t('暂无来源'), text: t('添加公开插件索引，如 DSH 社区精选'), action: writable && button(t('添加来源'), { kind: 'primary', iconName: 'plus', onclick: () => sourceDialog(ctx) }) }) }),
     }),
   }
 
   ctx.render([{ label: t('插件市场') }], [
     pageHead({
       title: t('插件市场'),
-      description: t('上架 = 员工能在发现页的「公司精选插件」里看到并自行安装；推荐 = 排在最前面；要强制安装到员工电脑，把插件加入场景包的必装列表。'),
+      description: t('审核上架企业插件至员工「发现」页，或全局禁用风险插件'),
       actions: writable ? [
         button(t('禁用插件'), { iconName: 'ban', onclick: () => blockDialog(ctx) }),
         button(t('手动添加'), { iconName: 'plus', onclick: () => manualDialog(ctx) }),
@@ -129,9 +149,6 @@ export async function render(ctx, section = 'approved') {
       { id: 'sources', href: '#/market/sources', label: t('来源'), count: market.sources.length },
     ], section),
     views[section] ?? views.approved,
-    section === 'approved' && approved.length > 0 && callout('info', h('span', {},
-      t('员工的发现页每 10 分钟左右刷新一次插件列表。插件列表本身不签名，只是推荐；哪些插件必须装、哪些不能装，以签名的场景包和禁用列表为准。'), ' ',
-      h('a', { href: '/admin/api/market/index', target: '_blank', rel: 'noopener' }, t('查看员工收到的插件列表')))),
   ])
 }
 
@@ -231,9 +248,8 @@ function approveDialog(ctx, { sourceId, entry, version }) {
             h('dt', {}, t('版本')), h('dd', { class: 'mono' }, version),
             h('dt', {}, t('安装来源')), h('dd', {}, picked?.source.type === 'git' ? h('span', { class: 'mono' }, picked.source.url + ' @ ' + picked.source.commit.slice(0, 12)) : sourceText(picked)),
             picked?.engines.dsh && [h('dt', {}, t('需要 DSH')), h('dd', { class: 'mono' }, picked.engines.dsh)]),
-          callout('info', t('员工只能看到并安装这一个版本。上游发布新版本后，需要在这里换版本才会更新。')),
-          field(t('审核备注'), h('textarea', { rows: '3', placeholder: t('例如：已检查源码，不访问外网；仅限内部数据'), oninput: (event) => { draft.note = event.target.value } }), t('员工看不到备注；它和你的名字一起记入审计日志。')),
-          h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: (event) => { draft.featured = event.target.checked } }), t('设为公司推荐，排在发现页最前面')),
+          field(t('审核备注'), h('textarea', { rows: '3', placeholder: t('例如：已检查源码，不访问外网；仅限内部数据'), oninput: (event) => { draft.note = event.target.value } }), t('仅记入审计日志，员工不可见')),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: (event) => { draft.featured = event.target.checked } }), t('设为公司推荐，置顶于发现页')),
         ],
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }
@@ -252,6 +268,7 @@ function manualDialog(ctx, plugin) {
   const pristine = JSON.stringify(draft)
   return openDialog({
     title: plugin ? tf('换版本：{name}', { name: loc(plugin.title) || plugin.name }) : t('手动添加插件'),
+    wide: true,
     isDirty: () => JSON.stringify(draft) !== pristine,
     build: (close) => {
       const host = h('div')
@@ -272,19 +289,21 @@ function manualDialog(ctx, plugin) {
         h('div', { class: 'field-row' },
           field(t('包名'), input('name', { class: 'mono', placeholder: '@acme/dsh-crm', disabled: plugin !== undefined })),
           field(t('版本'), input('version', { class: 'mono', placeholder: '1.0.0' }), t('精确版本号，不能写范围。'))),
-        field(t('安装来源'), select([['npm', t('npm 仓库')], ['git', t('Git 仓库')]], draft.type, (value) => { draft.type = value; draw() }, t('安装来源'))),
-        draft.type === 'npm' && field(t('npm 仓库地址'), input('registry', { class: 'mono', placeholder: 'https://npm.example.com/' }), t('留空时用员工电脑上配置的仓库（场景包里可以统一设置）。')),
-        draft.type === 'git' && [
-          field(t('仓库地址'), input('url', { class: 'mono', placeholder: 'https://git.example.com/team/plugin' }), t('只支持 https。')),
-          h('div', { class: 'field-row' },
-            field(t('提交'), input('commit', { class: 'mono', placeholder: t('40 位提交哈希') }), t('固定到一次提交，之后的改动不会自动装到员工电脑上。')),
-            field(t('子目录'), input('path', { class: 'mono', placeholder: 'packages/plugin' }), t('插件不在仓库根目录时填写。'))),
-        ],
-        field(t('显示名称'), input('title')),
-        field(t('介绍'), h('textarea', { rows: '2', value: draft.description, oninput: (event) => { draft.description = event.target.value } })),
-        field(t('主页'), input('homepage', { placeholder: 'https://' })),
-        field(t('审核备注'), h('textarea', { rows: '2', oninput: (event) => { draft.note = event.target.value } })),
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.featured, onchange: (event) => { draft.featured = event.target.checked } }), t('设为公司推荐，排在发现页最前面')),
+        h('div', { class: 'field-row' },
+          field(t('安装来源'), select([['npm', t('npm 仓库')], ['git', t('Git 仓库')]], draft.type, (value) => { draft.type = value; draw() }, t('安装来源'))),
+          draft.type === 'npm'
+            ? field(t('npm 仓库地址'), input('registry', { class: 'mono', placeholder: 'https://npm.example.com/' }), t('留空使用客户端默认源'))
+            : field(t('仓库地址'), input('url', { class: 'mono', placeholder: 'https://git.example.com/team/plugin' }), t('只支持 https。'))),
+        draft.type === 'git' && h('div', { class: 'field-row' },
+          field(t('提交'), input('commit', { class: 'mono', placeholder: t('40 位提交哈希') }), t('固定到一次提交，之后的改动不会自动装到员工电脑上。')),
+          field(t('子目录'), input('path', { class: 'mono', placeholder: 'packages/plugin' }), t('插件不在仓库根目录时填写。'))),
+        h('div', { class: 'field-row' },
+          field(t('显示名称'), input('title')),
+          field(t('主页'), input('homepage', { placeholder: 'https://' }))),
+        h('div', { class: 'field-row' },
+          field(t('介绍'), h('textarea', { rows: '2', value: draft.description, oninput: (event) => { draft.description = event.target.value } })),
+          field(t('审核备注'), h('textarea', { rows: '2', value: draft.note, oninput: (event) => { draft.note = event.target.value } }))),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.featured, onchange: (event) => { draft.featured = event.target.checked } }), t('设为公司推荐，置顶于发现页')),
       ].filter(Boolean))
       draw()
       return { body: host, actions: [button(t('取消'), { onclick: () => close() }), save] }

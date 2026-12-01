@@ -1,7 +1,7 @@
 // Skill library: the organisation's skills, installed for everyone or chosen by each person in the client.
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { badge, busy, button, callout, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, table, timeCell, toast } from './ui.js'
+import { badge, busy, button, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, timeCell, toast } from './ui.js'
 
 export const DISTRIBUTION = {
   everyone: { label: t('所有人'), help: t('每位员工的电脑都会装上，员工不能移除。') },
@@ -19,30 +19,30 @@ function starter(id, title) {
 export async function renderList(ctx) {
   const skills = await api('GET', '/admin/api/skills')
   const writable = ctx.canWrite()
-  const everyone = skills.filter(skill => skill.distribution === 'everyone').length
 
   ctx.render([{ label: t('Skill 库') }], [
     pageHead({
       title: t('Skill 库'),
-      description: t('把公司的做事方法写成 Skill：周报格式、代码规范、合同审阅要点……员工在对话里直接用。可以给所有人装上，也可以放进库里让员工自己选。场景包里也能内嵌 Skill 一起下发；同名时以场景包里的为准。'),
+      description: t('管理全员下发与员工自选的企业 Skill'),
       actions: writable ? [button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } })] : [],
     }),
     panel({
-      flush: true,
-      body: table([
-        { label: 'Skill', cell: skill => h('div', { class: 'plugin-cell' }, h('span', { class: 'plugin-icon letter' }, icon('book')), h('div', { class: 'plugin-text' },
-          h('div', { class: 'cell-title' }, skill.title),
-          h('div', { class: 'cell-sub' }, h('span', { class: 'mono' }, skill.id), skill.description && [' · ', skill.description]))) },
-        { label: t('下发方式'), cell: skill => badge(DISTRIBUTION[skill.distribution].label, skill.distribution === 'everyone' ? 'accent' : 'plain') },
-        { label: t('已安装'), className: 'num', cell: skill => skill.distribution === 'everyone' ? h('span', { class: 'muted' }, t('全员')) : tf('{n} 人', { n: skill.subscribers }) },
-        { label: t('文件'), className: 'num', cell: skill => String(skill.files.length) },
-        { label: t('版本'), cell: skill => h('div', {}, 'v' + String(skill.version), h('div', { class: 'cell-sub' }, timeCell(skill.updatedAt))) },
-      ], skills, {
-        onRow: skill => { location.hash = '#/skills/' + encodeURIComponent(skill.id) },
-        emptyState: empty({ iconName: 'book', title: t('Skill 库还是空的'), text: t('Skill 是一个 SKILL.md 文件（可以附带参考文件），告诉模型某类事情怎么做。给「所有人」的保存后自动下发到员工电脑；「员工自选」的，员工在客户端「设置 → 公司 Skill」里选择安装后生效。'), action: writable && button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } }) }),
+      body: cardGrid(skills, skill => resourceCard({
+        leading: h('span', { class: 'plugin-icon letter' }, icon('book')),
+        title: skill.title,
+        titleExtras: [badge(DISTRIBUTION[skill.distribution].label, skill.distribution === 'everyone' ? 'accent' : 'plain')],
+        subtitle: h('span', { class: 'mono' }, skill.id),
+        description: skill.description,
+        meta: [
+          { label: t('已安装'), value: skill.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: skill.subscribers }) },
+          { label: t('文件'), value: String(skill.files.length) },
+          { label: t('版本'), value: ['v' + String(skill.version), ' · ', timeCell(skill.updatedAt)] },
+        ],
+        onclick: () => { location.hash = '#/skills/' + encodeURIComponent(skill.id) },
+      }), {
+        emptyState: empty({ iconName: 'book', title: t('暂无 Skill'), text: t('新建 SKILL.md 并选择全员下发或员工自选'), action: writable && button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } }) }),
       }),
     }),
-    skills.length > 0 && callout('info', tf('{a} 个给所有人，{b} 个由员工自选。', { a: everyone, b: skills.length - everyone })),
   ])
 }
 
@@ -213,7 +213,7 @@ export async function renderDetail(ctx, rawId) {
     }),
     panel({
       title: t('文件'),
-      description: t('SKILL.md 必须有；开头的 name 和 description 决定模型什么时候用它。可以附带参考文件，模型需要时会读取。'),
+      description: t('包含必需的 SKILL.md 及可选参考文件'),
       actions: writable ? [
         button(t('导入文件夹'), { kind: 'small', iconName: 'upload', onclick: () => pickImport(true) }),
         button(t('导入 SKILL.md'), { kind: 'small', iconName: 'upload', onclick: () => pickImport(false) }),

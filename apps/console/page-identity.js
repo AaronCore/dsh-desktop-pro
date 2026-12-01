@@ -1,9 +1,130 @@
-// Identity sources (ADR-0008): how people sign in, and the directory they come from.
+// Identity sources (ADR-0008): visual IM directory & SSO setup (Feishu, DingTalk, WeCom, OIDC) + live directory sync.
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { absolute, badge, busy, button, callout, confirmAction, copyButton, empty, h, openDialog, pageHead, panel, table, timeCell, toast } from './ui.js'
+import { absolute, badge, busy, button, callout, confirmAction, copyButton, empty, field, h, openDialog, pageHead, panel, table, tabs, timeCell, toast } from './ui.js'
 
 export const SOURCE_LABEL = { feishu: t('飞书'), dingtalk: t('钉钉'), wecom: t('企业微信'), oidc: 'OIDC' }
+
+const IM_PROVIDERS = [
+  {
+    id: 'feishu',
+    title: () => t('飞书'),
+    desc: () => t('同步飞书组织架构与在职成员，支持飞书一键授权登录'),
+    consoleUrl: 'https://open.feishu.cn/app',
+    consoleLabel: () => t('打开飞书开放平台 ↗'),
+    tip: () => t('在飞书开放平台创建企业自建应用，按下面清单配置权限、数据范围与回调地址；修改后需发布应用版本。'),
+  },
+  {
+    id: 'dingtalk',
+    title: () => t('钉钉'),
+    desc: () => t('同步钉钉部门树与员工信息，支持钉钉扫码/授权登录'),
+    consoleUrl: 'https://open-dev.dingtalk.com/',
+    consoleLabel: () => t('打开钉钉开放平台 ↗'),
+    tip: () => t('在钉钉开放平台创建企业内部应用，按下面清单配置登录与通讯录读取权限、授权范围和回调地址；修改后需发布应用版本。'),
+  },
+  {
+    id: 'wecom',
+    title: () => t('企业微信'),
+    desc: () => t('同步企微组织架构与在职成员，支持企微扫码登录'),
+    consoleUrl: 'https://work.weixin.qq.com/wework_admin/frame#apps',
+    consoleLabel: () => t('打开企微管理后台 ↗'),
+    tip: () => t('在企业微信管理后台创建自建应用，按下面清单配置可见范围、登录可信域名和服务器可信 IP；请使用自建应用 Secret。'),
+  },
+]
+
+function imSetupChecklist(kind, callbackUrl, initiallyOpen) {
+  const setup = {
+    feishu: {
+      summaryTitle: () => t('查看飞书后台配置清单'),
+      summaryHint: () => t('权限、数据范围与回调地址'),
+      intro: () => t('权限名或权限 ID 都可复制后到飞书后台搜索。'),
+      copyTitle: () => t('飞书接入配置清单'),
+      steps: [
+        { title: () => t('开启「网页应用」'), desc: () => t('应用能力 → 网页应用；记下 App ID 和 App Secret。') },
+        {
+          title: () => t('开通 API 权限'),
+          desc: () => t('在「权限管理 → API 权限」逐个搜索并开通：'),
+          items: [
+            { name: '获取部门基础信息', id: 'contact:department.base:readonly' },
+            { name: '获取通讯录部门组织架构信息', id: 'contact:department.organize:readonly' },
+            { name: '获取用户基本信息', id: 'contact:user.base:readonly' },
+            { name: '获取用户组织架构信息', id: 'contact:user.department:readonly' },
+            { name: '获取用户受雇信息', id: 'contact:user.employee:readonly' },
+            { name: '获取用户邮箱信息', id: 'contact:user.email:readonly', optional: true },
+          ],
+        },
+        { title: () => t('设置数据权限'), desc: () => t('在「权限管理 → 数据权限」把通讯录权限范围设为全部成员。当前实现从根部门递归同步，部分范围会报 40004。'), copyLines: [() => t('数据权限：通讯录权限范围 = 全部成员')] },
+        { title: () => t('填写重定向 URL'), desc: () => t('在「安全设置 → 重定向 URL」粘贴下方回调地址。') },
+        { title: () => t('发布应用版本'), desc: () => t('权限或数据范围修改后必须重新发布，才会生效。'), copyLines: [() => t('修改后需要发布应用版本。')] },
+      ],
+    },
+    dingtalk: {
+      summaryTitle: () => t('查看钉钉后台配置清单'),
+      summaryHint: () => t('权限、数据范围与回调地址'),
+      intro: () => t('权限名或权限 ID 都可复制后到钉钉后台搜索。'),
+      copyTitle: () => t('钉钉接入配置清单'),
+      steps: [
+        { title: () => t('创建企业内部应用'), desc: () => t('在钉钉开放平台创建企业内部应用，记录 Client ID、Client Secret 与 Corp ID。') },
+        {
+          title: () => t('开通 API 权限'),
+          desc: () => t('在「开发配置 → 权限管理」逐个搜索并开通：'),
+          items: [
+            { name: 'Contact.User.Read', id: 'Contact.User.Read' },
+            { name: '通讯录部门信息读权限', id: '通讯录部门信息读权限' },
+            { name: '通讯录部门成员读权限', id: '通讯录部门成员读权限' },
+          ],
+        },
+        { title: () => t('设置授权范围'), desc: () => t('在「权限管理 → 通讯录权限 → 授权范围」设为全部员工，同时确认应用可使用范围覆盖全员。只选部分部门或成员会导致 50002 / 50004。'), copyLines: [() => t('数据权限：通讯录授权范围 = 全部员工')] },
+        { title: () => t('填写重定向 URL'), desc: () => t('在「开发配置 → 安全设置 → 重定向 URL（回调域名）」粘贴下方回调地址。') },
+        { title: () => t('发布应用版本'), desc: () => t('权限或授权范围修改后必须创建并发布新版本，才会生效。'), copyLines: [() => t('修改后需要发布应用版本。')] },
+      ],
+    },
+    wecom: {
+      summaryTitle: () => t('查看企微后台配置清单'),
+      summaryHint: () => t('可见范围、可信域名与服务器 IP'),
+      intro: () => t('复制设置项名称，到企业微信管理后台对照配置。'),
+      copyTitle: () => t('企微接入配置清单'),
+      steps: [
+        { title: () => t('创建自建应用'), desc: () => t('在企业微信管理后台「应用管理 → 自建」创建应用，记录 Corp ID、Agent ID 与 Secret。') },
+        { title: () => t('设置可见范围'), desc: () => t('把自建应用「可见范围」设为全部成员，或至少覆盖需要同步的完整组织架构。范围不足会导致 60011 / 50002。'), copyLines: [() => t('应用可见范围 = 全部成员')] },
+        { title: () => t('配置登录可信域名'), desc: () => t('开启企业微信授权登录，并把下方回调地址的域名配置到 OAuth 可信域名或 Web 网页授权回调域名。') },
+        { title: () => t('配置可信 IP'), desc: () => t('如调用通讯录返回 60020，把 DSH 服务端公网出口 IP 加入企业可信 IP / 可信 IP 配置。') },
+        { title: () => t('使用自建应用 Secret'), desc: () => t('这里必须填自建应用 Secret；不要使用「通讯录同步」Secret。') },
+      ],
+    },
+  }[kind]
+
+  const copyAll = button(t('复制配置清单'), { kind: 'small', iconName: 'copy', onclick: async () => {
+    const lines = [setup.copyTitle()]
+    setup.steps.forEach((item, index) => {
+      lines.push(String(index + 1) + '. ' + item.title())
+      for (const permission of item.items ?? []) lines.push('- ' + t(permission.name) + (permission.id === permission.name ? '' : ' (' + permission.id + ')') + (permission.optional ? ' [' + t('可选') + ']' : ''))
+      for (const line of item.copyLines ?? []) lines.push(line())
+    })
+    lines.push(t('OAuth 回调地址（复制到应用后台）') + ': ' + callbackUrl)
+    await navigator.clipboard.writeText(lines.join('\n'))
+    toast(t('已复制'))
+  } })
+  const step = (item, extra) => h('li', { class: 'feishu-step' },
+    h('div', { class: 'feishu-step-title' }, item.title()),
+    h('div', { class: 'feishu-step-desc' }, item.desc()),
+    extra)
+  return h('details', { class: 'permission-setup', open: initiallyOpen ? true : null },
+    h('summary', {},
+      h('span', { class: 'permission-summary-title' }, setup.summaryTitle()),
+      h('span', { class: 'permission-summary-hint' }, setup.summaryHint())),
+    h('div', { class: 'permission-body' },
+      h('div', { class: 'permission-body-head' },
+        h('div', { class: 'section-desc' }, setup.intro()),
+        copyAll),
+      h('ol', { class: 'feishu-steps' }, setup.steps.map((item) => step(item,
+        item.items !== undefined && h('div', { class: 'permission-rows' }, item.items.map(permission => h('div', { class: 'permission-row' },
+          h('div', { class: 'permission-main' },
+            h('div', { class: 'permission-name' }, t(permission.name), badge(permission.optional ? t('可选') : t('必需'), permission.optional ? 'plain' : 'accent')),
+            permission.id !== permission.name && h('code', { class: 'permission-id' }, permission.id)),
+          copyButton(permission.id)))))))))
+
+}
 
 const RUN_STATE = {
   running: { label: t('进行中'), tone: 'accent' },
@@ -30,7 +151,6 @@ function runSummary(run) {
   return parts.length > 0 ? parts.join('，') : tf('{n} 人与通讯录一致', { n: s.unchanged ?? 0 })
 }
 
-/** A plan from the preview, as lists a person can read before anything changes. */
 function planBody(plan) {
   const u = plan.users
   const d = plan.departments
@@ -83,49 +203,198 @@ function previewDialog(ctx, source) {
   })
 }
 
+/** Visual configuration dialog for Feishu, DingTalk or WeCom — saves encrypted credentials and activates live without restart. */
+export function imConfigDialog(ctx, kind, info) {
+  const provider = IM_PROVIDERS.find(item => item.id === kind) ?? IM_PROVIDERS[0]
+  const current = info?.configured?.directory?.kind === kind ? info.configured.directory : null
+  const callbackUrl = info?.callbacks?.[kind] ?? (location.origin + '/v1/auth/' + kind + '/callback')
+  const draft = {
+    appId: current?.appId ?? '',
+    appSecret: '',
+    lark: current?.lark === true,
+    clientId: current?.clientId ?? '',
+    clientSecret: '',
+    corpId: current?.corpId ?? '',
+    agentId: current?.agentId ?? '',
+    secret: '',
+  }
+  const pristine = JSON.stringify(draft)
+
+  return openDialog({
+    title: tf('接入{source}', { source: provider.title() }),
+    wide: true,
+    isDirty: () => JSON.stringify(draft) !== pristine,
+    build: (close) => {
+      const persist = async (andSync) => {
+        const body = kind === 'feishu'
+          ? { kind, appId: draft.appId, appSecret: draft.appSecret, lark: draft.lark }
+          : kind === 'dingtalk'
+            ? { kind, clientId: draft.clientId, clientSecret: draft.clientSecret, corpId: draft.corpId }
+            : { kind, corpId: draft.corpId, agentId: draft.agentId, secret: draft.secret }
+        await api('PUT', '/admin/api/identity/directory', body)
+        toast(tf('已接入{source}，授权登录与通讯录同步已即时生效', { source: provider.title() }))
+        close(true)
+        if (andSync) await syncNow(ctx, false)
+        else ctx.refresh()
+      }
+      const saveOnly = button(t('仅保存'), { onclick: () => busy(saveOnly, () => persist(false)) })
+      const saveAndSync = button(t('保存并立即同步'), { kind: 'primary', onclick: () => busy(saveAndSync, () => persist(true)) })
+
+      const secretPlaceholder = current?.hasSecret ? t('已加密保存，留空则不修改') : t('粘贴应用 Secret')
+      const fields = kind === 'feishu'
+        ? [
+          h('div', { class: 'field-row' },
+            field('App ID', h('input', { class: 'mono', value: draft.appId, placeholder: 'cli_a1b2c3d4e5', oninput: (e) => { draft.appId = e.target.value } })),
+            field('App Secret', h('input', { type: 'password', autocomplete: 'off', placeholder: secretPlaceholder, oninput: (e) => { draft.appSecret = e.target.value } }))),
+          h('label', { class: 'check' + (draft.lark ? ' on' : '') },
+            h('input', { type: 'checkbox', checked: draft.lark, onchange: (e) => { draft.lark = e.target.checked; e.target.closest('.check').classList.toggle('on', draft.lark) } }),
+            h('div', {}, h('div', { class: 'check-title' }, t('使用国际版 Lark')), h('div', { class: 'check-desc' }, t('使用 open.larksuite.com 接口')))),
+        ]
+        : kind === 'dingtalk'
+          ? [
+            h('div', { class: 'field-row' },
+              field('Client ID (AppKey)', h('input', { class: 'mono', value: draft.clientId, placeholder: 'dingxxxxxxxx', oninput: (e) => { draft.clientId = e.target.value } })),
+              field('Client Secret (AppSecret)', h('input', { type: 'password', autocomplete: 'off', placeholder: secretPlaceholder, oninput: (e) => { draft.clientSecret = e.target.value } }))),
+            field('Corp ID', h('input', { class: 'mono', value: draft.corpId, placeholder: 'dingxxxxxxxx', oninput: (e) => { draft.corpId = e.target.value } }), t('在钉钉管理后台首页「企业信息」中查看')),
+          ]
+          : [
+            h('div', { class: 'field-row' },
+              field('Corp ID', h('input', { class: 'mono', value: draft.corpId, placeholder: 'wwxxxxxxxx', oninput: (e) => { draft.corpId = e.target.value } })),
+              field('Agent ID', h('input', { class: 'mono', value: draft.agentId, placeholder: '1000002', oninput: (e) => { draft.agentId = e.target.value } }))),
+            field('Secret', h('input', { type: 'password', autocomplete: 'off', placeholder: secretPlaceholder, oninput: (e) => { draft.secret = e.target.value } }), t('应用 Secret，加密存储于服务端')),
+          ]
+
+      return {
+        body: [
+          callout('info', h('span', {}, provider.tip(), ' ', h('a', { href: provider.consoleUrl, target: '_blank', rel: 'noreferrer' }, provider.consoleLabel()))),
+          imSetupChecklist(kind, callbackUrl, current === null),
+          h('div', { class: 'field' },
+            h('div', { class: 'label' }, t('OAuth 回调地址（复制到应用后台）')),
+            h('div', { class: 'callback-box' }, h('code', {}, callbackUrl), copyButton(callbackUrl))),
+          ...fields,
+        ],
+        actions: [button(t('取消'), { onclick: () => close() }), saveOnly, saveAndSync],
+      }
+    },
+  })
+}
+
+export function oidcConfigDialog(ctx, info) {
+  const current = info?.configured?.oidc ?? null
+  const callbackUrl = info?.callbacks?.oidc ?? (location.origin + '/v1/auth/oidc/callback')
+  const draft = {
+    issuer: current?.issuer ?? '',
+    clientId: current?.clientId ?? '',
+    clientSecret: '',
+    label: current?.label ?? t('企业 SSO'),
+    trustEmail: current?.trustEmail === true,
+  }
+  const pristine = JSON.stringify(draft)
+
+  return openDialog({
+    title: t('配置 OIDC 单点登录'),
+    wide: true,
+    isDirty: () => JSON.stringify(draft) !== pristine,
+    build: (close) => {
+      const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
+        await api('PUT', '/admin/api/identity/oidc', draft)
+        toast(t('已保存 OIDC 登录配置，即时生效'))
+        close(true)
+        ctx.refresh()
+      }) })
+      return {
+        body: [
+          h('div', { class: 'field' },
+            h('div', { class: 'label' }, t('OAuth 回调地址（Redirect URI）')),
+            h('div', { class: 'callback-box' }, h('code', {}, callbackUrl), copyButton(callbackUrl))),
+          h('div', { class: 'field-row' },
+            field('Issuer URL', h('input', { class: 'mono', value: draft.issuer, placeholder: 'https://login.example.com', oninput: (e) => { draft.issuer = e.target.value } }), t('生产环境必须使用 https://；仅本机开发 IdP 可使用 http:// 回环地址')),
+            field(t('按钮显示名'), h('input', { value: draft.label, placeholder: t('企业 SSO'), oninput: (e) => { draft.label = e.target.value } }))),
+          h('div', { class: 'field-row' },
+            field('Client ID', h('input', { class: 'mono', value: draft.clientId, oninput: (e) => { draft.clientId = e.target.value } })),
+            field('Client Secret', h('input', { type: 'password', autocomplete: 'off', placeholder: current?.hasSecret ? t('已加密保存，留空则不修改') : t('可选（公开客户端可留空）'), oninput: (e) => { draft.clientSecret = e.target.value } }))),
+          h('label', { class: 'check' + (draft.trustEmail ? ' on' : '') },
+            h('input', { type: 'checkbox', checked: draft.trustEmail, onchange: (e) => { draft.trustEmail = e.target.checked; e.target.closest('.check').classList.toggle('on', draft.trustEmail) } }),
+            h('div', {}, h('div', { class: 'check-title' }, t('信任未标记 email_verified 的邮箱')), h('div', { class: 'check-desc' }, t('仅当 IdP 不返回 email_verified 且由管理员统一管控邮箱时开启')))),
+        ],
+        actions: [button(t('取消'), { onclick: () => close() }), save],
+      }
+    },
+  })
+}
+
 export async function render(ctx) {
   const info = await api('GET', '/admin/api/identity')
   const writable = ctx.canWrite()
   const directory = info.directory
+  const configuredDir = info.configured?.directory ?? null
+  const configuredOidc = info.configured?.oidc ?? null
   const sourceName = directory ? SOURCE_LABEL[directory.source] ?? directory.source : ''
 
-  const signIn = panel({
-    title: t('登录方式'),
-    description: t('员工和管理员可以用哪些方式登录。在身份提供方那里登记下面的回调地址。'),
-    flush: true,
-    body: table([
-      { label: t('方式'), cell: method => h('div', {}, h('div', { class: 'cell-title' }, method.labels?.[lang] ?? method.label), method.id === 'dev' && h('div', { class: 'cell-sub' }, t('只填邮箱、不校验密码，只能用于内网试用'))) },
-      { label: t('回调地址'), cell: method => method.callbackUrl ? h('div', { class: 'title-line' }, h('code', {}, method.callbackUrl), copyButton(method.callbackUrl)) : h('span', { class: 'faint' }, '—') },
-      { label: t('谁能登录'), className: 'wrap', cell: method => method.id === 'dev' ? t('成员列表里的任何邮箱')
-        : method.id === 'oidc' ? t('已关联的账号，或 IdP 标明已验证邮箱的成员')
-          : tf('只有从{source}通讯录同步来的成员', { source: SOURCE_LABEL[method.id] ?? method.id }) },
-    ], info.signIn, { emptyState: empty({ iconName: 'key', title: t('没有配置登录方式'), text: t('在服务端 .env 里设置 DSH_DIRECTORY（飞书、钉钉、企业微信）或 OIDC_ISSUER。') }) }),
-  })
+  const disconnectDirectory = async () => {
+    if (!await confirmAction({ title: tf('断开{source}接入', { source: sourceName }), text: t('断开后将停止通讯录自动同步并关闭该登录方式，已同步的成员与部门记录保留。'), confirmLabel: t('断开') })) return
+    await busy(null, async () => { await api('DELETE', '/admin/api/identity/directory'); toast(t('已断开 IM 接入')); ctx.refresh() })
+  }
+  const disconnectOidc = async () => {
+    if (!await confirmAction({ title: t('移除 OIDC 登录'), text: t('移除后员工将无法通过该 OIDC 入口登录。'), confirmLabel: t('移除') })) return
+    await busy(null, async () => { await api('DELETE', '/admin/api/identity/oidc'); toast(t('已移除 OIDC 登录')); ctx.refresh() })
+  }
+
+  const imCards = h('div', { class: 'im-grid' },
+    ...IM_PROVIDERS.map(provider => {
+      const connected = configuredDir?.kind === provider.id
+      const meta = connected
+        ? (provider.id === 'feishu' ? configuredDir.appId : provider.id === 'dingtalk' ? configuredDir.clientId : configuredDir.corpId)
+        : ''
+      return h('div', { class: 'im-card' + (connected ? ' active' : '') },
+        h('div', { class: 'im-card-head' },
+          h('span', { class: 'im-card-title' }, provider.title()),
+          connected ? badge(t('已接入'), 'ok') : badge(t('未接入'), 'plain')),
+        h('div', { class: 'im-card-desc' }, provider.desc()),
+        meta && h('div', { class: 'im-card-meta' }, meta),
+        writable && h('div', { class: 'im-card-foot' },
+          button(connected ? t('修改配置') : t('立即接入'), { kind: connected ? 'small' : 'small primary', onclick: () => imConfigDialog(ctx, provider.id, info) }),
+          connected && !configuredDir.fromEnv && button(t('断开'), { kind: 'small ghost', onclick: disconnectDirectory })))
+    }),
+    h('div', { class: 'im-card' + (configuredOidc ? ' active' : '') },
+      h('div', { class: 'im-card-head' },
+        h('span', { class: 'im-card-title' }, 'OIDC SSO'),
+        configuredOidc ? badge(t('已接入'), 'ok') : badge(t('未接入'), 'plain')),
+      h('div', { class: 'im-card-desc' }, t('对接 Azure AD / Entra ID、Okta、Keycloak、Authing 等标准单点登录')),
+      configuredOidc && h('div', { class: 'im-card-meta' }, configuredOidc.issuer),
+      writable && h('div', { class: 'im-card-foot' },
+        button(configuredOidc ? t('修改配置') : t('配置 OIDC'), { kind: 'small', onclick: () => oidcConfigDialog(ctx, info) }),
+        configuredOidc && !configuredOidc.fromEnv && button(t('移除'), { kind: 'small ghost', onclick: disconnectOidc }))))
 
   const last = directory?.runs[0]
-  const sync = directory === null
-    ? panel({
-      title: t('通讯录同步'),
-      body: [
-        empty({ iconName: 'people', title: t('没有接入通讯录'), text: t('成员现在由控制台和 CSV 导入维护。接入飞书、钉钉或企业微信后，入职、调岗、离职会自动同步过来。') }),
-        callout('info', t('在服务端 .env 里设置 DSH_DIRECTORY=feishu（或 dingtalk、wecom）和对应应用的凭据，重启后生效。见部署指南「身份源」一节。')),
-      ],
-    })
-    : panel({
-      title: tf('{source}通讯录同步', { source: sourceName }),
-      description: tf('每 {n} 分钟按通讯录全量对一次账：新增、更新、停用都以通讯录为准。离职是停用，不删除；重新出现会自动恢复。一次要停用超过 {p}% 的人时会先拦下。', { n: directory.intervalMinutes, p: directory.maxDisablePercent }),
-      actions: [
-        button(t('预览'), { kind: 'small', iconName: 'search', onclick: () => previewDialog(ctx, directory.source) }),
-        writable && button(t('立即同步'), { kind: 'small primary', iconName: 'refresh', onclick: (event) => busy(event.currentTarget, () => syncNow(ctx, false)) }),
-      ],
-      body: [
-        h('dl', { class: 'props' },
-          h('dt', {}, t('受管理的在职成员')), h('dd', { class: 'num' }, directory.managed),
-          h('dt', {}, t('上次同步')), h('dd', {}, last ? [timeCell(last.startedAt), ' ', badge((RUN_STATE[last.status] ?? RUN_STATE.failed).label, (RUN_STATE[last.status] ?? RUN_STATE.failed).tone)] : t('还没有同步过')),
-          last && last.status !== 'unchanged' && [h('dt', {}, t('结果')), h('dd', { class: 'wrap' }, runSummary(last))]),
-        last?.status === 'blocked' && callout('bad', t('上次同步被拦截：要停用的人太多。点「预览」看清楚是谁，确认无误再强制同步。')),
-      ],
-    })
+  const syncPanel = directory && panel({
+    title: tf('{source}通讯录同步', { source: sourceName }),
+    description: tf('每 {n} 分钟自动全量同步组织架构与成员，单次停用超 {p}% 时自动拦截', { n: directory.intervalMinutes, p: directory.maxDisablePercent }),
+    actions: [
+      h('a', { class: 'btn small ghost', href: '#/departments' }, t('按部门分配场景包')),
+      button(t('预览变更'), { kind: 'small', iconName: 'search', onclick: () => previewDialog(ctx, directory.source) }),
+      writable && button(t('立即同步'), { kind: 'small primary', iconName: 'refresh', onclick: (event) => busy(event.currentTarget, () => syncNow(ctx, false)) }),
+    ],
+    body: [
+      h('dl', { class: 'props' },
+        h('dt', {}, t('受管在职成员')), h('dd', { class: 'num' }, directory.managed),
+        h('dt', {}, t('上次同步')), h('dd', {}, last ? [timeCell(last.startedAt), ' ', badge((RUN_STATE[last.status] ?? RUN_STATE.failed).label, (RUN_STATE[last.status] ?? RUN_STATE.failed).tone)] : t('尚未同步')),
+        last && last.status !== 'unchanged' && [h('dt', {}, t('结果')), h('dd', { class: 'wrap' }, runSummary(last))]),
+      last?.status === 'blocked' && callout('bad', t('上次同步因停用人数超限被拦截，请点击「预览变更」确认后再强制同步')),
+    ],
+  })
+
+  const signIn = panel({
+    title: t('当前生效的登录方式'),
+    flush: true,
+    body: table([
+      { label: t('方式'), cell: method => h('div', {}, h('div', { class: 'cell-title' }, method.labels?.[lang] ?? method.label), method.id === 'dev' && h('div', { class: 'cell-sub' }, t('免密评估登录，仅限内网试用'))) },
+      { label: t('回调地址'), cell: method => method.callbackUrl ? h('div', { class: 'title-line' }, h('code', {}, method.callbackUrl), copyButton(method.callbackUrl)) : h('span', { class: 'faint' }, '—') },
+      { label: t('适用范围'), className: 'wrap', cell: method => method.id === 'dev' ? t('成员列表里的任何邮箱')
+        : method.id === 'oidc' ? t('已关联账号或 IdP 已验证邮箱的成员')
+          : tf('来自{source}通讯录的成员', { source: SOURCE_LABEL[method.id] ?? method.id }) },
+    ], info.signIn, { emptyState: empty({ iconName: 'key', title: t('未配置登录方式'), text: t('请在上方接入飞书、钉钉、企业微信或 OIDC') }) }),
+  })
 
   const history = directory && panel({
     title: t('同步记录'),
@@ -136,13 +405,19 @@ export async function render(ctx) {
       { label: t('结果'), cell: run => { const state = RUN_STATE[run.status] ?? RUN_STATE.failed; return badge(state.label, state.tone) } },
       { label: t('变化'), className: 'wrap', cell: run => runSummary(run) },
       { label: t('耗时'), className: 'right', cell: run => run.finishedAt ? h('span', { class: 'num' }, Math.max(1, Math.round((run.finishedAt - run.startedAt) / 1000)) + ' s') : '—' },
-    ], directory.runs, { emptyState: empty({ iconName: 'history', title: t('还没有同步记录'), text: t('服务端启动后几秒内会做第一次同步，也可以点「立即同步」。') }) }),
+    ], directory.runs, { emptyState: empty({ iconName: 'history', title: t('暂无同步记录') }) }),
   })
 
-  ctx.render([{ label: t('登录方式') }], [
-    pageHead({ title: t('登录方式'), description: t('员工怎么登录，成员从哪里来。接入通讯录后，入职、调岗、离职由通讯录决定；角色、停用和场景包仍在这里管理。') }),
+  ctx.render([{ label: t('成员与组织'), href: '#/members' }, { label: t('企业 IM 与登录') }], [
+    pageHead({ title: t('成员与组织'), description: t('优先接入飞书、钉钉或企业微信，自动打通组织架构、成员同步与授权登录') }),
+    tabs([
+      { id: 'members', label: t('成员'), href: '#/members' },
+      { id: 'departments', label: t('部门与权限'), href: '#/departments' },
+      { id: 'identity', label: t('企业 IM 与登录'), href: '#/identity' },
+    ], 'identity'),
+    imCards,
+    syncPanel,
     signIn,
-    sync,
     history,
   ].filter(Boolean))
 }

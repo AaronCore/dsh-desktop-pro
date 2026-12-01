@@ -56,6 +56,13 @@ function describeError(code, status) {
     invalid_distribution: t('请选择下发方式。'),
     invalid_skill: t('Skill 内容有误。'),
     skill_not_found: t('这个 Skill 不存在。'),
+    invalid_mcp: t('MCP 配置有误。'),
+    mcp_not_found: t('这个 MCP 服务不存在。'),
+    mcp_not_optional: t('该 MCP 为全员下发，不能单独取消。'),
+    invalid_organization_name: t('请填写 1–120 个字符的组织名称。'),
+    invalid_identity_config: t('请完整填写接入所需的必填凭据。'),
+    invalid_oidc_issuer: t('OIDC Issuer 必须使用 https://；仅本机开发 IdP 可使用 http:// 回环地址，且不能带凭据、查询或 fragment。'),
+    identity_provider_switch: t('检测到旧通讯录服务商同步的成员或部门。为避免复制整套组织架构，不能直接切换服务商；请先按迁移流程清理或转移旧数据。'),
   })[code] ?? tf('请求失败（HTTP {status}）', { status })
 }
 
@@ -131,6 +138,19 @@ const ACTIONS = {
   'skill.deleted': t('删除了 Skill'),
   'skill.installed': t('安装了公司 Skill'),
   'skill.removed': t('移除了公司 Skill'),
+  'mcp.created': t('新建了 MCP 服务'),
+  'mcp.updated': t('修改了 MCP 服务'),
+  'mcp.deleted': t('删除了 MCP 服务'),
+  'mcp.installed': t('安装了公司 MCP'),
+  'mcp.removed': t('移除了公司 MCP'),
+  'organization.updated': t('修改了组织名称'),
+  'identity.directory.saved': t('配置了企业 IM 通讯录与登录'),
+  'identity.directory.removed': t('断开了企业 IM 接入'),
+  'identity.oidc.saved': t('配置了 OIDC 登录'),
+  'identity.oidc.removed': t('移除了 OIDC 登录'),
+  'directory.sync.applied': t('完成了通讯录同步'),
+  'directory.sync.blocked': t('通讯录同步被拦截'),
+  'directory.sync.failed': t('通讯录同步失败'),
 }
 
 export function actionLabel(action) {
@@ -159,6 +179,7 @@ export const ACTION_GROUPS = [
   ['usage', t('用量导出')],
   ['market', t('插件市场')],
   ['skill', t('Skill 库')],
+  ['mcp', t('MCP 库')],
   ['client', t('员工端事件')],
   ['console', t('控制台')],
 ]

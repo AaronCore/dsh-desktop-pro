@@ -12,6 +12,17 @@ export interface CompanySkillItem {
   installed: boolean
 }
 
+export interface CompanyMcpItem {
+  id: string
+  title: string
+  description?: string
+  transport: 'stdio' | 'streamable-http'
+  distribution: 'everyone' | 'optional'
+  version: number
+  updatedAt: string
+  installed: boolean
+}
+
 export interface MarketInstallation {
   state: 'unknown' | 'missing' | 'incomplete' | 'registered' | 'unregistered'
   version?: string
@@ -94,6 +105,10 @@ export const connection = {
     ipcRenderer.invoke('desktop:enterprise:skills') as Promise<{ ok: boolean; skills?: CompanySkillItem[]; error?: string }>,
   setEnterpriseSkill: (skill: { id: string; installed: boolean }): Promise<{ saved: boolean; skills?: CompanySkillItem[]; synced?: boolean; error?: string }> =>
     ipcRenderer.invoke('desktop:enterprise:skill', skill) as Promise<{ saved: boolean; skills?: CompanySkillItem[]; synced?: boolean; error?: string }>,
+  enterpriseMcps: (): Promise<{ ok: boolean; mcps?: CompanyMcpItem[]; error?: string }> =>
+    ipcRenderer.invoke('desktop:enterprise:mcps') as Promise<{ ok: boolean; mcps?: CompanyMcpItem[]; error?: string }>,
+  setEnterpriseMcp: (mcp: { id: string; installed: boolean }): Promise<{ saved: boolean; mcps?: CompanyMcpItem[]; synced?: boolean; error?: string }> =>
+    ipcRenderer.invoke('desktop:enterprise:mcp', mcp) as Promise<{ saved: boolean; mcps?: CompanyMcpItem[]; synced?: boolean; error?: string }>,
   setBundledMarketEnabled: (enabled: boolean): Promise<{ enabled: boolean }> =>
     ipcRenderer.invoke('desktop:market:set', enabled) as Promise<{ enabled: boolean }>,
   /** An official Web UI answering on the default port right now, if any. */

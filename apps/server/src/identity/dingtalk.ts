@@ -41,11 +41,35 @@ export function createDingTalk(config: DingTalkConfig, fetchImpl: typeof fetch =
   })
 
   async function topapi<T>(path: string, body: Record<string, unknown>, what: string): Promise<T> {
-    const answer = await callJson<{ errcode: number; errmsg?: string; result?: T }>(fetchImpl, config.oapiUrl + path + '?access_token=' + encodeURIComponent(await appToken()), {
+    const answer = await callJson<{ errcode: number; errmsg?: string; sub_code?: string | number; sub_msg?: string; request_id?: string; result?: T }>(fetchImpl, config.oapiUrl + path + '?access_token=' + encodeURIComponent(await appToken()), {
       what, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     })
-    if (answer.errcode !== 0 || answer.result === undefined) throw new IdentityError('idp_error', what + ' failed: ' + String(answer.errcode) + ' ' + (answer.errmsg ?? ''), 502)
+    if (answer.errcode !== 0 || answer.result === undefined) {
+      const detail = [String(answer.errcode), answer.errmsg, answer.sub_code !== undefined ? 'sub_code: ' + String(answer.sub_code) : undefined, answer.sub_msg, answer.request_id !== undefined ? 'request_id: ' + answer.request_id : undefined].filter(Boolean).join(' ')
+      throw new IdentityError('idp_error', what + ' failed: ' + detail, 502)
+    }
     return answer.result
+  }
+
+  /** Turn DingTalk's common contacts-scope and permission failures into the action IT has to take. */
+  function explainDirectoryError(error: unknown): unknown {
+    if (!(error instanceof IdentityError)) return error
+    const text = error.message
+    const subCode = /subcode\s*=\s*(\d+)/i.exec(text)?.[1] ?? /sub_code:\s*(\d+)/i.exec(text)?.[1]
+    const code = subCode ?? /(?:failed|answered HTTP \d+):\s*(\d{4,6})\b/.exec(text)?.[1]
+    const requestId = /request_id:\s*(\S+)/i.exec(text)?.[1]
+    let message: string | undefined
+    if (code === '60011' || text.includes('没有调用该接口的权限')) {
+      message = '钉钉接口权限不足（60011）：应用还没有开通读取组织架构或成员的权限。请在钉钉开放平台「应用详情 → 开发配置 → 权限管理」开通「通讯录部门信息读权限」「通讯录部门成员读权限」，并创建、发布新版本后重试同步。'
+    } else if (code === '50004') {
+      message = '钉钉部门不在授权范围（50004）：应用读取不到根部门或部分部门。请在「权限管理 → 通讯录权限 → 授权范围」设为全部员工，至少也要包含根部门及全部下级部门；同时确认应用可使用范围覆盖全员。修改并发布后重试同步。'
+    } else if (code === '50002') {
+      message = '钉钉成员不在授权范围（50002）：应用读取不到部分成员。请在「权限管理 → 通讯录权限 → 授权范围」设为全部员工，并确认应用可使用范围覆盖全员；修改并发布后重试同步。'
+    } else if (code === '60020') {
+      message = '钉钉服务器出口 IP 不在白名单（60020）：请把 DSH 服务端所在机器的公网出口 IP 加入钉钉应用的服务器出口 IP / 安全设置，再重试同步。'
+    }
+    if (message === undefined) return error
+    return new IdentityError(error.code, message + (requestId === undefined ? '' : ' request_id: ' + requestId), error.status)
   }
 
   const signIn: SignInConnector = {
@@ -57,6 +81,7 @@ export function createDingTalk(config: DingTalkConfig, fetchImpl: typeof fetch =
       url.searchParams.set('redirect_uri', input.redirectUri)
       url.searchParams.set('response_type', 'code')
       url.searchParams.set('scope', 'openid corpid')
+      url.searchParams.set('corpId', config.corpId)
       url.searchParams.set('state', input.state)
       url.searchParams.set('prompt', 'consent')
       return url.href
@@ -82,45 +107,48 @@ export function createDingTalk(config: DingTalkConfig, fetchImpl: typeof fetch =
   const directory: DirectoryConnector = {
     source: 'dingtalk',
     async fetch() {
-      // listsub returns one level; walk the tree breadth first.
-      const departments: DirectoryDepartment[] = []
-      const queue = [ROOT]
-      const seen = new Set(queue)
-      while (queue.length > 0) {
-        const parent = queue.shift() as string
-        const children = await topapi<Array<{ dept_id?: number; name?: string; parent_id?: number }>>('/topapi/v2/department/listsub', { dept_id: Number(parent) }, 'DingTalk departments')
-        for (const child of children) {
-          if (child.dept_id === undefined) continue
-          const id = String(child.dept_id)
-          if (seen.has(id)) continue
-          seen.add(id)
-          queue.push(id)
-          departments.push({ externalId: id, name: child.name ?? id, parentExternalId: parent === ROOT ? null : parent })
-        }
-      }
-      const users = new Map<string, DirectoryUser>()
-      for (const departmentId of [ROOT, ...departments.map(dep => dep.externalId)]) {
-        let cursor = 0
-        for (let page = 0; page < 10_000; page += 1) {
-          const result = await topapi<{ has_more?: boolean; next_cursor?: number; list?: Array<{ unionid?: string; name?: string; email?: string; org_email?: string; dept_id_list?: number[] }> }>(
-            '/topapi/v2/user/list', { dept_id: Number(departmentId), cursor, size: 50 }, 'DingTalk department members')
-          for (const member of result.list ?? []) {
-            if (typeof member.unionid !== 'string' || users.has(member.unionid)) continue
-            const primary = member.dept_id_list?.map(String).find(id => id !== ROOT) ?? null
-            users.set(member.unionid, {
-              externalId: member.unionid,
-              name: member.name ?? member.unionid,
-              email: (member.org_email || member.email || '').toLowerCase() || null,
-              // Listed means still in the organisation; leaving removes them from the list.
-              active: true,
-              departmentExternalId: primary,
-            })
+      try {
+        // listsub returns one level; walk the tree breadth first.
+        const departments: DirectoryDepartment[] = []
+        const queue = [ROOT]
+        const seen = new Set(queue)
+        while (queue.length > 0) {
+          const parent = queue.shift() as string
+          const children = await topapi<Array<{ dept_id?: number; name?: string; parent_id?: number }>>('/topapi/v2/department/listsub', { dept_id: Number(parent) }, 'DingTalk departments')
+          for (const child of children) {
+            if (child.dept_id === undefined) continue
+            const id = String(child.dept_id)
+            if (seen.has(id)) continue
+            seen.add(id)
+            queue.push(id)
+            departments.push({ externalId: id, name: child.name ?? id, parentExternalId: parent === ROOT ? null : parent })
           }
-          if (result.has_more !== true || result.next_cursor === undefined) break
-          cursor = result.next_cursor
         }
-      }
-      return { departments, users: [...users.values()] }
+        const users = new Map<string, DirectoryUser>()
+        for (const departmentId of [ROOT, ...departments.map(dep => dep.externalId)]) {
+          let cursor = 0
+          for (let page = 0; page < 10_000; page += 1) {
+            const result = await topapi<{ has_more?: boolean; next_cursor?: number; list?: Array<{ unionid?: string; name?: string; email?: string; org_email?: string; dept_id_list?: number[] }> }>(
+              '/topapi/v2/user/list', { dept_id: Number(departmentId), cursor, size: 50 }, 'DingTalk department members')
+            for (const member of result.list ?? []) {
+              if (typeof member.unionid !== 'string' || users.has(member.unionid)) continue
+              const primary = member.dept_id_list?.map(String).find(id => id !== ROOT) ?? null
+              users.set(member.unionid, {
+                externalId: member.unionid,
+                name: member.name ?? member.unionid,
+                email: (member.org_email || member.email || '').toLowerCase() || null,
+                // Listed means still in the organisation; leaving removes them from the list.
+                active: true,
+                departmentExternalId: primary,
+              })
+            }
+            if (result.has_more !== true) break
+            if (result.next_cursor === undefined) throw new IdentityError('idp_error', 'DingTalk department members answered an incomplete page cursor', 502)
+            cursor = result.next_cursor
+          }
+        }
+        return { departments, users: [...users.values()] }
+      } catch (error) { throw explainDirectoryError(error) }
     },
   }
 

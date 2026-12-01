@@ -2,7 +2,7 @@
 import { t, tf } from './i18n.js'
 import { api } from './api.js'
 import { compact, duration, full, percent, shareBar, shiftDay, yuan } from './format.js'
-import { badge, button, callout, empty, h, icon, pageHead, panel, select, table, tabs, timeCell } from './ui.js'
+import { badge, button, empty, h, icon, pageHead, panel, select, table, tabs, timeCell } from './ui.js'
 
 const RANGES = [['1', t('今天')], ['7', t('7 天')], ['30', t('30 天')], ['90', t('90 天')]]
 const MEASURES = { cost: t('费用'), tokens: 'Token', requests: t('请求') }
@@ -17,10 +17,16 @@ export function usageQuery(ctx) {
 }
 
 export async function render(ctx) {
+  const usageTabs = tabs([
+    { id: 'usage', label: t('用量分析'), href: '#/usage' },
+    { id: 'quotas', label: t('额度管控'), href: '#/quotas' },
+  ], 'usage')
+
   if (ctx.me.gateway !== 'direct') {
-    ctx.render([{ label: t('用量分析') }], [
-      pageHead({ title: t('用量分析') }),
-      empty({ iconName: 'chart', title: t('用量来自内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）后，员工的每个模型请求都会记录在这里。用 LiteLLM 时，请在 LiteLLM 的管理界面查看用量。'), action: h('a', { class: 'btn', href: '#/gateway' }, t('查看网关设置')) }),
+    ctx.render([{ label: t('用量与额度') }], [
+      pageHead({ title: t('用量与额度'), description: t('统计网关请求费用并设定预算上限') }),
+      usageTabs,
+      panel({ body: empty({ iconName: 'chart', title: t('用量来自内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）后，员工的每个模型请求都会记录在这里。用 LiteLLM 时，请在 LiteLLM 的管理界面查看用量。'), action: h('a', { class: 'btn', href: '#/gateway' }, t('查看网关设置')) }) }),
     ])
     return
   }
@@ -70,15 +76,16 @@ export async function render(ctx) {
   const shareBase = measure === 'cost' ? totals.costMicros : measure === 'tokens' ? totals.tokens : totals.requests
   const shareOf = (row) => (measure === 'cost' ? row.costMicros : measure === 'tokens' ? row.tokens : row.requests)
 
-  ctx.render([{ label: t('用量分析') }], [
+  ctx.render([{ label: t('用量与额度') }], [
     pageHead({
-      title: t('用量分析'),
-      description: t('经过内置网关的每一个模型请求：谁在用、用了哪些模型、花了多少。只记录用量，不记录对话内容。'),
+      title: t('用量与额度'),
+      description: t('统计网关请求费用并设定预算上限，不含对话内容'),
       actions: [h('a', { class: 'btn', href: '/admin/api/usage/export?' + params, download: '' }, icon('download'), t('导出 CSV'))],
     }),
+    usageTabs,
     filters,
     totals.requests === 0
-      ? panel({ body: empty({ iconName: 'chart', title: t('这段时间没有请求'), text: t('员工通过公司模型网关对话后，这里会显示用量。换一个时间范围或清除筛选试试。') }) })
+      ? panel({ body: empty({ iconName: 'chart', title: t('暂无请求记录'), text: t('调整时间范围或筛选条件') }) })
       : [
         kpis,
         panel({
@@ -108,7 +115,6 @@ export async function render(ctx) {
         }),
         await requestsPanel(ctx, params, people, modelName),
       ],
-    callout('info', t('费用按模型目录里填写的价格估算，以上游账单为准。没有定价的模型不计入费用，会单独标出。')),
   ])
 }
 
@@ -175,7 +181,6 @@ async function requestsPanel(ctx, params, people, modelName) {
   draw(rows.length === 50)
   return panel({
     title: t('请求明细'),
-    description: t('最近的请求，最新的在前。只有用量和结果，不含对话内容。'),
     flush: true,
     body: [h('div', { class: 'toolbar' }, tabs(STATUS_FILTERS.map(([value, label]) => ({ id: value, label, href: here(value) })), status)), host],
   })

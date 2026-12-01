@@ -18,9 +18,9 @@
  */
 
 import { createHmac } from 'node:crypto'
-import { validateProfileSpec, type ManagedSkill } from '@dsh-desktop-pro/protocol'
+import { validateProfileSpec, type ManagedMcpServer, type ManagedSkill } from '@dsh-desktop-pro/protocol'
 import type { ServerConfig } from './config.ts'
-import { newId, safeEqual } from './crypto.ts'
+import { newId, safeEqual, type Sealer } from './crypto.ts'
 import type { Db } from './db.ts'
 import { HttpError } from './http.ts'
 import type { User } from './store.ts'
@@ -79,6 +79,19 @@ export interface LibrarySkill {
   distribution: SkillDistribution
   version: number
   files: Record<string, string>
+  subscribers: number
+  createdBy: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface LibraryMcp {
+  id: string
+  title: string
+  description: string | null
+  distribution: SkillDistribution
+  version: number
+  config: ManagedMcpServer
   subscribers: number
   createdBy: string | null
   createdAt: number
@@ -249,6 +262,11 @@ interface SkillRow {
   created_by: string | null; created_at: number; updated_at: number
 }
 
+interface McpRow {
+  id: string; title: string; description: string | null; distribution: string; config: string; version: number
+  created_by: string | null; created_at: number; updated_at: number
+}
+
 function toPlugin(row: PluginRow): CompanyPlugin {
   const entry = JSON.parse(row.entry) as PluginEntry
   return {
@@ -270,7 +288,23 @@ function optionalText(value: unknown, field: string, max: number): string | null
   return value.trim() === '' ? null : value.trim()
 }
 
-export function createMarket(db: Db, tenantId: string, config: ServerConfig, fetchImpl: typeof fetch) {
+export function createMarket(db: Db, tenantId: string, config: ServerConfig, fetchImpl: typeof fetch, sealer: Sealer) {
+  // MCP env/header values routinely carry bearer tokens. Keep the whole entry
+  // sealed at rest; the prefix leaves pre-encryption rows readable once so they
+  // can be resealed without a destructive migration.
+  const SEALED_CONFIG = 'sealed:'
+  const sealMcpConfig = (serialised: string): string => SEALED_CONFIG + sealer.seal(serialised)
+  const openMcpConfig = (stored: string): string => stored.startsWith(SEALED_CONFIG) ? sealer.open(stored.slice(SEALED_CONFIG.length)) : stored
+
+  /** Re-seal rows written before MCP configuration was encrypted. Idempotent and safe to run at every start. */
+  async function sealMcpConfigsAtRest(): Promise<void> {
+    const rows = await db.all<{ id: string; config: string }>('SELECT id, config FROM market_mcps WHERE tenant_id = $1', [tenantId])
+    for (const row of rows) {
+      if (row.config.startsWith(SEALED_CONFIG)) continue
+      await db.run('UPDATE market_mcps SET config = $1 WHERE tenant_id = $2 AND id = $3 AND config = $4', [sealMcpConfig(row.config), tenantId, row.id, row.config])
+    }
+  }
+
   /** Parsed source documents, keyed by source id and fetch time. */
   const parsed = new Map<string, { fetchedAt: number; doc: SourceDocument }>()
 
@@ -581,15 +615,105 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     return (await db.all<{ user_id: string }>('SELECT user_id FROM skill_subscriptions WHERE tenant_id = $1 AND skill_id = $2 ORDER BY created_at', [tenantId, id])).map(row => row.user_id)
   }
 
+  // ---------- mcp ----------
+
+  function toMcp(row: McpRow, count: number): LibraryMcp {
+    return {
+      id: row.id, title: row.title, description: row.description,
+      distribution: row.distribution === 'optional' ? 'optional' : 'everyone',
+      version: row.version, config: JSON.parse(openMcpConfig(row.config)) as ManagedMcpServer, subscribers: count,
+      createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
+    }
+  }
+
+  async function mcps(): Promise<LibraryMcp[]> {
+    const rows = await db.all<McpRow>('SELECT * FROM market_mcps WHERE tenant_id = $1 ORDER BY title', [tenantId])
+    const counts = new Map((await db.all<{ mcp_id: string; n: number }>(
+      'SELECT mcp_id, COUNT(*) AS n FROM mcp_subscriptions WHERE tenant_id = $1 GROUP BY mcp_id', [tenantId])).map(row => [row.mcp_id, Number(row.n)]))
+    return rows.map(row => toMcp(row, counts.get(row.id) ?? 0))
+  }
+
+  async function mcp(id: string): Promise<LibraryMcp | undefined> {
+    return (await mcps()).find(item => item.id === id)
+  }
+
+  async function saveMcp(id: string, input: Record<string, unknown>, actor: string): Promise<{ mcp: LibraryMcp; created: boolean; configChanged: boolean }> {
+    const title = typeof input['title'] === 'string' && input['title'].trim() !== '' && input['title'].length <= 120 ? input['title'].trim() : undefined
+    if (title === undefined) throw new HttpError(400, 'invalid_title')
+    const distribution = input['distribution']
+    if (!(SKILL_DISTRIBUTIONS as readonly unknown[]).includes(distribution)) throw new HttpError(400, 'invalid_distribution')
+    const rawConfig = input['config'] !== null && typeof input['config'] === 'object' && !Array.isArray(input['config'])
+      ? input['config'] as Record<string, unknown>
+      : {}
+    const checked = validateProfileSpec({ mcp: [{ ...rawConfig, name: id }] })
+    if (!checked.ok) throw new HttpError(400, 'invalid_mcp', checked.path.replace('$.mcp[0]', 'mcp') + ' ' + checked.reason)
+    const serverConfig = checked.value.mcp?.[0]
+    if (serverConfig === undefined) throw new HttpError(400, 'invalid_mcp')
+    const description = optionalText(input['description'], 'description', 500)
+    const now = Date.now()
+    const current = await db.get<McpRow>('SELECT * FROM market_mcps WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+    const serialised = JSON.stringify(serverConfig)
+    const storedConfig = sealMcpConfig(serialised)
+    const configChanged = current === undefined || openMcpConfig(current.config) !== serialised
+    if (current === undefined) {
+      await db.run('INSERT INTO market_mcps (tenant_id, id, title, description, distribution, config, version, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $8)',
+        [tenantId, id, title, description, distribution as string, storedConfig, actor, now])
+    } else {
+      await db.run('UPDATE market_mcps SET title = $1, description = $2, distribution = $3, config = $4, version = $5, updated_at = $6 WHERE tenant_id = $7 AND id = $8',
+        [title, description, distribution as string, storedConfig, current.version + (configChanged ? 1 : 0), now, tenantId, id])
+    }
+    const saved = await mcp(id)
+    if (saved === undefined) throw new Error('mcp vanished after saving')
+    return { mcp: saved, created: current === undefined, configChanged }
+  }
+
+  async function deleteMcp(id: string): Promise<void> {
+    const removed = await db.run('DELETE FROM market_mcps WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+    if (removed === 0) throw new HttpError(404, 'mcp_not_found')
+    await db.run('DELETE FROM mcp_subscriptions WHERE tenant_id = $1 AND mcp_id = $2', [tenantId, id])
+  }
+
+  async function subscribedMcps(userId: string): Promise<Set<string>> {
+    return new Set((await db.all<{ mcp_id: string }>('SELECT mcp_id FROM mcp_subscriptions WHERE tenant_id = $1 AND user_id = $2', [tenantId, userId])).map(row => row.mcp_id))
+  }
+
+  async function mcpsForClient(userId: string) {
+    const mine = await subscribedMcps(userId)
+    return (await mcps()).map(item => ({
+      id: item.id, title: item.title, ...item.description !== null && { description: item.description },
+      transport: item.config.transport, distribution: item.distribution, version: item.version,
+      updatedAt: new Date(item.updatedAt).toISOString(),
+      installed: item.distribution === 'everyone' || mine.has(item.id),
+    }))
+  }
+
+  async function subscribeMcp(userId: string, id: string, on: boolean): Promise<boolean> {
+    const target = await db.get<{ distribution: string }>('SELECT distribution FROM market_mcps WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+    if (target === undefined) throw new HttpError(404, 'mcp_not_found')
+    if (target.distribution !== 'optional') throw new HttpError(409, 'mcp_not_optional')
+    const has = (await subscribedMcps(userId)).has(id)
+    if (has === on) return false
+    if (on) await db.run('INSERT INTO mcp_subscriptions (tenant_id, user_id, mcp_id, created_at) VALUES ($1, $2, $3, $4)', [tenantId, userId, id, Date.now()])
+    else await db.run('DELETE FROM mcp_subscriptions WHERE tenant_id = $1 AND user_id = $2 AND mcp_id = $3', [tenantId, userId, id])
+    return true
+  }
+
+  async function mcpSubscribers(id: string): Promise<string[]> {
+    return (await db.all<{ user_id: string }>('SELECT user_id FROM mcp_subscriptions WHERE tenant_id = $1 AND mcp_id = $2 ORDER BY created_at', [tenantId, id])).map(row => row.user_id)
+  }
+
   /** The market's part of one person's desired state. */
-  async function forPerson(person: User): Promise<{ indexUrl?: string; blocked: string[]; skills: ManagedSkill[] }> {
+  async function forPerson(person: User): Promise<{ indexUrl?: string; blocked: string[]; skills: ManagedSkill[]; mcp: ManagedMcpServer[] }> {
     const all = await plugins()
     const mine = await subscribed(person.id)
     const library = (await skills()).filter(item => item.distribution === 'everyone' || mine.has(item.id))
+    const mineMcp = await subscribedMcps(person.id)
+    const mcpLibrary = (await mcps()).filter(item => item.distribution === 'everyone' || mineMcp.has(item.id))
     return {
       ...all.some(item => item.status === 'approved') && { indexUrl: indexUrl(person.id) },
       blocked: all.filter(item => item.status === 'blocked').map(item => item.name),
       skills: library.map(item => ({ name: item.id, files: item.files })),
+      mcp: mcpLibrary.map(item => item.config),
     }
   }
 
@@ -597,7 +721,9 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     sources, addSource, refreshSource, deleteSource, browse,
     plugins, plugin, approve, update, block, remove,
     tokenUser, indexUrl, index,
-    skills, skill, saveSkill, deleteSkill, skillsForClient, subscribe, subscribers, forPerson,
+    skills, skill, saveSkill, deleteSkill, skillsForClient, subscribe, subscribers,
+    mcps, mcp, saveMcp, deleteMcp, mcpsForClient, subscribeMcp, mcpSubscribers, sealMcpConfigsAtRest,
+    forPerson,
   }
 }
 

@@ -2,7 +2,7 @@ import { choiceControlsCss } from '../choice-controls.ts'
 import { formatMarketInstallationStatus } from '../market-status-copy.ts'
 import { installRestartAction } from '../restart-action.ts'
 import { installRuntimeSelection } from '../runtime-selection.ts'
-import { connection, type CompanySkillItem, type ConnectionStatus } from './bridge.ts'
+import { connection, type CompanyMcpItem, type CompanySkillItem, type ConnectionStatus } from './bridge.ts'
 import { releaseNotesCss } from '../release-notes.ts'
 import { ENHANCE_ID, UPDATE_ID, DESKTOP_PANEL_ID } from './constants.ts'
 
@@ -133,9 +133,9 @@ export function injectEnhance(panel: Element): void {
     '<div class="dsh-enhance-entBlock" id="dsh-enhance-ent" hidden>'
     + '<div id="dsh-enhance-entJoin" hidden>'
     + '<div class="dsh-enhance-title">组织</div>'
-    + '<p class="dsh-enhance-note" style="margin-top:4px">输入 IT 提供的组织地址并登录，即可应用组织配置。组织数据与个人数据隔离，随时可离开。</p>'
+    + '<p class="dsh-enhance-note" style="margin-top:4px">输入 IT 提供的组织地址并登录，组织数据与个人环境隔离</p>'
     + '<div class="dsh-enhance-row" style="margin-top:10px">'
-    + '<input class="dsh-enhance-input" id="dsh-enhance-joinUrl" spellcheck="false" autocomplete="url" placeholder="输入组织加入地址，如 https://dsh.example.com" aria-label="加入地址">'
+    + '<input class="dsh-enhance-input" id="dsh-enhance-joinUrl" spellcheck="false" autocomplete="url" placeholder="https://dsh.example.com" aria-label="加入地址">'
     + '<button class="dsh-enhance-button dsh-enhance-switch" id="dsh-enhance-joinGo" type="button">登录并加入</button>'
     + '</div>'
     + '<p class="dsh-enhance-note" id="dsh-enhance-joinStatus" role="status" aria-live="polite"></p>'
@@ -153,9 +153,15 @@ export function injectEnhance(panel: Element): void {
     + '</div></div></div>'
     + '<div class="dsh-enhance-skillsBlock" id="dsh-enhance-skillsBlock" hidden>'
     + '<div class="dsh-enhance-title">公司 Skill</div>'
-    + '<p class="dsh-enhance-note" style="margin-top:4px">公司整理好的做事方法。标着「全员」的已经装好；其他的按需安装，装好后在新对话里直接用。</p>'
+    + '<p class="dsh-enhance-note" style="margin-top:4px">全员 Skill 自动安装，其余按需安装后在新对话生效</p>'
     + '<div class="dsh-enhance-skillsList" id="dsh-enhance-skillsList"></div>'
     + '<p class="dsh-enhance-note" id="dsh-enhance-skillsStatus" role="status" aria-live="polite"></p>'
+    + '</div>'
+    + '<div class="dsh-enhance-skillsBlock" id="dsh-enhance-mcpsBlock" hidden>'
+    + '<div class="dsh-enhance-title">公司 MCP</div>'
+    + '<p class="dsh-enhance-note" style="margin-top:4px">全员 MCP 自动配置，其余按需启用后在新对话生效</p>'
+    + '<div class="dsh-enhance-skillsList" id="dsh-enhance-mcpsList"></div>'
+    + '<p class="dsh-enhance-note" id="dsh-enhance-mcpsStatus" role="status" aria-live="polite"></p>'
     + '</div>'
     + '<div class="dsh-enhance-title">连接</div>'
     + '<p class="dsh-enhance-status" id="dsh-enhance-status">连接状态读取中…</p>'
@@ -166,12 +172,12 @@ export function injectEnhance(panel: Element): void {
     + '</div>'
     + '<div class="dsh-enhance-smart" id="dsh-enhance-smart">'
     + '<div id="dsh-enhance-runtime-editor">'
-    + '<p class="dsh-enhance-note">可多选，应用后生效，至少保留一种。勾选客户端内置时总是用它，其余来源只在关掉内置后按顺序尝试；勾选本机已运行时，如果共用数据且本机已有 dsh 在运行，会直接连上它。</p>'
+    + '<p class="dsh-enhance-note">多选来源，启用客户端内置时优先使用，应用后生效</p>'
     + '<div class="dsh-enhance-row dsh-enhance-runtimes" id="dsh-enhance-runtimes">'
-    + runtimePick('bundled', '客户端内置', '用安装包自带的官方运行时，不用另装 Node 或 dsh。')
-    + runtimePick('probe', '本机已运行', '本机已有官方 Web UI 在跑时直接连上（默认 3080），不另起一份。')
-    + runtimePick('installed', '本机已安装', '用你 PATH 上自己安装的 dsh，由客户端在后台启动。')
-    + runtimePick('npx', 'npx 缓存', '用你跑过 npx @deepseek-ai/dsh 留下的缓存包启动，不联网。')
+    + runtimePick('bundled', '客户端内置', '使用内置官方运行时，无需另装 Node 或 dsh')
+    + runtimePick('probe', '本机已运行', '直连本机已运行的官方 Web UI（默认 3080）')
+    + runtimePick('installed', '本机已安装', '由客户端在后台启动本机 PATH 中的 dsh')
+    + runtimePick('npx', 'npx 缓存', '离线使用本地 npx 缓存包启动')
     + '</div>'
     + '<p class="dsh-enhance-note" data-runtime-status role="status" aria-live="polite"></p>'
     + '<div class="dsh-enhance-row dsh-enhance-runtimes">'
@@ -189,18 +195,18 @@ export function injectEnhance(panel: Element): void {
     + '<button class="dsh-enhance-button" id="dsh-enhance-port-save" type="button">保存</button>'
     + '</div>'
     + '</div>'
-    + '<p class="dsh-enhance-note" id="dsh-enhance-portNote">仅影响客户端自己启动的 dsh。自动依次尝试 3080、13080，均被占用时使用随机端口；固定端口不自动回退。</p>'
+    + '<p class="dsh-enhance-note" id="dsh-enhance-portNote">仅作用于客户端启动的服务；自动优先 3080 / 13080，固定端口不回退</p>'
     + '</div>'
     + '<div class="dsh-enhance-custom" id="dsh-enhance-custom" hidden>'
     + '<div class="dsh-enhance-row" style="margin-top:10px">'
     + '<input class="dsh-enhance-input" id="dsh-enhance-url" spellcheck="false" placeholder="例如 http://127.0.0.1:3080">'
     + '<button class="dsh-enhance-button dsh-enhance-switch" id="dsh-enhance-save" type="button">保存并连接</button>'
     + '</div>'
-    + '<p class="dsh-enhance-note">直连该地址上的 Web UI。服务停掉后不会自动改用本地运行时。</p>'
+    + '<p class="dsh-enhance-note">直连指定 Web UI，断开时不自动回退本地运行时</p>'
     + '</div>'
     + '<p class="dsh-enhance-note" id="dsh-enhance-note"></p>'
     + '<div class="dsh-enhance-dataBlock">'
-    + '<div class="dsh-enhance-title">数据环境<span class="dsh-enhance-badge" id="dsh-enhance-dataBadge">DSH_HOME</span></div>'
+    + '<div class="dsh-enhance-title">数据环境<span class="dsh-enhance-badge" id="dsh-enhance-dataBadge" hidden></span></div>'
     + '<div class="dsh-enhance-row dsh-enhance-dataModes" id="dsh-enhance-dataModes" role="radiogroup" aria-label="DSH 数据环境">'
     + '<button class="dsh-enhance-button dsh-enhance-switch" id="dsh-enhance-data-shared" type="button" role="radio" aria-checked="true">共享环境</button>'
     + '<button class="dsh-enhance-button" id="dsh-enhance-data-isolated" type="button" role="radio" aria-checked="false">桌面端独立环境</button>'
@@ -257,8 +263,8 @@ export function injectEnhance(panel: Element): void {
             ? (status.dshDataFallbackPlugin === undefined ? '' : ` 问题插件：${status.dshDataFallbackPlugin}`)
             : ` 问题插件：${status.dshDataFallbackPlugins.join('、')}`)
         : dataMode === 'shared'
-          ? '与命令行和浏览器版 DSH 共用对话、凭据、模型配置与插件。'
-          : '使用桌面端独立的数据、凭据与插件。切换会重启客户端。'
+          ? '与 CLI 和浏览器版 DSH 共用对话、凭据与插件'
+          : '使用桌面端独立数据与插件，切换将重启客户端'
   }
   const saveDataMode = (mode: 'shared' | 'isolated'): void => {
     if (mode === dataMode) return
@@ -409,6 +415,9 @@ export function injectEnhance(panel: Element): void {
   const skillsBlockEl = block.querySelector('#dsh-enhance-skillsBlock') as HTMLElement
   const skillsListEl = block.querySelector('#dsh-enhance-skillsList') as HTMLElement
   const skillsStatusEl = block.querySelector('#dsh-enhance-skillsStatus') as HTMLElement
+  const mcpsBlockEl = block.querySelector('#dsh-enhance-mcpsBlock') as HTMLElement
+  const mcpsListEl = block.querySelector('#dsh-enhance-mcpsList') as HTMLElement
+  const mcpsStatusEl = block.querySelector('#dsh-enhance-mcpsStatus') as HTMLElement
   const dataBadgeEl = block.querySelector('#dsh-enhance-dataBadge') as HTMLElement
   const marketBlockEl = block.querySelector('#dsh-enhance-marketBlock') as HTMLElement
   const marketToggleEl = block.querySelector('#dsh-enhance-marketToggle') as HTMLButtonElement
@@ -568,7 +577,87 @@ export function injectEnhance(panel: Element): void {
     }
   }
 
-  const lockedNote = '连接方式、运行时来源和数据环境由组织统一设置，不能在这里修改；本地服务端口和应用更新仍可以自己调整。'
+  const setMcpsStatus = (text: string, isError = false): void => {
+    mcpsStatusEl.classList.toggle('is-error', isError)
+    mcpsStatusEl.textContent = text
+  }
+  const paintMcps = (list: CompanyMcpItem[]): void => {
+    mcpsListEl.replaceChildren()
+    if (list.length === 0) {
+      const empty = document.createElement('div')
+      empty.className = 'dsh-enhance-skillEmpty'
+      empty.textContent = '公司还没有发布 MCP。'
+      mcpsListEl.append(empty)
+      return
+    }
+    for (const mcp of list) {
+      const item = document.createElement('div')
+      item.className = 'dsh-enhance-skillItem'
+      const text = document.createElement('div')
+      text.className = 'dsh-enhance-skillText'
+      const name = document.createElement('div')
+      name.className = 'dsh-enhance-skillName'
+      name.textContent = mcp.title
+      const desc = document.createElement('div')
+      desc.className = 'dsh-enhance-skillDesc'
+      const kind = mcp.transport === 'stdio' ? '本地进程' : '远程 HTTP'
+      desc.textContent = (mcp.description !== undefined && mcp.description !== '' ? mcp.description + ' · ' : '') + kind + ' · v' + String(mcp.version)
+      text.append(name, desc)
+      const end = document.createElement('div')
+      end.className = 'dsh-enhance-skillEnd'
+      if (mcp.distribution === 'everyone') {
+        const tag = document.createElement('span')
+        tag.className = 'dsh-enhance-badge'
+        tag.textContent = '全员 · 已启用'
+        end.append(tag)
+      } else {
+        if (mcp.installed) {
+          const ok = document.createElement('span')
+          ok.className = 'dsh-enhance-skillOk'
+          ok.textContent = '已启用'
+          end.append(ok)
+        }
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = mcp.installed ? 'dsh-enhance-button dsh-enhance-danger' : 'dsh-enhance-button dsh-enhance-switch'
+        btn.textContent = mcp.installed ? '禁用' : '启用'
+        btn.addEventListener('click', () => { void toggleMcp(mcp, !mcp.installed) })
+        end.append(btn)
+      }
+      item.append(text, end)
+      mcpsListEl.append(item)
+    }
+  }
+  let mcpsLoaded = false
+  const loadMcps = async (): Promise<void> => {
+    setMcpsStatus('正在读取…')
+    try {
+      const result = await connection.enterpriseMcps()
+      if (!result.ok) throw new Error(result.error ?? '读取失败')
+      paintMcps(result.mcps ?? [])
+      setMcpsStatus('')
+    } catch (error) {
+      setMcpsStatus(error instanceof Error ? error.message : String(error), true)
+    }
+  }
+  const toggleMcp = async (mcp: CompanyMcpItem, installed: boolean): Promise<void> => {
+    for (const btn of mcpsListEl.querySelectorAll<HTMLButtonElement>('button')) btn.disabled = true
+    setMcpsStatus(installed ? '正在启用…' : '正在禁用…')
+    try {
+      const result = await connection.setEnterpriseMcp({ id: mcp.id, installed })
+      if (!result.saved) throw new Error(result.error ?? '操作失败')
+      paintMcps(result.mcps ?? [])
+      const synced = result.synced === true
+      setMcpsStatus(installed
+        ? synced ? '已启用「' + mcp.title + '」，新对话里就能用。' : '「' + mcp.title + '」已保存，将在下次同步成功后可用。'
+        : synced ? '已禁用「' + mcp.title + '」，已生效。' : '「' + mcp.title + '」的禁用已保存，将在下次同步成功后生效。')
+    } catch (error) {
+      setMcpsStatus(error instanceof Error ? error.message : String(error), true)
+      for (const btn of mcpsListEl.querySelectorAll<HTMLButtonElement>('button')) btn.disabled = false
+    }
+  }
+
+  const lockedNote = '连接、运行时与数据环境由组织托管，本地端口与更新可自行调整'
   const paintEnterprise = (status: ConnectionStatus): void => {
     const ent = status.enterprise
     const managed = ent !== undefined && ent.mode !== 'personal'
@@ -578,29 +667,34 @@ export function injectEnhance(panel: Element): void {
     entEl.hidden = !managed && !offer && !joinable
     entJoinEl.hidden = !joinable
     entBodyEl.hidden = joinable
-    entSignOutEl.textContent = ent?.joined === true ? '离开组织' : '退出企业账号'
+    entSignOutEl.textContent = offer && ent?.joined === true ? '解除组织关联' : ent?.joined === true ? '离开组织' : '退出企业账号'
     const showSkills = managed && ent.mode === 'server' && ent.user !== undefined
     skillsBlockEl.hidden = !showSkills
+    mcpsBlockEl.hidden = !showSkills
     if (showSkills && !skillsLoaded) {
       skillsLoaded = true
       void loadSkills()
+    }
+    if (showSkills && !mcpsLoaded) {
+      mcpsLoaded = true
+      void loadMcps()
     }
     entOrganisationEl.hidden = !offer
     entPersonalEl.hidden = !(managed && ent.personalAllowed === true)
     entDiagnosticsEl.hidden = !managed
     marketBlockEl.hidden = managed
-    dataBadgeEl.textContent = managed ? '组织数据' : 'DSH_HOME'
+    const badgeText = managed ? '组织数据' : status.dshDataModeSelectable === false ? 'DSH_HOME' : ''
+    dataBadgeEl.textContent = badgeText
+    dataBadgeEl.hidden = badgeText === ''
     if (offer) {
-      entTitleEl.textContent = ent.available ?? '组织'
+      entTitleEl.textContent = ent.available === 'My Organisation' ? '我的组织' : (ent.available ?? '组织')
       entKindEl.textContent = '个人模式'
       entStateEl.hidden = true
       entSyncEl.hidden = true
       entSignOutEl.hidden = ent.joined !== true
       entFactsEl.replaceChildren()
       entNoteEl.classList.remove('is-error')
-      entNoteEl.textContent = ent.joined === true
-        ? '你已加入 ' + (ent.available ?? '') + '，现在用的是个人模式：自己的模型 Key 和个人数据目录，不应用组织配置。组织的会话和配置原样保留，随时可以切回企业账号。'
-        : '这台电脑登记在 ' + (ent.available ?? '') + '。你现在用的是个人模式：自己的模型 Key 和个人数据目录，不应用组织配置。组织的会话和配置原样保留，随时可以切回企业账号。'
+      entNoteEl.textContent = '当前使用个人 Key 与独立数据目录，组织配置原样保留，随时可切回企业账号'
     }
     show('#dsh-enhance-modes', !managed)
     show('#dsh-enhance-runtime-editor', !managed)
@@ -611,8 +705,8 @@ export function injectEnhance(panel: Element): void {
     show('#dsh-enhance-custom', false)
     entTitleEl.textContent = ent.organization ?? '组织'
     entKindEl.textContent = ent.mode === 'server' && ent.joined === true
-      ? '你自己加入的组织，由企业服务端统一配置'
-      : ent.mode === 'server' ? '由企业服务端统一管理' : ent.mode === 'file' ? '由配置文件统一管理' : '配置无效'
+      ? '自助加入 · 服务端托管'
+      : ent.mode === 'server' ? '服务端托管' : ent.mode === 'file' ? '配置文件托管' : '配置无效'
     entStateEl.hidden = false
     entStateEl.className = 'dsh-enhance-state ' + (ent.mode === 'invalid' ? 'bad' : ent.offline === true ? 'warn' : 'ok')
     entStateEl.textContent = ent.mode === 'invalid' ? '配置无效' : ent.offline === true ? '离线' : '已连接'
@@ -629,7 +723,7 @@ export function injectEnhance(panel: Element): void {
       facts.push(['配置文件', ent.managedFile + (ent.signed === true ? '（已签名）' : '')])
     }
     if (ent.mode === 'invalid') facts.push(['状态', '配置无效，客户端不会启动运行时'])
-    else if (ent.offline === true) facts.push(['状态', '连不上企业服务，正在用上次的配置'])
+    else if (ent.offline === true) facts.push(['状态', '离线，正沿用上次配置'])
     entFactsEl.replaceChildren(...facts.flatMap(([label, value]) => {
       const term = document.createElement('dt')
       term.textContent = label
@@ -639,8 +733,8 @@ export function injectEnhance(panel: Element): void {
     }))
     entNoteEl.classList.toggle('is-error', ent.problems.length > 0)
     entNoteEl.textContent = ent.problems.length > 0 ? ent.problems.join('；') : lockedNote
-    ;(block.querySelector('#dsh-enhance-managed') as HTMLElement).textContent = '由组织固定：智能模式，使用客户端内置的 DSH ' + (status.dshVersion ?? '') + '；不连接本机其他 dsh，也不能填自定义地址。'
-    dataNoteEl.textContent = '组织的对话、凭据和插件单独存放在这里，不会和你个人的 ~/.dsh 混在一起。退出企业账号时，组织下发的配置会被清除，对话记录保留。'
+    ;(block.querySelector('#dsh-enhance-managed') as HTMLElement).textContent = '由组织托管 · 内置 DSH ' + (status.dshVersion ?? '')
+    dataNoteEl.textContent = '组织数据独立存放，退出时清除托管配置并保留对话'
   }
   const joinOrganisation = async (): Promise<void> => {
     const server = joinUrlEl.value.trim()

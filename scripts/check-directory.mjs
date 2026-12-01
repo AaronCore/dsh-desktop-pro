@@ -17,6 +17,10 @@ import { join } from 'node:path'
 import { createApp } from '../apps/server/src/app.ts'
 import { loadConfig } from '../apps/server/src/config.ts'
 import { openDb } from '../apps/server/src/db.ts'
+import { createDingTalk } from '../apps/server/src/identity/dingtalk.ts'
+import { createFeishu } from '../apps/server/src/identity/feishu.ts'
+import { createWeCom } from '../apps/server/src/identity/wecom.ts'
+import { callJson } from '../apps/server/src/identity/types.ts'
 
 const work = mkdtempSync(join(tmpdir(), 'dsh-directory-check-'))
 
@@ -139,6 +143,53 @@ try {
     },
   })
   servers.push(feishuApi.server, feishuAccounts.server)
+
+  try {
+    await callJson(async () => new Response(JSON.stringify({ code: 40004, msg: 'no dept authority error', error: { log_id: 'log-1', troubleshooter: 'https://open.feishu.cn/search?long' } }), { status: 403 }), 'http://feishu.test', { what: 'Feishu departments' })
+    assert.fail('a provider error rejects')
+  } catch (error) {
+    assert.equal(error.message, 'Feishu departments answered HTTP 403: 40004 no dept authority error log_id: log-1')
+  }
+  console.log('✓ feishu: provider error JSON is condensed for the console')
+
+  const deniedDirectory = createFeishu({ appId: 'cli_test', appSecret: 'feishu-secret', apiUrl: 'http://feishu.test', accountsUrl: 'http://accounts.test' }, async (url) => {
+    if (String(url).includes('/tenant_access_token/')) return new Response(JSON.stringify({ code: 0, tenant_access_token: 't-feishu', expire: 7200 }))
+    return new Response(JSON.stringify({ code: 40004, msg: 'no dept authority error', error: { log_id: 'log-denied' } }), { status: 403 })
+  }).directory
+  await assert.rejects(deniedDirectory.fetch(), (error) => {
+    assert.match(error.message, /飞书通讯录数据权限不足（40004）/)
+    assert.match(error.message, /通讯录权限范围设为「全部成员」/)
+    assert.match(error.message, /log_id: log-denied/)
+    assert.equal(error.message.includes('no dept authority error'), false, 'the administrator sees the action, not the raw platform error')
+    return true
+  })
+  console.log('✓ feishu: 40004 is explained as a contacts data-scope problem')
+
+  const deniedDingTalk = createDingTalk({ clientId: 'ding-client', clientSecret: 'ding-secret', corpId: 'ding-acme', apiUrl: 'http://ding.test', oapiUrl: 'http://ding.test', loginUrl: 'http://login.test' }, async (url) => {
+    if (String(url).includes('/oauth2/accessToken')) return new Response(JSON.stringify({ accessToken: 'ding-app', expireIn: 7200 }))
+    return new Response(JSON.stringify({ errcode: 88, errmsg: 'ding talk error[subcode=60011,submsg=没有调用该接口的权限]', request_id: 'ding-req-1' }))
+  }).directory
+  await assert.rejects(deniedDingTalk.fetch(), (error) => {
+    assert.match(error.message, /钉钉接口权限不足（60011）/)
+    assert.match(error.message, /通讯录部门信息读权限/)
+    assert.match(error.message, /request_id: ding-req-1/)
+    assert.equal(error.message.includes('没有调用该接口的权限'), false, 'the administrator sees the action, not the raw platform error')
+    return true
+  })
+  console.log('✓ dingtalk: permission failures are explained with the exact console action')
+
+  const deniedWeCom = createWeCom({ corpId: 'ww-acme', agentId: '1000002', secret: 'wecom-secret', apiUrl: 'http://wecom.test', loginUrl: 'http://login.test' }, async (url) => {
+    if (String(url).includes('/gettoken')) return new Response(JSON.stringify({ errcode: 0, access_token: 'wx-app', expires_in: 7200 }))
+    return new Response(JSON.stringify({ errcode: 60011, errmsg: 'no privilege to access department' }))
+  }).directory
+  await assert.rejects(deniedWeCom.fetch(), (error) => {
+    assert.match(error.message, /企业微信通讯录可见范围不足（60011）/)
+    assert.match(error.message, /「可见范围」设为全部成员/)
+    assert.equal(error.message.includes('no privilege'), false, 'the administrator sees the action, not the raw platform error')
+    return true
+  })
+  console.log('✓ wecom: visible-range failures are explained with the exact console action')
+
   const fs1 = await startServer({ DSH_DIRECTORY: 'feishu', FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'feishu-secret', FEISHU_API_URL: feishuApi.url, FEISHU_ACCOUNTS_URL: feishuAccounts.url }, 'feishu')
   servers.push(fs1.app)
   const { app } = fs1
@@ -255,6 +306,7 @@ try {
   const dingLogin = await standIn({
     'GET /oauth2/auth': ({ url }) => {
       assert.equal(url.searchParams.get('scope'), 'openid corpid')
+      assert.equal(url.searchParams.get('corpId'), 'ding-acme', 'the organisation is preselected on DingTalk')
       const back = new URL(url.searchParams.get('redirect_uri'))
       back.searchParams.set('authCode', dingtalk.signingIn)
       back.searchParams.set('state', url.searchParams.get('state'))

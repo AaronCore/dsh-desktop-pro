@@ -11,8 +11,8 @@
 
 import { createHash, sign, verify, type KeyObject } from 'node:crypto'
 
-/** 2: device proofs cover the request body. */
-export const PROTOCOL_VERSION = 2
+/** 2: device proofs cover the request body. 3: the client understands managed MCP entries. */
+export const PROTOCOL_VERSION = 3
 
 export const API = {
   authorize: '/v1/auth/authorize',
@@ -33,6 +33,8 @@ export const API = {
   enrollment: '/v1/enrollment',
   /** The organisation's skill library; `/v1/skills/<id>/subscription` installs or removes an optional one. */
   skills: '/v1/skills',
+  /** The organisation's MCP library; `/v1/mcp/<id>/subscription` installs or removes an optional one. */
+  mcp: '/v1/mcp',
 } as const
 
 export const DEVICE_ID_HEADER = 'x-dsh-device-id'
@@ -100,6 +102,23 @@ export interface CompanySkill {
 
 export interface SkillListResponse {
   skills: CompanySkill[]
+}
+
+/** One MCP server of the organisation's library, as one person sees it. */
+export interface CompanyMcpServer {
+  id: string
+  title: string
+  description?: string
+  transport: 'stdio' | 'streamable-http'
+  /** `everyone`: always installed. `optional`: the person chooses. */
+  distribution: 'everyone' | 'optional'
+  version: number
+  updatedAt: string
+  installed: boolean
+}
+
+export interface McpListResponse {
+  mcps: CompanyMcpServer[]
 }
 
 export interface AuditEventInput {

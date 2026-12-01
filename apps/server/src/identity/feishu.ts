@@ -13,7 +13,7 @@
  * @module @dsh-desktop-pro/server/identity/feishu
  */
 
-import { cachedToken, callJson, IdentityError, type DirectoryConnector, type DirectoryUser, type SignInConnector } from './types.ts'
+import { cachedToken, callJson, IdentityError, type DirectoryConnector, type DirectorySnapshot, type DirectoryUser, type SignInConnector } from './types.ts'
 
 export interface FeishuConfig {
   appId: string
@@ -29,6 +29,14 @@ interface FeishuEnvelope<T> { code: number; msg?: string; data?: T }
 function ok<T>(what: string, body: FeishuEnvelope<T>): T {
   if (body.code !== 0 || body.data === undefined) throw new IdentityError('idp_error', what + ' failed: ' + String(body.code) + ' ' + (body.msg ?? ''), 502)
   return body.data
+}
+
+/** Turn the platform's most common contacts-scope failure into the action IT has to take. */
+function explainDirectoryError(error: unknown): unknown {
+  if (!(error instanceof IdentityError) || !/(?:answered HTTP \d+|failed):\s*40004\b/.test(error.message)) return error
+  const logId = /(?:^|\s)log_id:\s*(\S+)/.exec(error.message)?.[1]
+  const message = '飞书通讯录数据权限不足（40004）：应用没有读取根部门的通讯录数据权限，与登录回调地址无关。请在飞书开放平台「开发配置 → 权限管理 → 数据权限」把通讯录权限范围设为「全部成员」；如果选择“与应用的可用范围一致”，可用范围也必须覆盖全员。修改后创建并发布新版本，再重试同步。'
+  return new IdentityError(error.code, message + (logId === undefined ? '' : ' log_id: ' + logId), error.status)
 }
 
 export function createFeishu(config: FeishuConfig, fetchImpl: typeof fetch = fetch): { signIn: SignInConnector; directory: DirectoryConnector } {
@@ -88,35 +96,43 @@ export function createFeishu(config: FeishuConfig, fetchImpl: typeof fetch = fet
     },
   }
 
+  async function fetchDirectory(): Promise<DirectorySnapshot> {
+    const departments = await all<{ open_department_id?: string; name?: string; parent_department_id?: string; status?: { is_deleted?: boolean } }>(
+      '/open-apis/contact/v3/departments/0/children', { fetch_child: 'true', department_id_type: 'open_department_id' }, 'Feishu departments')
+    const live = departments.filter(dep => typeof dep.open_department_id === 'string' && dep.status?.is_deleted !== true)
+    const users = new Map<string, DirectoryUser>()
+    // The root (0) holds people outside any department; each department lists its direct members.
+    for (const departmentId of ['0', ...live.map(dep => dep.open_department_id as string)]) {
+      const members = await all<{ union_id?: string; name?: string; email?: string; enterprise_email?: string; department_ids?: string[]; status?: { is_resigned?: boolean; is_frozen?: boolean; is_exited?: boolean } }>(
+        '/open-apis/contact/v3/users/find_by_department', { department_id: departmentId, department_id_type: 'open_department_id', user_id_type: 'union_id' }, 'Feishu department members')
+      for (const member of members) {
+        if (typeof member.union_id !== 'string' || users.has(member.union_id)) continue
+        users.set(member.union_id, {
+          externalId: member.union_id,
+          name: member.name ?? member.union_id,
+          email: (member.enterprise_email || member.email || '').toLowerCase() || null,
+          active: member.status?.is_resigned !== true && member.status?.is_frozen !== true && member.status?.is_exited !== true,
+          departmentExternalId: member.department_ids?.find(id => id !== '0') ?? null,
+        })
+      }
+    }
+    return {
+      departments: live.map(dep => ({
+        externalId: dep.open_department_id as string,
+        name: dep.name ?? (dep.open_department_id as string),
+        parentExternalId: dep.parent_department_id === undefined || dep.parent_department_id === '0' ? null : dep.parent_department_id,
+      })),
+      users: [...users.values()],
+    }
+  }
+
   const directory: DirectoryConnector = {
     source: 'feishu',
     async fetch() {
-      const departments = await all<{ open_department_id?: string; name?: string; parent_department_id?: string; status?: { is_deleted?: boolean } }>(
-        '/open-apis/contact/v3/departments/0/children', { fetch_child: 'true', department_id_type: 'open_department_id' }, 'Feishu departments')
-      const live = departments.filter(dep => typeof dep.open_department_id === 'string' && dep.status?.is_deleted !== true)
-      const users = new Map<string, DirectoryUser>()
-      // The root (0) holds people outside any department; each department lists its direct members.
-      for (const departmentId of ['0', ...live.map(dep => dep.open_department_id as string)]) {
-        const members = await all<{ union_id?: string; name?: string; email?: string; enterprise_email?: string; department_ids?: string[]; status?: { is_resigned?: boolean; is_frozen?: boolean; is_exited?: boolean } }>(
-          '/open-apis/contact/v3/users/find_by_department', { department_id: departmentId, department_id_type: 'open_department_id', user_id_type: 'union_id' }, 'Feishu department members')
-        for (const member of members) {
-          if (typeof member.union_id !== 'string' || users.has(member.union_id)) continue
-          users.set(member.union_id, {
-            externalId: member.union_id,
-            name: member.name ?? member.union_id,
-            email: (member.enterprise_email || member.email || '').toLowerCase() || null,
-            active: member.status?.is_resigned !== true && member.status?.is_frozen !== true && member.status?.is_exited !== true,
-            departmentExternalId: member.department_ids?.find(id => id !== '0') ?? null,
-          })
-        }
-      }
-      return {
-        departments: live.map(dep => ({
-          externalId: dep.open_department_id as string,
-          name: dep.name ?? (dep.open_department_id as string),
-          parentExternalId: dep.parent_department_id === undefined || dep.parent_department_id === '0' ? null : dep.parent_department_id,
-        })),
-        users: [...users.values()],
+      try {
+        return await fetchDirectory()
+      } catch (error) {
+        throw explainDirectoryError(error)
       }
     },
   }

@@ -104,7 +104,7 @@ function writeLedger(dshHome: string, ledger: Ledger): boolean {
 }
 
 /** The patch rows this document asks for, in the order they are written. */
-export function managedPatchEntries(state: DesiredState, policyPluginPath?: string, dshHome?: string): unknown[] {
+export function managedPatchEntries(state: DesiredState, policyPluginPath?: string, dshHome?: string, inheritedMcpServers: Record<string, unknown> = {}): unknown[] {
   const entries: unknown[] = []
   // A managed data home must not offer a personal DeepSeek account as a way
   // around the organisation. Disabling the provider alone leaves the settings
@@ -142,6 +142,32 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
       fallbackRegistries: state.plugins.fallbackRegistries ?? [],
     } })
   }
+  const mcps = state.mcp ?? []
+  if (mcps.length > 0) {
+    // The patch row replaces the whole `servers` map, so carry forward the
+    // person's own static entries first. Enterprise entries then win by name;
+    // removals still disappear because entries inside the managed block are
+    // never treated as the person's own rows.
+    const servers: Record<string, unknown> = { ...inheritedMcpServers }
+    for (const server of mcps) {
+      servers[server.name] = server.transport === 'stdio'
+        ? {
+          transport: 'stdio',
+          command: server.command,
+          ...server.args !== undefined && server.args.length > 0 && { args: [...server.args] },
+          ...server.env !== undefined && Object.keys(server.env).length > 0 && { env: { ...server.env } },
+          ...server.cwd !== undefined && { cwd: server.cwd },
+          enabled: server.enabled !== false,
+        }
+        : {
+          transport: 'streamable-http',
+          url: server.url,
+          ...server.headers !== undefined && Object.keys(server.headers).length > 0 && { headers: { ...server.headers } },
+          enabled: server.enabled !== false,
+        }
+    }
+    entries.push({ id: 'mcp-manager', config: { servers } })
+  }
   const deny = state.tools?.deny ?? []
   if (deny.length > 0 && policyPluginPath !== undefined) {
     entries.push({ insert: [{
@@ -155,6 +181,32 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
     }] })
   }
   return entries
+}
+
+/** Static MCP servers from the person's own patch rows (everything outside the managed block), keyed by server name. */
+function inheritedStaticMcpServers(source: string): Record<string, unknown> {
+  try {
+    const normalised = source.replaceAll(String.fromCharCode(13, 10), String.fromCharCode(10))
+    const parsed = parsePatch(withoutManagedBlock(normalised))
+    if (!Array.isArray(parsed)) return {}
+    const out: Record<string, unknown> = {}
+    for (const entry of parsed) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+      const row = entry as { id?: unknown; disabled?: unknown; config?: unknown }
+      if (row.id !== 'mcp-manager' || row.disabled === true || row.config === null || typeof row.config !== 'object' || Array.isArray(row.config)) continue
+      const servers = (row.config as { servers?: unknown }).servers
+      if (servers === null || typeof servers !== 'object' || Array.isArray(servers)) continue
+      for (const [name, value] of Object.entries(servers)) {
+        // The managed block is emitted as JSON-compatible YAML. Keep only values
+        // that survive that representation rather than silently changing !!js rows.
+        const plain = JSON.parse(JSON.stringify(value)) as unknown
+        if (plain !== undefined) out[name] = plain
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
 }
 
 /** The patch source without our block, or undefined when the rest is in a shape we do not edit. */
@@ -201,7 +253,7 @@ function reconcilePatch(dshHome: string, state: DesiredState | undefined, option
   const file = join(profileDir(dshHome), 'cordis.patch.yml')
   let source = ''
   try { source = readFileSync(file, 'utf8') } catch { source = '' }
-  const entries = state === undefined ? [] : managedPatchEntries(state, options.policyPluginPath, dshHome)
+  const entries = state === undefined ? [] : managedPatchEntries(state, options.policyPluginPath, dshHome, inheritedStaticMcpServers(source))
   if (entries.length === 0 && !source.includes(MANAGED_BLOCK_START)) return
   const next = patchWithManagedBlock(source, entries)
   if (next === undefined) {

@@ -35,13 +35,71 @@ const RENEW_BEFORE_MS = 3 * 24 * 60 * 60 * 1000
 /** Stands in for the key in a preview: keys exist per device and are never shown. */
 const PREVIEW_KEY = 'issued-per-device'
 
+const MCP_SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|BEARER|COOKIE|SESSION/i
+const MCP_SECRET_VALUE = [
+  /^sk-[A-Za-z0-9_-]{16,}/,
+  /^(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}/,
+  /^xox[abprs]-[A-Za-z0-9-]{10,}/,
+  /^(?:Bearer|Basic|token)\s+\S{12,}$/i,
+  /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./,
+]
+const EXACT_CREDENTIAL_TEMPLATE = /^\$\{credential:[A-Z][A-Z0-9_]{0,63}\}$/
+
+/** Headers/env often carry tokens, but names alone are not proof; recognise either a sensitive key or a secret-shaped value. */
+function looksLikeMcpSecret(key: string, value: string): boolean {
+  if (value === '' || EXACT_CREDENTIAL_TEMPLATE.test(value)) return false
+  return MCP_SECRET_KEY.test(key) || MCP_SECRET_VALUE.some(pattern => pattern.test(value))
+}
+
+/** Stable UPPER_SNAKE reference for one server field; the hash keeps renamed/case-folded keys from colliding. */
+function mcpCredentialName(server: string, key: string): string {
+  const clean = (server + '_' + key).toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'VALUE'
+  const digest = sha256(server + '|' + key).slice(0, 8).toUpperCase()
+  return ('MCP_' + clean).slice(0, 54).replace(/_+$/g, '') + '_' + digest
+}
+
+/**
+ * Move secret-looking MCP env/header values out of the patchable server map and
+ * into desired-state credentials. The profile then carries only
+ * `${credential:REF}` templates, so the values land in the client's credential
+ * store instead of a user-editable YAML file.
+ */
+function credentialiseMcpSecrets(state: DesiredState): void {
+  if (state.mcp === undefined) return
+  const credentials = { ...state.credentials }
+  state.mcp = state.mcp.map((server) => {
+    const next = { ...server }
+    const move = (values: Record<string, string> | undefined): Record<string, string> | undefined => {
+      if (values === undefined) return undefined
+      const out: Record<string, string> = {}
+      for (const [key, value] of Object.entries(values)) {
+        if (!looksLikeMcpSecret(key, value)) {
+          out[key] = value
+          continue
+        }
+        const ref = mcpCredentialName(server.name, key)
+        credentials[ref] = value
+        out[key] = '${credential:' + ref + '}'
+      }
+      return out
+    }
+    if (server.env !== undefined) next.env = move(server.env)
+    if (server.headers !== undefined) next.headers = move(server.headers)
+    return next
+  })
+  if (Object.keys(credentials).length > 0) state.credentials = credentials
+}
+
+/** Optional sections a client can parse. Protocol 2 clients reject unknown keys wholesale, so MCP is filtered out for them. */
+export interface ComposeCapabilities { mcp?: boolean }
+
 export interface Composer {
   /** Without a device this is a preview: nothing is issued, the key is a placeholder. */
-  compose(person: User, deviceId?: string): Promise<DesiredState>
+  compose(person: User, deviceId?: string, capabilities?: ComposeCapabilities): Promise<DesiredState>
   /** The signed document for a device, and the fingerprint of what it carries. */
-  signedFor(person: User, deviceId: string): Promise<{ signed: SignedDocument<DesiredState>; fingerprint: string }>
+  signedFor(person: User, deviceId: string, capabilities?: ComposeCapabilities): Promise<{ signed: SignedDocument<DesiredState>; fingerprint: string }>
   /** The fingerprint each device should currently hold. Read-only: issues nothing. */
-  expected(devices: ReadonlyArray<{ id: string; user_id: string }>): Promise<Map<string, string>>
+  expected(devices: ReadonlyArray<{ id: string; user_id: string; protocol?: number | null }>): Promise<Map<string, string>>
   /** End one device's gateway key. */
   revokeDeviceKey(deviceId: string): Promise<void>
   /** End every gateway key of a person. */
@@ -60,9 +118,10 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
   const cache = new Map<string, { revision: number; content: Content }>()
 
   /** The person's configuration without credentials. Pure: nothing is issued or written. */
-  async function content(person: User): Promise<Content> {
+  async function content(person: User, includeMcp: boolean): Promise<Content> {
     const tenant = await store.tenant()
-    const cached = cache.get(person.id)
+    const cacheKey = person.id + '|' + (includeMcp ? 'mcp' : 'legacy')
+    const cached = cache.get(cacheKey)
     if (cached !== undefined && cached.revision === tenant.config_revision) return cached.content
     const layers = await store.profilesFor(person)
     // The market goes under every profile: a profile's skill of the same name
@@ -77,8 +136,13 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
         }
       }
       if (fromMarket.skills.length > 0) base.skills = fromMarket.skills
+      if (fromMarket.mcp.length > 0) base.mcp = fromMarket.mcp
     }
     const merged = mergeProfiles([base, ...layers.map(layer => layer.spec)])
+    // Managed MCP arrived after protocol 2 clients. Those clients validate the
+    // document closed-world and would reject every setting if this optional key
+    // were present, so the server strips the section for them per device.
+    if (!includeMcp) delete merged.mcp
     const state: DesiredState = {
       schema: DESIRED_STATE_SCHEMA,
       version: DESIRED_STATE_VERSION,
@@ -88,6 +152,7 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
       source: { profiles: layers.map(layer => ({ id: layer.id, version: layer.version })) },
       ...merged,
     }
+    credentialiseMcpSecrets(state)
     const routes = Object.values(state.models?.providers ?? {}).filter(route => route.credential === config.gateway.credential)
     const gatewayModels = gateway === undefined ? [] : [...new Set(routes.flatMap(route => route.models.map(model => model.id)))]
     const result: Content = {
@@ -95,7 +160,7 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
       // Everything but the two fields that change without the configuration changing.
       fingerprint: sha256(canonicalJson({ ...state, revision: 0, issuedAt: '' })),
     }
-    cache.set(person.id, { revision: tenant.config_revision, content: result })
+    cache.set(cacheKey, { revision: tenant.config_revision, content: result })
     return result
   }
 
@@ -128,13 +193,13 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
     return sha256(configuration.fingerprint + '|' + (configuration.gatewayModels.length > 0 && key !== undefined ? String(key.created_at) : ''))
   }
 
-  async function compose(person: User, deviceId?: string): Promise<DesiredState> {
-    const configuration = await content(person)
+  async function compose(person: User, deviceId?: string, capabilities: ComposeCapabilities = {}): Promise<DesiredState> {
+    const configuration = await content(person, capabilities.mcp !== false)
     // A fresh object each time: the cached one must not pick up a device's key.
     const state: DesiredState = { ...configuration.state, issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }
     if (configuration.gatewayModels.length > 0) {
       // Deliver the key under the reference the routes name.
-      state.credentials = { [config.gateway.credential]: deviceId === undefined ? PREVIEW_KEY : await deviceKey(person, deviceId, configuration.gatewayModels) }
+      state.credentials = { ...state.credentials, [config.gateway.credential]: deviceId === undefined ? PREVIEW_KEY : await deviceKey(person, deviceId, configuration.gatewayModels) }
     }
     const checked = validateDesiredState(state)
     if (!checked.ok) throw new Error('composed state is invalid at ' + checked.path + ': ' + checked.reason)
@@ -148,10 +213,11 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
 
   return {
     compose,
-    async signedFor(person, deviceId) {
-      const state = await compose(person, deviceId)
+    async signedFor(person, deviceId, capabilities) {
+      const includeMcp = capabilities?.mcp !== false
+      const state = await compose(person, deviceId, { mcp: includeMcp })
       const key = await store.signingKey()
-      return { signed: signDocument(state, key.privateKeyPem), fingerprint: deviceFingerprint(await content(person), await keyRow(deviceId)) }
+      return { signed: signDocument(state, key.privateKeyPem), fingerprint: deviceFingerprint(await content(person, includeMcp), await keyRow(deviceId)) }
     },
     async expected(devices) {
       const out = new Map<string, string>()
@@ -162,7 +228,11 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
       const people = new Map((await store.users()).map(person => [person.id, person]))
       for (const device of devices) {
         const person = people.get(device.user_id)
-        if (person !== undefined) out.set(device.id, deviceFingerprint(await content(person), keyOf.get(device.id)))
+        if (person !== undefined) {
+          // Rows without protocol information are conservative legacy clients.
+          const includeMcp = device.protocol !== undefined && device.protocol !== null && device.protocol >= 3
+          out.set(device.id, deviceFingerprint(await content(person, includeMcp), keyOf.get(device.id)))
+        }
       }
       return out
     },

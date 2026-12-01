@@ -14,6 +14,10 @@ export interface SettingsServerOptions {
   enterpriseSkills: () => Promise<{ ok: boolean; skills?: unknown; error?: string }>
   /** Install or remove one optional company skill: `{ id, installed }`. */
   setEnterpriseSkill: (value: unknown) => Promise<SaveResult & { skills?: unknown; synced?: boolean }>
+  /** The organisation's MCP library for the signed-in person. */
+  enterpriseMcps: () => Promise<{ ok: boolean; mcps?: unknown; error?: string }>
+  /** Enable or disable one optional company MCP server: `{ id, installed }`. */
+  setEnterpriseMcp: (value: unknown) => Promise<SaveResult & { mcps?: unknown; synced?: boolean }>
   updater: () => Pick<DesktopUpdater, 'getState' | 'check' | 'resetDismiss' | 'dismiss'> | undefined
   getStatusJson: () => unknown
   setBundledMarketEnabled: (enabled: unknown, remoteCaller: boolean) => Promise<{ enabled: boolean }>
@@ -156,6 +160,17 @@ export function createSettingsServer(options: SettingsServerOptions) {
           return
         }
         void options.enterpriseSkills().then(
+          result => { writeJson(res, result.ok ? 200 : 409, result) },
+          (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
+        )
+        return
+      }
+      if (pathname === '/desktop/enterprise/mcps') {
+        if (req.method === 'POST') {
+          readSettingsBody(req, res, 'mcp', options.setEnterpriseMcp)
+          return
+        }
+        void options.enterpriseMcps().then(
           result => { writeJson(res, result.ok ? 200 : 409, result) },
           (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
         )
