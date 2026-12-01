@@ -349,6 +349,7 @@ try {
 
   const toRemote = await evaluateThroughNavigation(window, () => window.desktop.connection.switchMode())
   if (toRemote && (!toRemote.switched || toRemote.mode !== 'connect')) throw new Error('failed to switch back to Pinned address mode: ' + JSON.stringify(toRemote))
+  ({ window } = await waitForStatus(app, status => status.selectedMode === 'connect' && status.targetUrl === remoteOrigin))
   await window.waitForFunction(() => document.title === 'Remote Harness Fixture', null, { timeout: 10_000 })
   const remoteSettings = JSON.parse(readFileSync(join(desktopHome, 'settings.json'), 'utf8'))
   if (remoteSettings.serverUrl !== remoteOrigin || remoteSettings.connectionMode !== 'connect') {
