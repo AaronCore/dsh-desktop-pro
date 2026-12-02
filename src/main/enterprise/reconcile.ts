@@ -31,6 +31,20 @@ export const MANAGED_BLOCK_END = '# --- end dsh-desktop-pro managed ---'
 export const LEDGER_FILE = '.dsh-desktop-pro-managed.json'
 export const SKILL_MARKER = '.dsh-desktop-pro-managed'
 export const POLICY_PLUGIN_ID = 'dsh-desktop-pro-policy'
+/** Top-level patch entry IDs written by `managedPatchEntries`, used to distinguish managed rows from user rows appended inside the block. */
+const MANAGED_PATCH_IDS: ReadonlySet<string> = new Set([
+  'ui-settings-account',
+  'ui-account-notifications',
+  'deepseek-account',
+  'llm-pi-ai',
+  'llm-deepseek',
+  'llm-deepseek-account',
+  'agent-default-model',
+  'plugin-market',
+  'plugin-manager',
+  'mcp-manager',
+  POLICY_PLUGIN_ID,
+])
 /** Where the policy plugin records refused calls until the client uploads them. */
 export const DENIAL_LOG_FILE = '.dsh-desktop-pro-denials.jsonl'
 
@@ -209,24 +223,91 @@ function inheritedStaticMcpServers(source: string): Record<string, unknown> {
   }
 }
 
-/** The patch source without our block, or undefined when the rest is in a shape we do not edit. */
-function withoutManagedBlock(source: string): string {
+function isManagedPatchEntry(entry: unknown, managedIds: ReadonlySet<string>): boolean {
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false
+  const record = entry as { id?: unknown; insert?: unknown }
+  if (typeof record.id === 'string') return managedIds.has(record.id)
+  if (Array.isArray(record.insert) && record.insert.length > 0) {
+    return record.insert.every(item => isManagedPatchEntry(item, managedIds))
+  }
+  return false
+}
+
+function collectEntryIds(entries: readonly unknown[], target: Set<string>): void {
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const record = entry as { id?: unknown; insert?: unknown }
+    if (typeof record.id === 'string') target.add(record.id)
+    if (Array.isArray(record.insert)) collectEntryIds(record.insert, target)
+  }
+}
+
+/**
+ * Extract top-level YAML list items from inside the managed block that do not
+ * belong to enterprise-managed IDs (e.g. DSH UI settings appended at EOF).
+ */
+function extractUnmanagedBlockEntries(blockLines: readonly string[], managedIds: ReadonlySet<string>): string[] {
+  const chunks: string[][] = []
+  for (const line of blockLines) {
+    if (/^-(?:\s|$)/.test(line)) {
+      chunks.push([line])
+      continue
+    }
+    const current = chunks[chunks.length - 1]
+    if (current === undefined) {
+      const trimmed = line.trim()
+      if (trimmed !== '' && !trimmed.startsWith('#')) return []
+      continue
+    }
+    current.push(line)
+  }
+  const rescued: string[] = []
+  for (const chunk of chunks) {
+    while (chunk.length > 0 && chunk[chunk.length - 1]?.trim() === '') chunk.pop()
+    const text = chunk.join('\n')
+    try {
+      const parsed = parsePatch(text)
+      if (!Array.isArray(parsed) || parsed.length !== 1) return []
+      if (!isManagedPatchEntry(parsed[0], managedIds)) rescued.push(text)
+    } catch {
+      return []
+    }
+  }
+  return rescued
+}
+
+function stripManagedBlock(source: string, managedIds?: ReadonlySet<string>): { rest: string; rescued: string[] } {
   const lines = source.split(/\r?\n/)
   const start = lines.indexOf(MANAGED_BLOCK_START)
-  if (start < 0) return source
+  if (start < 0) return { rest: source, rescued: [] }
   const endOffset = lines.slice(start).indexOf(MANAGED_BLOCK_END)
+  const blockLines = endOffset < 0 ? lines.slice(start + 1) : lines.slice(start + 1, start + endOffset)
   const end = endOffset < 0 ? lines.length - 1 : start + endOffset
+  const rescued = managedIds === undefined ? [] : extractUnmanagedBlockEntries(blockLines, managedIds)
   lines.splice(start, end - start + 1)
-  return lines.join('\n')
+  return { rest: lines.join('\n'), rescued }
+}
+
+/** The patch source without our block, or undefined when the rest is in a shape we do not edit. */
+function withoutManagedBlock(source: string): string {
+  return stripManagedBlock(source).rest
 }
 
 /** The patch layer with exactly this block at its end, or undefined for a layer we cannot edit safely. */
-export function patchWithManagedBlock(source: string, entries: readonly unknown[]): string | undefined {
-  let rest = withoutManagedBlock(source.replace(/\r\n/g, '\n'))
+export function patchWithManagedBlock(source: string, entries: readonly unknown[], managedIds?: ReadonlySet<string>): string | undefined {
+  let knownManagedIds: Set<string> | undefined
+  if (managedIds !== undefined) {
+    knownManagedIds = new Set(managedIds)
+    collectEntryIds(entries, knownManagedIds)
+  }
+  const stripped = stripManagedBlock(source.replace(/\r\n/g, '\n'), knownManagedIds)
+  let rest = stripped.rest
+  const rescued = stripped.rescued
   const content = rest.split('\n').map((line, index) => ({ line, index, text: line.trim() }))
     .filter(({ text }) => text !== '' && !text.startsWith('#'))
   const first = content[0]
-  if (entries.length === 0) {
+  const hasEntries = entries.length > 0 || rescued.length > 0
+  if (!hasEntries) {
     // Nothing managed: leave an empty layer valid YAML for the loader.
     if (first === undefined) rest = rest.replace(/\n*$/, '\n') + '[]\n'
   } else if (first !== undefined && content.length === 1 && /^\[\s*\](?:\s+#.*)?$/.test(first.text)) {
@@ -237,9 +318,17 @@ export function patchWithManagedBlock(source: string, entries: readonly unknown[
     return undefined
   }
   rest = rest.replace(/\n*$/, '')
+  if (rescued.length > 0) {
+    const rescuedText = rescued.join('\n')
+    rest = rest === '' ? rescuedText : rest + '\n' + rescuedText
+  }
   const block = entries.length === 0 ? '' : MANAGED_BLOCK_START + '\n'
     + dump(entries, { lineWidth: -1, noRefs: true, quotingType: '"' }) + MANAGED_BLOCK_END + '\n'
-  const next = (rest === '' ? '' : rest + '\n') + block
+  const next = rest === ''
+    ? block
+    : block === ''
+      ? rest + '\n'
+      : rest + '\n' + block
   try {
     const parsed = parsePatch(next)
     if (!Array.isArray(parsed)) return undefined
@@ -255,7 +344,7 @@ function reconcilePatch(dshHome: string, state: DesiredState | undefined, option
   try { source = readFileSync(file, 'utf8') } catch { source = '' }
   const entries = state === undefined ? [] : managedPatchEntries(state, options.policyPluginPath, dshHome, inheritedStaticMcpServers(source))
   if (entries.length === 0 && !source.includes(MANAGED_BLOCK_START)) return
-  const next = patchWithManagedBlock(source, entries)
+  const next = patchWithManagedBlock(source, entries, MANAGED_PATCH_IDS)
   if (next === undefined) {
     result.problems.push(zh(options,
       '企业配置没有完全应用：本机 DSH 配置补丁的格式无法安全修改，已保留原样。请联系管理员/IT 重新下发或修复配置。（the profile patch layer is not a YAML list）',

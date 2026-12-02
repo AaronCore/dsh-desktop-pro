@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateOrganizationKey, signDocument } from '@dsh-desktop-pro/protocol'
-import { applyDesiredState, LEDGER_FILE, patchWithManagedBlock, removeManagedConfiguration } from '../src/main/enterprise/reconcile.ts'
+import { applyDesiredState, LEDGER_FILE, MANAGED_BLOCK_END, MANAGED_BLOCK_START, patchWithManagedBlock, removeManagedConfiguration } from '../src/main/enterprise/reconcile.ts'
 import { loadManagedSource } from '../src/main/enterprise/managed-source.ts'
 import { planPluginSync } from '../src/main/enterprise/plugin-sync.ts'
 import { createGuard, DEFAULT_MESSAGE, maskableNames } from '../src/main/enterprise/policy-plugin.ts'
@@ -126,6 +126,51 @@ try {
     assert.ok(result.problems.some(problem => /credential file/.test(problem)))
     assert.equal(read(unreadable, '.credentials.yaml'), 'version: 1\nrefs: [broken\n', 'an unparsable credential file is never overwritten')
     console.log('✓ patch and credential files in shapes the client cannot edit are left untouched')
+  }
+  {
+    const dir = home()
+    assert.deepEqual(applyDesiredState(state, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: true })
+    const patchFile = join(dir, 'profiles', 'web', 'cordis.patch.yml')
+    const current = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    const userSettings = [
+      '- id: ui-theme',
+      '  config:',
+      '    preference: dark',
+      '- id: ui-settings-general',
+      '  config:',
+      '    welcomeNoticeVersion: 1',
+      '',
+    ].join('\n')
+    assert.ok(current.includes(MANAGED_BLOCK_END))
+    writeFileSync(patchFile, current.replace(MANAGED_BLOCK_END, userSettings + MANAGED_BLOCK_END))
+
+    const nextState = { ...state, revision: 2, tools: { deny: ['bash', 'pwsh'] } }
+    assert.deepEqual(applyDesiredState(nextState, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: true })
+    const updated = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    const blockStart = updated.indexOf(MANAGED_BLOCK_START)
+    assert.ok(blockStart > 0, 'user entries are placed before the managed block')
+    const beforeBlock = updated.slice(0, blockStart)
+    const insideBlock = updated.slice(blockStart)
+    assert.match(beforeBlock, /id:\s*ui-theme[\s\S]*preference:\s*dark/, 'ui-theme survives outside managed block')
+    assert.match(beforeBlock, /id:\s*ui-settings-general[\s\S]*welcomeNoticeVersion:\s*1/, 'ui-settings-general survives outside managed block')
+    assert.doesNotMatch(insideBlock, /ui-theme|ui-settings-general/, 'user entries are no longer inside managed block')
+    assert.match(insideBlock, /- pwsh/, 'new enterprise policy is applied')
+    assert.deepEqual(applyDesiredState(nextState, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: false }, 'idempotent after rescuing user entries')
+
+    const withExtraSetting = updated.replace(
+      MANAGED_BLOCK_END,
+      '- id: ui-shortcuts\n  config:\n    submit: cmd-enter\n' + MANAGED_BLOCK_END,
+    )
+    writeFileSync(patchFile, withExtraSetting)
+    removeManagedConfiguration({ dshHome: dir })
+    const afterRemove = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    assert.doesNotMatch(afterRemove, new RegExp(MANAGED_BLOCK_START + '|' + MANAGED_BLOCK_END))
+    assert.doesNotMatch(afterRemove, /ui-settings-account|llm-deepseek|dsh-desktop-pro-policy/)
+    assert.match(afterRemove, /id:\s*ui-theme/)
+    assert.match(afterRemove, /id:\s*ui-settings-general/)
+    assert.match(afterRemove, /id:\s*ui-shortcuts/)
+    assert.doesNotMatch(afterRemove, /^\[\]\s*$/m, 'no orphan empty array alongside user entries')
+    console.log('✓ user settings appended inside the managed block are rescued outside on reconcile')
   }
   {
     const dir = home({ bundles: ['a', 'dsh-purge'], dependencies: { a: '1.0.0', 'dsh-purge': '1.0.0' } })
