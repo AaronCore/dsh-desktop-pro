@@ -1978,4 +1978,10 @@ export const EN = {
   '目标 MCP 服务不存在。': 'The target MCP server does not exist.',
   'MCP 额度仅支持按调用次数统计。': 'MCP quotas only support call-count limits.',
   'MCP 额度仅支持超限拦截。': 'MCP quotas only support blocking when exceeded.',
+  '版本号参数无效。': 'Invalid base version.',
+  '该场景包已被其他管理员修改，请刷新对比后再保存。': 'This profile was modified by another administrator; reload and review before saving.',
+  '场景包已被他人修改': 'Profile modified by another administrator',
+  '你基于 v{base} 编辑，但服务端已更新到 v{latest}。重新载入会丢弃当前未保存修改，或取消以保留当前草稿并手动对比。': 'Your edits are based on v{base}, while the server is now at v{latest}. Reloading discards your unsaved edits, or keep your draft to review.',
+  '保留当前修改': 'Keep my edits',
+  '重新载入最新内容': 'Reload latest',
 }

@@ -466,13 +466,39 @@ export async function renderDetail(ctx, id, tab = 'config') {
     h('span', { class: 'savebar-dot', 'aria-hidden': 'true' }), h('span', {}, t('有未保存的修改')), validity, h('span', { class: 'spacer' }), saveNote,
     button(t('放弃修改'), { onclick: () => { drafts.delete(id); ctx.setDirty(false); ctx.refresh() } }),
     button(tf('保存为 v{n}', { n: profile.current_version + 1 }), { kind: 'primary', onclick: (event) => busy(event.currentTarget, async () => {
-      await api('PUT', '/admin/api/profiles/' + id, { spec: draft.spec, note: saveNote.value, name: draft.name, description: draft.description })
+      let savedProfile
+      try {
+        savedProfile = await api('PUT', '/admin/api/profiles/' + id, {
+          baseVersion: profile.current_version,
+          spec: draft.spec,
+          note: saveNote.value,
+          name: draft.name,
+          description: draft.description,
+        })
+      } catch (error) {
+        if (error.code === 'profile_conflict') {
+          const latestVersion = error.currentVersion ?? (profile.current_version + 1)
+          openDialog({
+            title: t('场景包已被他人修改'),
+            compact: true,
+            build: (close) => ({
+              body: [h('p', {}, tf('你基于 v{base} 编辑，但服务端已更新到 v{latest}。重新载入会丢弃当前未保存修改，或取消以保留当前草稿并手动对比。', { base: profile.current_version, latest: latestVersion }))],
+              actions: [
+                button(t('保留当前修改'), { onclick: () => close() }),
+                button(t('重新载入最新内容'), { kind: 'primary', onclick: () => { drafts.delete(id); ctx.setDirty(false); close(true); ctx.refresh() } }),
+              ],
+            }),
+          })
+          return
+        }
+        throw error
+      }
       drafts.delete(id)
       ctx.setDirty(false)
       toast(
         mine.length === 0
-          ? tf('已保存为 v{n}，分配后员工端将自动同步', { n: profile.current_version + 1 })
-          : tf('已保存为 v{n}，在线设备几秒内同步', { n: profile.current_version + 1 }),
+          ? tf('已保存为 v{n}，分配后员工端将自动同步', { n: savedProfile.current_version })
+          : tf('已保存为 v{n}，在线设备几秒内同步', { n: savedProfile.current_version }),
         '',
         mine.length === 0 && location.hash !== scope + '/assign' ? { label: t('去分配'), href: scope + '/assign' } : null,
       )
