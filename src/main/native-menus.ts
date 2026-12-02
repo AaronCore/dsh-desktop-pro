@@ -47,17 +47,22 @@ function updateMenuLabel(chinese: boolean, state: UpdateState | undefined): stri
     : (chinese ? '检查更新…' : 'Check for Updates…')
 }
 
+function organisationMenuItems(chinese: boolean, { switchMode, exportDiagnostics, signOut, leaves }: MenuActions): Electron.MenuItemConstructorOptions[] {
+  if (switchMode === undefined && exportDiagnostics === undefined && signOut === undefined) return []
+  return [
+    { type: 'separator' },
+    ...switchMode === undefined ? [] : [{ label: chinese ? switchMode.zh : switchMode.en, click: switchMode.click }],
+    ...exportDiagnostics === undefined ? [] : [{ label: chinese ? '导出诊断信息…' : 'Export Diagnostics…', click: exportDiagnostics }],
+    ...signOut === undefined ? [] : [{ label: leaves === true ? (chinese ? '离开组织…' : 'Leave Organisation…') : (chinese ? '退出企业账号…' : 'Sign Out of Organisation…'), click: signOut }],
+  ]
+}
+
 export function buildTrayMenu({ chinese, state, actions }: TrayMenuOptions): Electron.MenuItemConstructorOptions[] {
   return [
     { label: chinese ? '显示主窗口' : 'Show Window', click: actions.showWindow },
     { id: 'desktop-settings', label: chinese ? '桌面设置…' : 'Desktop settings…', click: actions.openSettings },
     { label: updateMenuLabel(chinese, state), click: actions.checkUpdates },
-    ...actions.exportDiagnostics === undefined && actions.signOut === undefined && actions.switchMode === undefined ? [] : [
-      { type: 'separator' as const },
-      ...actions.switchMode === undefined ? [] : [{ label: chinese ? actions.switchMode.zh : actions.switchMode.en, click: actions.switchMode.click }],
-      ...actions.exportDiagnostics === undefined ? [] : [{ label: chinese ? '导出诊断信息…' : 'Export Diagnostics…', click: actions.exportDiagnostics }],
-      ...actions.signOut === undefined ? [] : [{ label: actions.leaves === true ? (chinese ? '离开组织…' : 'Leave Organisation…') : (chinese ? '退出企业账号…' : 'Sign Out of Organisation…'), click: actions.signOut }],
-    ],
+    ...organisationMenuItems(chinese, actions),
     { type: 'separator' },
     { label: chinese ? '重启客户端' : 'Restart', click: actions.restart },
     { label: chinese ? '退出' : 'Quit', click: actions.quit },
@@ -65,14 +70,14 @@ export function buildTrayMenu({ chinese, state, actions }: TrayMenuOptions): Ele
 }
 
 /**
- * macOS Dock context menu. Keeps the three quick actions accessible from the
- * dock tile; macOS appends its standard Options / Hide / Quit items below.
+ * macOS Dock context menu. macOS appends its standard Options / Hide / Quit items below.
  */
 export function buildDockMenu({ chinese, state, actions }: TrayMenuOptions): Electron.MenuItemConstructorOptions[] {
   return [
     { id: 'desktop-settings', label: chinese ? '桌面设置…' : 'Desktop settings…', click: actions.openSettings },
     { label: updateMenuLabel(chinese, state), click: actions.checkUpdates },
     { label: chinese ? '重启客户端' : 'Restart', click: actions.restart },
+    ...organisationMenuItems(chinese, actions),
   ]
 }
 

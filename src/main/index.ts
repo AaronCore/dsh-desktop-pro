@@ -1190,17 +1190,13 @@ function formatOrgSwitchLabel(org: string | undefined, chinese: boolean): string
   return generic ? 'Switch to Enterprise Mode…' : 'Switch to ' + name + '…'
 }
 
-function currentTrayActions() {
+function currentOrganisationActions() {
   const active = enterprise.active()
   const org = enterprise.personalOption()
+  const source = enterprise.source
+  const joined = source.kind === 'server' && source.joined === true
   return {
-    openSettings: openSettingsWindow,
-    showWindow: showMainWindow,
-    checkUpdates: () => { void updateController.handleManualUpdateCheck(true) },
-    restart: restartApp,
-    quit: () => { app.quit() },
-    ...active && { exportDiagnostics: () => { void exportDiagnostics() } },
-    ...enterprise.source.kind === 'server' && (active || enterprise.status().joined === true) && { signOut: () => { void signOutOfOrganisation() }, leaves: enterprise.status().joined === true },
+    ...source.kind === 'server' && (active || joined) && { signOut: () => { void signOutOfOrganisation() }, leaves: joined },
     ...org !== undefined && { switchMode: active
       ? { zh: '切换至个人模式…', en: 'Switch to Personal Mode…', click: () => { void switchPersonalMode(true) } }
       : { zh: formatOrgSwitchLabel(org, true), en: formatOrgSwitchLabel(org, false), click: () => { void switchPersonalMode(false) } } },
@@ -1228,7 +1224,15 @@ const dockMenuActions = {
 }
 
 function trayMenuTemplate(): Electron.MenuItemConstructorOptions[] {
-  return buildTrayMenu({ chinese: localeChinese(), state: desktopUpdater?.getState(), actions: currentTrayActions() })
+  return buildTrayMenu({
+    chinese: localeChinese(),
+    state: desktopUpdater?.getState(),
+    actions: {
+      ...nativeMenuActions,
+      ...currentOrganisationActions(),
+      ...enterprise.active() && { exportDiagnostics: () => { void exportDiagnostics() } },
+    },
+  })
 }
 
 function refreshDockMenu(): void {
@@ -1236,7 +1240,7 @@ function refreshDockMenu(): void {
   app.dock.setMenu(Menu.buildFromTemplate(buildDockMenu({
     chinese: localeChinese(),
     state: desktopUpdater?.getState(),
-    actions: dockMenuActions,
+    actions: { ...dockMenuActions, ...currentOrganisationActions() },
   })))
 }
 
