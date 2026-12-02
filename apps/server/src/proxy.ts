@@ -158,11 +158,14 @@ export function installProxy(router: Router, store: Store, config: ServerConfig,
 
       const allowed = await allowedModels(found)
       if (!allowed.includes(asked)) {
-        await refuse(403, 'model_not_allowed', 'Model "' + asked + '" is not enabled for you by your organisation' + (allowed.length > 0 ? '; available: ' + allowed.join(', ') : ''))
+        await refuse(400, 'model_not_allowed', '当前账号未获授权使用模型「' + asked + '」' + (allowed.length > 0 ? '，可用模型：' + allowed.join('、') : '') + '。 (Model "' + asked + '" is not enabled for you by your organisation.)')
         return
       }
       let entry = await metering.model(asked)
-      if (entry !== undefined && !entry.enabled) { await refuse(403, 'model_disabled', 'Model "' + asked + '" is turned off by your organisation'); return }
+      if (entry !== undefined && !entry.enabled) {
+        await refuse(400, 'model_disabled', '模型「' + asked + '」已被管理员停用，请切换其他可用模型。 (Model "' + asked + '" is turned off by your organisation.)')
+        return
+      }
 
       // Limits: a spent blocking limit refuses; a spent fallback limit changes the model.
       let model = asked

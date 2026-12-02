@@ -117,7 +117,14 @@ interface Content {
   fingerprint: string
 }
 
-export function createComposer(store: Store, config: ServerConfig, sealer: Sealer, gateway: GatewayAdapter | undefined, market?: Market): Composer {
+export function createComposer(
+  store: Store,
+  config: ServerConfig,
+  sealer: Sealer,
+  gateway: GatewayAdapter | undefined,
+  market?: Market,
+  disabledModels?: () => Promise<Set<string>>,
+): Composer {
   /** One entry per person, valid for one tenant revision: every change that can alter it moves the revision. */
   const cache = new Map<string, { revision: number; content: Content }>()
 
@@ -184,6 +191,40 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
       }
       if (rewritten.length > 0) merged.mcp = rewritten
       else delete merged.mcp
+    }
+    if (merged.models !== undefined && disabledModels !== undefined) {
+      const disabled = await disabledModels()
+      if (disabled.size > 0) {
+        const nextProviders: NonNullable<DesiredState['models']>['providers'] = {}
+        for (const [key, route] of Object.entries(merged.models.providers)) {
+          if (route.credential !== config.gateway.credential) {
+            nextProviders[key] = route
+            continue
+          }
+          const activeModels = route.models.filter(model => !disabled.has(model.id))
+          if (activeModels.length > 0) nextProviders[key] = { ...route, models: activeModels }
+        }
+        const providerEntries = Object.entries(nextProviders)
+        if (providerEntries.length === 0) {
+          delete merged.models
+        } else {
+          merged.models = { ...merged.models, providers: nextProviders }
+          const def = merged.models.default
+          if (def !== undefined) {
+            const defProvider = nextProviders[def.provider]
+            const defAlive = defProvider?.models.some(model => model.id === def.model) === true
+            if (!defAlive) {
+              const fallbackModel = defProvider?.models[0]?.id ?? providerEntries[0]?.[1].models[0]?.id
+              const fallbackProvider = defProvider !== undefined ? def.provider : providerEntries[0]?.[0]
+              if (fallbackProvider !== undefined && fallbackModel !== undefined) {
+                merged.models.default = { provider: fallbackProvider, model: fallbackModel }
+              } else {
+                delete merged.models.default
+              }
+            }
+          }
+        }
+      }
     }
     const state: DesiredState = {
       schema: DESIRED_STATE_SCHEMA,
