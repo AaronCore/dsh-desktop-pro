@@ -105,12 +105,18 @@ try {
     assert.equal(await app.evaluate(() => globalThis.answer), expected)
     console.log('✓ confirmation', theme, action, 'layout and response', expected)
   }
+  const ownerOpened = app.waitForEvent('window', { timeout: 10_000 })
   await app.evaluate(async ({ BrowserWindow }) => {
     globalThis.confirmationOwner = new BrowserWindow({ width: 640, height: 480 })
     await globalThis.confirmationOwner.loadURL('data:text/html,<title>Confirmation owner</title>')
   })
+  const ownerPage = await ownerOpened
+  await ownerPage.waitForLoadState('domcontentloaded', { timeout: 10_000 })
   for (let attempt = 0; attempt < 2; attempt++) {
-    const opened = app.waitForEvent('window', { timeout: 10_000 })
+    const opened = app.waitForEvent('window', {
+      predicate: page => page !== ownerPage,
+      timeout: 10_000,
+    })
     await app.evaluate(() => { globalThis.openConfirmation(globalThis.confirmationOwner) })
     const page = await opened
     const native = await app.browserWindow(page)
