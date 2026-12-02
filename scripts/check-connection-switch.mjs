@@ -91,6 +91,22 @@ const address = remoteServer.address()
 if (typeof address !== 'object' || address === null) throw new Error('fixture server did not bind')
 const remoteOrigin = 'http://127.0.0.1:' + String(address.port)
 
+// When port 13080 is already held on the developer host, pin-race subtests use a free ephemeral port
+// before the dedicated FIX-020 foreign-13080 test exercises the occupied 13080 path directly.
+const pinnedTestPort = await new Promise((resolve) => {
+  const probe = createServer()
+  probe.once('error', () => {
+    const any = createServer()
+    any.listen(0, '127.0.0.1', () => {
+      const p = any.address().port
+      any.close(() => resolve(p))
+    })
+  })
+  probe.listen(13080, '127.0.0.1', () => {
+    probe.close(() => resolve(13080))
+  })
+})
+
 // Legacy documents had only serverUrl. They must still boot in Pinned address mode.
 writeFileSync(join(desktopHome, 'settings.json'), JSON.stringify({ serverUrl: remoteOrigin }, null, 2) + '\n')
 
@@ -263,19 +279,19 @@ try {
   if (badPort.saved) {
     throw new Error('a non-numeric local port was accepted: ' + JSON.stringify(badPort))
   }
-  const pinnedPort = await remoteSettingsPage.evaluate(async () => {
+  const pinnedPort = await remoteSettingsPage.evaluate(async (port) => {
     const response = await fetch('desktop/local-web-port', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ localWebPort: 13080 }),
+      body: JSON.stringify({ localWebPort: port }),
     })
     return response.json()
-  })
-  if (!pinnedPort.saved || pinnedPort.localWebPort !== 13080 || pinnedPort.applied) {
+  }, pinnedTestPort)
+  if (!pinnedPort.saved || pinnedPort.localWebPort !== pinnedTestPort || pinnedPort.applied) {
     throw new Error('pinning a local port in Connect mode failed: ' + JSON.stringify(pinnedPort))
   }
   const pinnedSettings = JSON.parse(readFileSync(join(desktopHome, 'settings.json'), 'utf8'))
-  if (pinnedSettings.localWebPort !== 13080) {
+  if (pinnedSettings.localWebPort !== pinnedTestPort) {
     throw new Error('pinned local port was not persisted: ' + JSON.stringify(pinnedSettings))
   }
   if (new URL(window.url()).origin !== remoteOrigin) {
@@ -328,11 +344,11 @@ try {
   window = (await waitForStatus(app, status => status.selectedMode === 'smart' && status.mode === 'probe' && status.targetUrl === remoteOrigin)).window
   await waitForIdleWindows(app)
   const reuseLogsBeforeRace = countReuseLogs()
-  const racedPorts = await remoteSettingsPage.evaluate(async () => {
+  const racedPorts = await remoteSettingsPage.evaluate(async (port) => {
     const pin = fetch('desktop/local-web-port', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ localWebPort: 13080 }),
+      body: JSON.stringify({ localWebPort: port }),
     }).then((response) => response.json())
     await new Promise((resolve) => setTimeout(resolve, 50))
     const random = await fetch('desktop/local-web-port', {
@@ -341,7 +357,7 @@ try {
       body: JSON.stringify({ localWebPort: 0 }),
     }).then((response) => response.json())
     return { pin: await pin, random }
-  })
+  }, pinnedTestPort)
   if (!racedPorts.random.saved || racedPorts.random.localWebPort !== 0) {
     throw new Error('clearing a local port while a pin was in flight failed: ' + JSON.stringify(racedPorts))
   }
@@ -395,6 +411,84 @@ try {
   if (resaved && !resaved.saved) throw new Error('saving the unchanged Smart selection failed: ' + JSON.stringify(resaved))
   await window.waitForFunction(() => window.__dshReconnectMarker === undefined, null, { timeout: 30_000 })
   await waitForStatus(app, status => status.selectedMode === 'smart' && status.targetUrl !== '')
+
+  // FIX-020: unchecking all Smart-mode runtime sources stays in Smart mode with an error hint instead of switching to Custom mode.
+  await window.locator('#dsh-desktop-tab').waitFor({ state: 'visible', timeout: 5_000 })
+  await window.click('#dsh-desktop-tab')
+  await window.locator('#dsh-desktop-panel').waitFor({ state: 'visible', timeout: 5_000 })
+  await window.waitForFunction(() => !document.querySelector('[data-smart-runtime="bundled"]')?.disabled)
+  for (const id of ['bundled', 'probe', 'installed', 'npx']) {
+    const btn = window.locator(`[data-smart-runtime="${id}"]`)
+    if (await btn.getAttribute('aria-pressed') === 'true') await btn.click()
+  }
+  const emptyPromptOk = await window.evaluate(() => {
+    const smartChecked = document.getElementById('dsh-enhance-mode-smart')?.getAttribute('aria-checked') === 'true'
+    const customHidden = document.getElementById('dsh-enhance-custom')?.hidden === true
+    const applyDisabled = document.querySelector('[data-runtime-apply]')?.disabled === true
+    const st = document.querySelector('[data-runtime-status]')
+    const hasMsg = st?.textContent?.includes('至少保留一种来源') === true
+    const hasErrClass = st?.classList.contains('is-error') || st?.classList.contains('error')
+    return { smartChecked, customHidden, applyDisabled, hasMsg, hasErrClass }
+  })
+  if (!emptyPromptOk.smartChecked || !emptyPromptOk.customHidden || !emptyPromptOk.applyDisabled || !emptyPromptOk.hasMsg || !emptyPromptOk.hasErrClass) {
+    throw new Error('unchecking all sources misbehaved: ' + JSON.stringify(emptyPromptOk))
+  }
+  console.log('✓ unchecking all Smart-mode sources keeps Smart mode and shows error prompt (FIX-020)')
+
+  await app.close()
+  app = undefined
+
+  // FIX-020: a foreign 401 DSH instance on 127.0.0.1:13080 must not block personal/Smart local startup.
+  let foreign13080Server
+  let canTest13080 = false
+  const authMock = createServer((_req, res) => {
+    res.writeHead(401, { 'cache-control': 'no-store', 'content-type': 'text/plain' })
+    res.end('unauthorized')
+  })
+  await new Promise((resolve) => {
+    authMock.once('listening', () => { foreign13080Server = authMock; canTest13080 = true; resolve() })
+    authMock.once('error', () => { resolve() })
+    authMock.listen(13080, '127.0.0.1')
+  })
+  if (!canTest13080) {
+    const res = await fetch('http://127.0.0.1:13080/api/host.describe', { method: 'POST', signal: AbortSignal.timeout(1000) }).catch(() => undefined)
+    if (res?.status === 401) canTest13080 = true
+  }
+  if (canTest13080) {
+    const deadServer = createServer((_req, res) => { res.end() })
+    await new Promise((resolve, reject) => { deadServer.once('error', reject); deadServer.listen(0, '127.0.0.1', resolve) })
+    const deadOrigin = 'http://127.0.0.1:' + String(deadServer.address().port)
+    await new Promise(resolve => deadServer.close(resolve))
+    const desktopHome2 = join(checkHome, 'desktop-13080')
+    const dshHome2 = join(checkHome, 'dsh-13080')
+    mkdirSync(desktopHome2, { recursive: true })
+    mkdirSync(dshHome2, { recursive: true })
+    writeFileSync(join(desktopHome2, 'settings.json'), JSON.stringify({ connectionMode: 'smart' }, null, 2) + '\n')
+    const env2 = sanitizedElectronEnv({
+      DSH_HOME: dshHome2,
+      DSH_DESKTOP_HOME: desktopHome2,
+      DSH_DESKTOP_PROBE_URL: deadOrigin,
+      DSH_DESKTOP_DSH: join(APP_DIR, 'scripts', 'fixtures', 'fake-dsh.mjs'),
+      DSH_DESKTOP_NODE: process.execPath,
+      DSH_DESKTOP_SKIP_INSTALLED_DSH: '1',
+    })
+    try {
+      app = await electron.launch({
+        args: [join(APP_DIR, '.build', 'main.mjs'), '--user-data-dir=' + join(checkHome, 'chromium-13080')],
+        env: env2,
+      })
+      const { status: startedStatus } = await waitForStatus(app, s => s.mode === 'local' && typeof s.childPid === 'number' && s.targetUrl !== '', 20_000)
+      if (new URL(startedStatus.targetUrl).port === '13080') {
+        throw new Error('local runtime claimed to bind occupied port 13080: ' + JSON.stringify(startedStatus))
+      }
+      console.log('✓ foreign 401 dsh on 13080 is skipped and local runtime starts on another port: ' + startedStatus.targetUrl + ' (FIX-020)')
+    } finally {
+      await app?.close().catch(() => {})
+      app = undefined
+      foreign13080Server?.closeAllConnections()
+      if (foreign13080Server?.listening) await new Promise(resolve => foreign13080Server.close(resolve))
+    }
+  }
 
   console.log('✓ legacy remote configuration remains active')
   console.log('✓ a cross-origin sub-frame redirect is not treated as a top-frame navigation')

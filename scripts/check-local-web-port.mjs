@@ -10,6 +10,7 @@
  * @module desktop/scripts/check-local-web-port
  */
 
+import { createServer } from 'node:http'
 import { mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -257,6 +258,75 @@ check('a .cmd/exe override prefers --version over the official manifest',
     : undefined)
 check('override version no longer reads any nearby package.json',
   !catalogSource.includes('dshPackageVersionNearBin'))
+
+console.log('\n# FIX-020: unauthenticated fallback 13080 is skipped while pinned/default 401 still blocks')
+const webDiscoveryOut = join(outDir, 'web-discovery.mjs')
+await esbuild.build({
+  entryPoints: [join(APP_DIR, 'src', 'main', 'web-discovery.ts')],
+  bundle: true, platform: 'node', format: 'esm', outfile: webDiscoveryOut,
+})
+const discoveryMod = await import(pathToFileURL(webDiscoveryOut).href)
+check('web-discovery exports isOpportunisticFallbackOrigin (FIX-020)',
+  typeof discoveryMod.isOpportunisticFallbackOrigin === 'function')
+if (typeof discoveryMod.isOpportunisticFallbackOrigin === 'function') {
+  check('13080 is opportunistic when not default, pinned, or in patch',
+    discoveryMod.isOpportunisticFallbackOrigin('http://127.0.0.1:13080', 'http://127.0.0.1:3080', '[]', []) === true)
+  check('13080 is not opportunistic when pinned in extraPorts',
+    discoveryMod.isOpportunisticFallbackOrigin('http://127.0.0.1:13080', 'http://127.0.0.1:3080', '[]', [13080]) === false)
+  check('13080 is not opportunistic when listed in cordis.patch.yml',
+    discoveryMod.isOpportunisticFallbackOrigin('http://127.0.0.1:13080', 'http://127.0.0.1:3080', '- id: webserver\n  config:\n    port: 13080\n', []) === false)
+  check('13080 is not opportunistic when it is the default origin',
+    discoveryMod.isOpportunisticFallbackOrigin('http://127.0.0.1:13080', 'http://127.0.0.1:13080', '[]', []) === false)
+
+  const probeOut = join(outDir, 'web-ui-probe.mjs')
+  await esbuild.build({
+    entryPoints: [join(APP_DIR, 'src', 'main', 'web-ui-probe.ts')],
+    bundle: true, platform: 'node', format: 'esm', outfile: probeOut,
+    plugins: [{ name: 'stub-electron', setup(builder) {
+      builder.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub' }))
+      builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+        contents: 'export const app = { isReady: () => false }; export const net = { fetch };',
+      }))
+    } }],
+  })
+  const { createWebUiProbe } = await import(pathToFileURL(probeOut).href)
+  const foreignServer = createServer((_req, res) => {
+    res.writeHead(401, { 'content-type': 'text/plain' })
+    res.end('unauthorized')
+  })
+  const deadServer = createServer((_req, res) => { res.end() })
+  await new Promise((resolve, reject) => { foreignServer.once('error', reject); foreignServer.listen(0, '127.0.0.1', resolve) })
+  await new Promise((resolve, reject) => { deadServer.once('error', reject); deadServer.listen(0, '127.0.0.1', resolve) })
+  const foreignPort = foreignServer.address().port
+  const foreignOrigin = 'http://127.0.0.1:' + String(foreignPort)
+  const deadOrigin = 'http://127.0.0.1:' + String(deadServer.address().port)
+  await new Promise(resolve => deadServer.close(resolve))
+
+  const prevProbeEnv = process.env.DSH_DESKTOP_PROBE_URL
+  process.env.DSH_DESKTOP_PROBE_URL = deadOrigin
+  try {
+    const childHomeDir = join(outDir, 'probe-child-home')
+    mkdirSync(childHomeDir, { recursive: true })
+    let pinnedPort = 0
+    const probe = createWebUiProbe({
+      childHome: () => childHomeDir,
+      configuredLocalWebPort: () => pinnedPort,
+      fallbackOrigin: foreignOrigin,
+    })
+    const skipped = await probe.probeSmartTargets()
+    equal('unauthenticated opportunistic fallback origin is skipped rather than blocking Smart mode (FIX-020)',
+      skipped, { kind: 'unavailable' })
+    pinnedPort = foreignPort
+    const blocked = await probe.probeSmartTargets()
+    equal('unauthenticated explicitly pinned port still blocks Smart mode',
+      blocked, { kind: 'authentication-required', url: foreignOrigin })
+  } finally {
+    if (prevProbeEnv === undefined) delete process.env.DSH_DESKTOP_PROBE_URL
+    else process.env.DSH_DESKTOP_PROBE_URL = prevProbeEnv
+    foreignServer.closeAllConnections()
+    await new Promise(resolve => foreignServer.close(resolve))
+  }
+}
 
 if (failures.length > 0) {
   console.error('\n' + String(failures.length) + ' check(s) failed')

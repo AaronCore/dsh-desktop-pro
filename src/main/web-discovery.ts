@@ -44,6 +44,9 @@ export function configuredWebPorts(patchSource: string): number[] {
   return ports
 }
 
+/** Opportunistic fallback port tried when the default origin does not answer. */
+export const DEFAULT_FALLBACK_WEB_ORIGIN = 'http://127.0.0.1:13080'
+
 /**
  * Every origin smart mode should try before concluding nothing is running: the
  * default first, so the common case is decided by the first probe. Extra ports
@@ -54,16 +57,50 @@ export function webProbeOrigins(
   defaultOrigin: string,
   patchSource: string,
   extraPorts: readonly number[] = [],
+  fallbackOrigin = DEFAULT_FALLBACK_WEB_ORIGIN,
 ): string[] {
   const origins = [defaultOrigin]
+  const addOrigin = (origin: string): void => {
+    try {
+      const normalized = new URL(origin).origin
+      if (!origins.includes(normalized)) origins.push(normalized)
+    } catch { /* ignore malformed override */ }
+  }
   const add = (port: number): void => {
     if (port <= 0 || port > 65535) return
     const candidate = 'http://127.0.0.1:' + String(port)
     if (!origins.includes(candidate)) origins.push(candidate)
   }
   // Automatic fallback survivors must remain discoverable even without a lock.
-  add(13080)
+  addOrigin(fallbackOrigin)
   for (const port of extraPorts) add(port)
   for (const port of configuredWebPorts(patchSource)) add(port)
   return origins
+}
+
+/**
+ * True only when `url` is the opportunistic secondary fallback origin (13080)
+ * and was neither selected as the default origin nor explicitly pinned by the user.
+ * An unauthenticated 401 on that fallback is likely another user's/HOME's dsh.
+ */
+export function isOpportunisticFallbackOrigin(
+  url: string,
+  defaultOrigin: string,
+  patchSource: string,
+  extraPorts: readonly number[] = [],
+  fallbackOrigin = DEFAULT_FALLBACK_WEB_ORIGIN,
+): boolean {
+  let normalizedFallback: string
+  let fallbackPort: number
+  try {
+    const parsed = new URL(fallbackOrigin)
+    normalizedFallback = parsed.origin
+    fallbackPort = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80))
+  } catch {
+    return false
+  }
+  if (url !== normalizedFallback || defaultOrigin === normalizedFallback) return false
+  if (extraPorts.includes(fallbackPort)) return false
+  if (configuredWebPorts(patchSource).includes(fallbackPort)) return false
+  return true
 }

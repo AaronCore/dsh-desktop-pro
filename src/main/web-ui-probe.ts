@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, net } from 'electron'
 import { WEB_PROFILE } from './web-profile.ts'
-import { webProbeOrigins } from './web-discovery.ts'
+import { DEFAULT_FALLBACK_WEB_ORIGIN, isOpportunisticFallbackOrigin, webProbeOrigins } from './web-discovery.ts'
 import { createDshBrowserSessionCookie } from './dsh-browser-session.ts'
 import { selectAutomaticLocalWebPort } from './local-web-port.ts'
 import { loopbackPortAvailable, loopbackPortHeld } from './loopback-port.ts'
@@ -15,8 +15,8 @@ export type WebUiProbeResult =
   | { kind: 'uncertain'; url: string }
   | { kind: 'unavailable' }
 
-export function createWebUiProbe(options: { childHome(): string; configuredLocalWebPort(): number }) {
-  const { childHome, configuredLocalWebPort } = options
+export function createWebUiProbe(options: { childHome(): string; configuredLocalWebPort(): number; fallbackOrigin?: string }) {
+  const { childHome, configuredLocalWebPort, fallbackOrigin = DEFAULT_FALLBACK_WEB_ORIGIN } = options
   /**
    * The official Web UI's default port. In smart mode (no explicit address) the
    * client first probes a locally running official instance on this port and
@@ -32,27 +32,42 @@ export function createWebUiProbe(options: { childHome(): string; configuredLocal
 
   /** Default origin plus any port the user pinned in the web profile's patch layer
    *  or in this client's local-bind setting. */
-  function smartProbeUrls(extraPorts: readonly number[] = []): string[] {
+  function smartProbePlan(extraPorts: readonly number[] = []): { urls: string[]; opportunistic: Set<string> } {
     const pinned = configuredLocalWebPort()
     const extras = pinned > 0 ? [...extraPorts, pinned] : [...extraPorts]
     const patch = join(childHome(), 'profiles', WEB_PROFILE, 'cordis.patch.yml')
-    let source: string
+    const defaultOrigin = defaultWebProbeUrl()
+    let source = ''
     try {
       source = readFileSync(patch, 'utf8')
     } catch {
-      return webProbeOrigins(defaultWebProbeUrl(), '', extras)
+      source = ''
     }
-    return webProbeOrigins(defaultWebProbeUrl(), source, extras)
+    const urls = webProbeOrigins(defaultOrigin, source, extras, fallbackOrigin)
+    const opportunistic = new Set<string>()
+    for (const url of urls) {
+      if (isOpportunisticFallbackOrigin(url, defaultOrigin, source, extras, fallbackOrigin)) {
+        opportunistic.add(url)
+      }
+    }
+    return { urls, opportunistic }
   }
 
   /** The first verified Harness, or an authenticated origin that must block a spawn. */
   async function probeSmartTargets(extraPorts: readonly number[] = []): Promise<WebUiProbeResult> {
-    const urls = smartProbeUrls(extraPorts)
+    const { urls, opportunistic } = smartProbePlan(extraPorts)
+    const skippedForeign = new Set<string>()
     let authenticationRequired: WebUiProbeResult | undefined
     for (const url of urls) {
       const result = await inspectWebUi(url)
       if (result.kind === 'verified') return result
-      if (result.kind === 'authentication-required') authenticationRequired ??= result
+      if (result.kind === 'authentication-required') {
+        if (opportunistic.has(result.url)) {
+          skippedForeign.add(result.url)
+        } else {
+          authenticationRequired ??= result
+        }
+      }
     }
     // A busy instance answers slowly (its event loop is mid-request, a GC
     // pause, a plugin reload). One unanswered probe must not declare "nothing
@@ -66,8 +81,17 @@ export function createWebUiProbe(options: { childHome(): string; configuredLocal
     for (const url of urls) {
       const result = await inspectWebUi(url, 1_000)
       if (result.kind === 'verified') return result
-      if (result.kind === 'authentication-required') authenticationRequired ??= result
+      if (result.kind === 'authentication-required') {
+        if (opportunistic.has(result.url)) {
+          skippedForeign.add(result.url)
+        } else {
+          authenticationRequired ??= result
+        }
+      }
       if (result.kind === 'uncertain') uncertain ??= result
+    }
+    for (const url of skippedForeign) {
+      console.warn('[desktop] skipping unauthenticated fallback origin (likely another DSH_HOME): ' + url)
     }
     return authenticationRequired ?? uncertain ?? { kind: 'unavailable' }
   }
