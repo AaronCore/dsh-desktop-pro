@@ -1,0 +1,214 @@
+name: 发布控制台与服务端 / Release Console & Server
+
+on:
+  push:
+    tags:
+      - "console-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的控制台版本 tag，例如 console-v1.1.0 / Existing console release tag"
+        required: true
+        type: string
+
+concurrency:
+  group: release-console-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: 校验服务端与控制台 / Validate server and console
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dsh
+          POSTGRES_PASSWORD: dsh
+          POSTGRES_DB: dsh
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dsh -d dsh"
+          --health-interval 5s
+          --health-retries 20
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      PGPASSWORD: dsh
+
+    steps:
+      - name: 检出 tag / Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+
+      - name: 安装 pnpm / Setup pnpm
+        uses: pnpm/action-setup@f520eceda224fe1a4aed5a2a27a194379a409996 # v6
+
+      - name: 安装 Node.js / Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 校验 tag 并解析版本 / Validate tag and resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$RELEASE_TAG" =~ ^console-v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)*$ ]]; then
+            echo "无效的控制台版本 tag / Invalid console release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG^{commit}" >/dev/null; then
+            echo "该引用不是已有 tag / Release ref is not an existing tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
+          VERSION="${RELEASE_TAG#console-v}"
+          PKG_VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('apps/server/package.json','utf8')).version)")"
+          if [[ "$PKG_VERSION" != "$VERSION" ]]; then
+            echo "apps/server/package.json version ($PKG_VERSION) does not match tag version ($VERSION)" >&2
+            exit 1
+          fi
+
+          PRERELEASE=false
+          [[ "$VERSION" == *-* ]] && PRERELEASE=true
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: 安装依赖 / Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查与代码检查 / Typecheck and lint
+        run: |
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run check:console-tokens
+
+      - name: 验证协议、SQLite 服务端与控制台 / Verify protocol, SQLite server and console
+        run: |
+          pnpm run check:protocol
+          pnpm run check:server
+          pnpm run check:gateway
+          pnpm run check:mcp-gateway
+          pnpm run check:market
+          pnpm run check:oidc
+          pnpm run check:directory
+
+      - name: 验证 PostgreSQL 服务端 / Verify server on PostgreSQL
+        run: |
+          for db in server gateway mcp_gateway market oidc directory_feishu directory_dingtalk directory_wecom; do
+            psql -h 127.0.0.1 -U dsh -d dsh -c "CREATE DATABASE check_$db"
+          done
+          DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_server pnpm run check:server
+          DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_gateway pnpm run check:gateway
+          DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_mcp_gateway pnpm run check:mcp-gateway
+          DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_market pnpm run check:market
+          DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_oidc pnpm run check:oidc
+          DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_directory pnpm run check:directory
+
+  docker:
+    name: 构建并推送服务端镜像 / Build & push server Docker image
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      IS_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+
+    steps:
+      - name: 检出 tag / Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: 登录 GHCR / Login to GHCR
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: 构建并推送 Docker 镜像 / Build and push Docker image
+        shell: bash
+        run: |
+          set -euo pipefail
+          OWNER_LOWER="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/$OWNER_LOWER/dsh-desktop-pro-server"
+          ARGS=(-f apps/server/Dockerfile -t "$IMAGE:$RELEASE_VERSION")
+          if [[ "$IS_PRERELEASE" != "true" ]]; then
+            ARGS+=(-t "$IMAGE:latest")
+          fi
+          docker build "${ARGS[@]}" .
+          docker push "$IMAGE:$RELEASE_VERSION"
+          if [[ "$IS_PRERELEASE" != "true" ]]; then
+            docker push "$IMAGE:latest"
+          fi
+
+  publish:
+    name: 发布控制台 GitHub Release / Publish Console Release
+    needs:
+      - validate
+      - docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      IS_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+
+    steps:
+      - name: 检出控制台更新日志与脚本 / Checkout console changelog and scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          sparse-checkout: |
+            apps/console/CHANGELOG.md
+            scripts/write-console-release-notes.mjs
+
+      - name: 生成并发布 Console Release / Generate notes and publish Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          OWNER_LOWER="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/$OWNER_LOWER/dsh-desktop-pro-server"
+          node scripts/write-console-release-notes.mjs \
+            --version "$RELEASE_VERSION" \
+            --changelog apps/console/CHANGELOG.md \
+            --out release-notes.md \
+            --image "$IMAGE"
+
+          # Keep desktop client's /releases/latest feed pointing strictly to `v*` releases.
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            EDIT_FLAGS=(--title "DSH Desktop Pro Console & Server v$RELEASE_VERSION" --notes-file release-notes.md --latest=false)
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              EDIT_FLAGS+=(--prerelease)
+            fi
+            gh release edit "$RELEASE_TAG" "${EDIT_FLAGS[@]}"
+          else
+            CREATE_FLAGS=(--verify-tag --latest=false --title "DSH Desktop Pro Console & Server v$RELEASE_VERSION" --notes-file release-notes.md)
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              CREATE_FLAGS+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" "${CREATE_FLAGS[@]}"
+          fi

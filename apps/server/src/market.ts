@@ -95,6 +95,7 @@ export interface LibraryMcp {
   distribution: SkillDistribution
   version: number
   config: ManagedMcpServer
+  proxy: boolean
   subscribers: number
   createdBy: string | null
   createdAt: number
@@ -267,7 +268,7 @@ interface SkillRow {
 
 interface McpRow {
   id: string; title: string; description: string | null; distribution: string; config: string; version: number
-  created_by: string | null; created_at: number; updated_at: number
+  proxy: number; created_by: string | null; created_at: number; updated_at: number
 }
 
 function toPlugin(row: PluginRow): CompanyPlugin {
@@ -624,8 +625,8 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     return {
       id: row.id, title: row.title, description: row.description,
       distribution: row.distribution === 'optional' ? 'optional' : 'everyone',
-      version: row.version, config: JSON.parse(openMcpConfig(row.config)) as ManagedMcpServer, subscribers: count,
-      createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
+      version: row.version, config: JSON.parse(openMcpConfig(row.config)) as ManagedMcpServer, proxy: Number(row.proxy) === 1,
+      subscribers: count, createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
     }
   }
 
@@ -655,15 +656,31 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     const description = optionalText(input['description'], 'description', 500)
     const now = Date.now()
     const current = await db.get<McpRow>('SELECT * FROM market_mcps WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+    const proxy = typeof input['proxy'] === 'boolean'
+      ? input['proxy']
+      : serverConfig.transport === 'stdio'
+        ? false
+        : current !== undefined
+          ? Number(current.proxy) === 1
+          : false
+    if (proxy) {
+      if (serverConfig.transport !== 'streamable-http') {
+        throw new HttpError(400, 'mcp_proxy_requires_http', 'Gateway proxy is only supported for streamable-http MCP servers')
+      }
+      if (config.gateway.kind !== 'direct') {
+        throw new HttpError(400, 'mcp_proxy_requires_direct_gateway', 'Gateway proxy requires the built-in gateway (DSH_GATEWAY=direct)')
+      }
+    }
     const serialised = JSON.stringify(serverConfig)
     const storedConfig = sealMcpConfig(serialised)
     const configChanged = current === undefined || openMcpConfig(current.config) !== serialised
+    const proxyChanged = current === undefined || (Number(current.proxy) === 1) !== proxy
     if (current === undefined) {
-      await db.run('INSERT INTO market_mcps (tenant_id, id, title, description, distribution, config, version, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $8)',
-        [tenantId, id, title, description, distribution as string, storedConfig, actor, now])
+      await db.run('INSERT INTO market_mcps (tenant_id, id, title, description, distribution, config, proxy, version, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $9)',
+        [tenantId, id, title, description, distribution as string, storedConfig, proxy ? 1 : 0, actor, now])
     } else {
-      await db.run('UPDATE market_mcps SET title = $1, description = $2, distribution = $3, config = $4, version = $5, updated_at = $6 WHERE tenant_id = $7 AND id = $8',
-        [title, description, distribution as string, storedConfig, current.version + (configChanged ? 1 : 0), now, tenantId, id])
+      await db.run('UPDATE market_mcps SET title = $1, description = $2, distribution = $3, config = $4, proxy = $5, version = $6, updated_at = $7 WHERE tenant_id = $8 AND id = $9',
+        [title, description, distribution as string, storedConfig, proxy ? 1 : 0, current.version + (configChanged || proxyChanged ? 1 : 0), now, tenantId, id])
     }
     const saved = await mcp(id)
     if (saved === undefined) throw new Error('mcp vanished after saving')
@@ -674,10 +691,16 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     const removed = await db.run('DELETE FROM market_mcps WHERE tenant_id = $1 AND id = $2', [tenantId, id])
     if (removed === 0) throw new HttpError(404, 'mcp_not_found')
     await db.run('DELETE FROM mcp_subscriptions WHERE tenant_id = $1 AND mcp_id = $2', [tenantId, id])
+    await db.run("DELETE FROM quotas WHERE tenant_id = $1 AND target_type = 'mcp' AND target_id = $2", [tenantId, id])
   }
 
   async function subscribedMcps(userId: string): Promise<Set<string>> {
     return new Set((await db.all<{ mcp_id: string }>('SELECT mcp_id FROM mcp_subscriptions WHERE tenant_id = $1 AND user_id = $2', [tenantId, userId])).map(row => row.mcp_id))
+  }
+
+  async function isSubscribedMcp(userId: string, mcpId: string): Promise<boolean> {
+    const row = await db.get<{ ok: number }>('SELECT 1 AS ok FROM mcp_subscriptions WHERE tenant_id = $1 AND user_id = $2 AND mcp_id = $3', [tenantId, userId, mcpId])
+    return row !== undefined
   }
 
   async function mcpsForClient(userId: string) {
@@ -718,6 +741,7 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
       skills: library.map(item => ({ name: item.id, files: item.files })),
       mcp: mcpLibrary.filter(item => item.distribution === 'everyone' || mineMcp.has(item.id)).map(item => item.config),
       mcpById: new Map(mcpLibrary.map(item => [item.id, item.config])),
+      proxiedMcpIds: new Set(mcpLibrary.filter(item => item.proxy && item.config.transport === 'streamable-http').map(item => item.id)),
     }
   }
 
@@ -726,7 +750,7 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     plugins, plugin, approve, update, block, remove,
     tokenUser, indexUrl, index,
     skills, skill, saveSkill, deleteSkill, skillsForClient, subscribe, subscribers,
-    mcps, mcp, saveMcp, deleteMcp, mcpsForClient, subscribeMcp, mcpSubscribers, sealMcpConfigsAtRest,
+    mcps, mcp, saveMcp, deleteMcp, mcpsForClient, subscribeMcp, mcpSubscribers, isSubscribedMcp, sealMcpConfigsAtRest,
     forPerson,
   }
 }

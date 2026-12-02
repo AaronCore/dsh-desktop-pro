@@ -8,6 +8,14 @@ import { orgTreePopover } from './org-tree.js'
 const RANGES = [['1', t('今天')], ['7', t('7 天')], ['30', t('30 天')], ['90', t('90 天')]]
 const MEASURES = { cost: t('费用'), tokens: 'Token', requests: t('请求') }
 
+export function usageNavTabs(active) {
+  return tabs([
+    { id: 'usage', label: t('模型用量'), href: '#/usage' },
+    { id: 'mcp', label: t('MCP 用量'), href: '#/usage/mcp' },
+    { id: 'quotas', label: t('额度管控'), href: '#/quotas' },
+  ], active)
+}
+
 /** The usage filter from the page's query: range plus optional person, department and model. */
 export function usageQuery(ctx) {
   const range = RANGES.some(([value]) => value === ctx.query.get('range')) ? ctx.query.get('range') : '30'
@@ -18,10 +26,7 @@ export function usageQuery(ctx) {
 }
 
 export async function render(ctx) {
-  const usageTabs = tabs([
-    { id: 'usage', label: t('用量分析'), href: '#/usage' },
-    { id: 'quotas', label: t('额度管控'), href: '#/quotas' },
-  ], 'usage')
+  const usageTabs = usageNavTabs('usage')
 
   if (ctx.me.gateway !== 'direct') {
     ctx.render([{ label: t('用量与额度') }], [
@@ -195,5 +200,182 @@ async function requestsPanel(ctx, params, people, modelName) {
     title: t('请求明细'),
     flush: true,
     body: [h('div', { class: 'toolbar' }, tabs(STATUS_FILTERS.map(([value, label]) => ({ id: value, label, href: here(value) })), status)), host],
+  })
+}
+
+// ---------- MCP usage ----------
+
+const MCP_STATUS_FILTERS = [['', t('全部')], ['error', t('失败')], ['refused', t('被拦截')]]
+const MCP_ERROR_TEXT = {
+  mcp_not_allowed: t('无权调用该 MCP'),
+  mcp_disabled: t('MCP 服务已禁用'),
+  quota_exceeded: t('调用次数额度已用完'),
+  upstream_unreachable: t('连不上上游'),
+  stream_interrupted: t('输出中断'),
+  tool_error: t('工具返回错误'),
+  metering_unavailable: t('计量服务暂不可用'),
+}
+
+function mcpUsageQuery(ctx) {
+  const range = RANGES.some(([value]) => value === ctx.query.get('range')) ? ctx.query.get('range') : '30'
+  const to = ctx.me.today
+  const params = new URLSearchParams({ from: shiftDay(to, -(Number(range) - 1)), to })
+  for (const key of ['user', 'department', 'mcp']) if (ctx.query.get(key)) params.set(key, ctx.query.get(key))
+  return { range, params }
+}
+
+export async function renderMcp(ctx) {
+  const usageTabs = usageNavTabs('mcp')
+  if (ctx.me.gateway !== 'direct') {
+    ctx.render([{ label: t('用量与额度') }], [
+      pageHead({ title: t('用量与额度') }),
+      usageTabs,
+      panel({ body: empty({ iconName: 'chart', title: t('用量来自内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）并开启 MCP 网关代理后，工具调用次数、耗时与成功率会记录在这里'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) }),
+    ])
+    return
+  }
+  const { range, params } = mcpUsageQuery(ctx)
+  const [summary, users, departments, mcps] = await Promise.all([
+    api('GET', '/admin/api/usage/mcp/summary?' + params), api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/mcps'),
+  ])
+  const people = new Map(users.map(user => [user.id, user]))
+  const deptName = new Map(departments.map(dep => [dep.id, dep.name]))
+  const mcpTitle = new Map(mcps.map(item => [item.id, item.title]))
+  const totals = summary.totals
+  const here = (changes) => {
+    const next = new URLSearchParams(ctx.query)
+    for (const [key, value] of Object.entries(changes)) { if (value === '' || value === null) next.delete(key); else next.set(key, value) }
+    return '#/usage/mcp' + (next.toString() ? '?' + next : '')
+  }
+  const go = (changes) => { location.hash = here(changes) }
+  const breakdown = ['mcp', 'tool', 'user', 'department'].includes(ctx.query.get('by')) ? ctx.query.get('by') : 'mcp'
+  const filtered = ['user', 'department', 'mcp'].some(key => ctx.query.get(key))
+  const orgFilterValue = ctx.query.get('user')
+    ? { type: 'user', id: ctx.query.get('user') }
+    : ctx.query.get('department')
+      ? { type: 'department', id: ctx.query.get('department') }
+      : { type: 'tenant', id: '' }
+
+  const filters = h('div', { class: 'filters' },
+    h('div', { class: 'segmented', role: 'group', 'aria-label': t('时间范围') }, RANGES.map(([value, label]) => h('a', { href: here({ range: value }), class: value === range ? 'active' : null, 'aria-current': value === range ? 'true' : null }, label))),
+    orgTreePopover({
+      orgName: orgDisplayName(ctx.me.organization.name),
+      departments,
+      users,
+      value: orgFilterValue,
+      onSelect: (item) => {
+        if (item.type === 'department') go({ department: item.id, user: '' })
+        else if (item.type === 'user') go({ user: item.id, department: '' })
+        else go({ department: '', user: '' })
+      },
+    }),
+    select([['', t('全部 MCP')], ...[...new Set([...mcps.map(item => item.id), ...summary.byMcp.map(row => row.key)])].filter(Boolean).map(id => [id, mcpTitle.get(id) ?? id])], ctx.query.get('mcp') ?? '', (value) => go({ mcp: value }), 'MCP'),
+    filtered && h('a', { class: 'btn ghost small', href: here({ user: '', department: '', mcp: '' }) }, icon('x'), t('清除筛选')),
+    h('span', { class: 'spacer' }),
+    h('span', { class: 'faint' }, summary.from === summary.to ? summary.to : summary.from + ' — ' + summary.to))
+
+  const kpi = (label, value, sub, tone) => h('div', { class: 'kpi' + (tone ? ' ' + tone : '') }, h('div', { class: 'kpi-label' }, label), h('div', { class: 'kpi-value' }, value), sub && h('div', { class: 'kpi-sub' }, sub))
+  const kpis = h('div', { class: 'kpis' },
+    kpi(t('工具调用'), full(totals.calls), tf('成功率 {p}', { p: percent(totals.ok, totals.calls) })),
+    kpi(t('平均耗时'), duration(totals.avgDurationMs), 'P50 ' + duration(totals.p50DurationMs) + ' / P95 ' + duration(totals.p95DurationMs)),
+    kpi(t('活跃成员'), full(totals.people), totals.ok > 0 ? tf('成功 {n} 次', { n: full(totals.ok) }) : t('暂无成功调用')),
+    kpi(t('失败 / 拦截'), full(totals.errors) + ' / ' + full(totals.refused), totals.refused > 0 ? tf('含限额或权限拦截 {n} 次', { n: full(totals.refused) }) : t('无失败或拦截'), totals.errors + totals.refused > 0 ? 'warn' : ''))
+
+  const breakdownRows = { mcp: summary.byMcp, tool: summary.byTool, user: summary.byUser, department: summary.byDepartment }[breakdown]
+  const nameOf = (row) => {
+    if (breakdown === 'mcp') return h('a', { href: here({ mcp: row.key }) }, h('div', { class: 'cell-title' }, mcpTitle.get(row.key) ?? row.key), mcpTitle.has(row.key) && h('div', { class: 'cell-sub mono' }, row.key))
+    if (breakdown === 'tool') return h('div', {}, h('div', { class: 'cell-title mono' }, row.toolName), h('div', { class: 'cell-sub' }, mcpTitle.get(row.mcpId) ?? row.mcpId))
+    if (breakdown === 'user') return h('a', { href: '#/members/' + row.key }, people.get(row.key)?.name ?? row.key)
+    return row.key === null ? h('span', { class: 'faint' }, t('未分配部门')) : h('a', { href: here({ department: row.key }) }, deptName.get(row.key) ?? row.key)
+  }
+
+  ctx.render([{ label: t('用量与额度'), href: '#/usage' }, { label: t('MCP 用量') }], [
+    pageHead({
+      title: t('用量与额度'),
+      actions: [h('a', { class: 'btn', href: '/admin/api/usage/mcp/export?' + params, download: '' }, icon('download'), t('导出 CSV'))],
+    }),
+    usageTabs,
+    filters,
+    totals.calls === 0
+      ? panel({ body: empty({ iconName: 'chart', title: t('暂无 MCP 调用记录'), text: t('在「MCP 库」中为远程 Streamable HTTP MCP 开启网关代理后，工具调用记录会显示在这里'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) })
+      : [
+        kpis,
+        panel({ title: t('调用趋势'), body: mcpTrendChart(summary) }),
+        panel({
+          title: t('分布'),
+          flush: true,
+          body: [
+            h('div', { class: 'toolbar' }, tabs([
+              { id: 'mcp', label: t('按 MCP'), href: here({ by: 'mcp' }) },
+              { id: 'tool', label: t('按工具'), href: here({ by: 'tool' }) },
+              { id: 'user', label: t('按成员'), href: here({ by: 'user' }) },
+              { id: 'department', label: t('按部门'), href: here({ by: 'department' }) },
+            ], breakdown)),
+            table([
+              { label: { mcp: 'MCP', tool: t('工具'), user: t('成员'), department: t('部门') }[breakdown], cell: nameOf },
+              { label: t('调用次数'), className: 'num', cell: row => full(row.calls) },
+              { label: t('成功率'), className: 'num', cell: row => percent(row.ok, row.calls) },
+              { label: t('失败 / 拦截'), className: 'num', cell: row => (row.errors + row.refused > 0 ? h('span', { class: 'bad-text' }, full(row.errors) + ' / ' + full(row.refused)) : h('span', { class: 'faint' }, '0 / 0')) },
+              { label: t('平均耗时'), className: 'num', cell: row => duration(row.avgDurationMs) },
+              { label: t('占比'), cell: row => shareBar(row.calls, totals.calls, percent(row.calls, totals.calls)) },
+            ], breakdownRows.slice(0, 20)),
+          ],
+        }),
+        await mcpRequestsPanel(ctx, params, people, mcpTitle),
+      ],
+  ])
+}
+
+function mcpTrendChart(summary) {
+  const byDay = new Map(summary.series.map(row => [row.key, row]))
+  const days = []
+  for (let day = summary.from; day <= summary.to; day = shiftDay(day, 1)) days.push(day)
+  const max = Math.max(1, ...days.map(day => byDay.get(day)?.calls ?? 0))
+  const formatAxis = (v) => full(Math.round(v)) + ' ' + t('次')
+  const columns = days.map(day => {
+    const row = byDay.get(day)
+    const bar = h('span', { class: 'chart-bar' })
+    bar.style.height = ((row?.calls ?? 0) / max * 100) + '%'
+    return h('div', { class: 'chart-col', title: day + '\n' + t('调用次数') + ' ' + full(row?.calls ?? 0) + '\n' + t('成功') + ' ' + full(row?.ok ?? 0) }, bar)
+  })
+  const ticks = days.length <= 1 ? days : [days[0], days[Math.floor((days.length - 1) / 2)], days[days.length - 1]]
+  return h('div', { class: 'chart', role: 'img', 'aria-label': t('每日 MCP 调用趋势') },
+    h('div', { class: 'chart-scale' }, h('span', {}, formatAxis(max)), h('span', {}, formatAxis(max / 2)), h('span', {}, '0')),
+    h('div', { class: 'chart-plot' }, h('div', { class: 'chart-grid' }, h('i'), h('i'), h('i')), h('div', { class: 'chart-cols' }, columns)),
+    h('div', { class: 'chart-axis' }, ticks.map(day => h('span', {}, day.slice(5)))))
+}
+
+async function mcpRequestsPanel(ctx, params, people, mcpTitle) {
+  const status = MCP_STATUS_FILTERS.some(([value]) => value === ctx.query.get('status')) ? ctx.query.get('status') ?? '' : ''
+  const query = new URLSearchParams(params)
+  if (status) query.set('status', status)
+  query.set('limit', '12')
+  const rows = await api('GET', '/admin/api/usage/mcp/requests?' + query)
+  const host = h('div')
+  const here = (value) => { const next = new URLSearchParams(ctx.query); if (value) next.set('status', value); else next.delete('status'); return '#/usage/mcp?' + next }
+  const columns = [
+    { label: t('时间'), cell: row => timeCell(row.started_at) },
+    { label: t('成员'), cell: row => h('a', { href: '#/members/' + row.user_id }, people.get(row.user_id)?.name ?? row.user_id) },
+    { label: 'MCP', cell: row => h('div', {},
+      h('div', { class: 'cell-title' }, mcpTitle.get(row.mcp_id) ?? row.mcp_id),
+      mcpTitle.has(row.mcp_id) && h('div', { class: 'cell-sub mono' }, row.mcp_id)) },
+    { label: t('工具'), cell: row => row.tool_name ? h('span', { class: 'mono' }, row.tool_name) : h('span', { class: 'faint' }, row.method) },
+    { label: t('耗时'), className: 'num', cell: row => row.status === 'refused' ? '—' : duration(row.duration_ms) },
+    { label: t('结果'), cell: row => row.status === 'ok' ? h('span', { class: 'faint' }, t('成功')) : h('div', {}, badge(row.status === 'refused' ? t('被拦截') : t('失败'), row.status === 'refused' ? 'warn' : 'bad'), h('div', { class: 'cell-sub' }, MCP_ERROR_TEXT[row.error] ?? row.error ?? 'HTTP ' + row.http_status)) },
+  ]
+  let last = rows.at(-1)?.started_at
+  const more = button(t('加载更多'), { kind: 'small', onclick: async () => {
+    more.disabled = true
+    const next = await api('GET', '/admin/api/usage/mcp/requests?' + query + '&before=' + last)
+    rows.push(...next)
+    last = rows.at(-1)?.started_at
+    draw(next.length === 12)
+  } })
+  const draw = (hasMore) => host.replaceChildren(...[table(columns, rows, { emptyState: empty({ iconName: 'check', title: t('没有符合条件的调用') }) }), hasMore && h('div', { class: 'panel-more' }, more)].filter(Boolean))
+  draw(rows.length === 12)
+  return panel({
+    title: t('调用明细'),
+    flush: true,
+    body: [h('div', { class: 'toolbar' }, tabs(MCP_STATUS_FILTERS.map(([value, label]) => ({ id: value, label, href: here(value) })), status)), host],
   })
 }

@@ -8,7 +8,7 @@ import {
 } from './ui.js'
 import { buildOrgTree, openFloatingMenu, orgTreePicker } from './org-tree.js'
 import { compact, full, meter, percent, PERIOD_LABEL, quotaAmount, shareBar, shiftDay, yuan } from './format.js'
-import { quotaDialog, resetText, scopeName } from './page-quotas.js'
+import { quotaDialog, quotaTargetLabel, resetText, scopeName } from './page-quotas.js'
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 const roleBadge = (role) => badge(ROLE_LABEL[role] ?? role, 'plain')
@@ -32,12 +32,14 @@ const UNASSIGNED_NODE = '__unassigned__'
 const MAX_INLINE_LEAVES = 50
 
 export async function renderList(ctx) {
-  const [users, departments, devices, identityInfo, profiles, bindings, quotas, catalog] = await Promise.all([
+  const [users, departments, devices, identityInfo, profiles, bindings, quotas, catalog, mcps] = await Promise.all([
     api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/devices'),
     api('GET', '/admin/api/identity').catch(() => null), api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'),
     ctx.me.gateway === 'direct' ? api('GET', '/admin/api/quotas').catch(() => []) : Promise.resolve([]),
     ctx.me.gateway === 'direct' ? api('GET', '/admin/api/catalog').catch(() => ({ models: [] })) : Promise.resolve({ models: [] }),
+    ctx.me.gateway === 'direct' ? api('GET', '/admin/api/mcps').catch(() => []) : Promise.resolve([]),
   ])
+  const mcpName = new Map(mcps.map(item => [item.id, item.title]))
   const tree = buildOrgTree(departments, users, { onlyActive: false })
   const activeTree = buildOrgTree(departments, users, { onlyActive: true })
   const path = tree.deptPath
@@ -178,7 +180,7 @@ export async function renderList(ctx) {
       items.push({
         label: depLimits.length > 0 ? t('编辑额度') : t('设置额度'),
         iconName: 'gauge',
-        onclick: () => quotaDialog(ctx, { users, departments, catalog }, depLimits[0], { scopeType: 'department', scopeId: dep.id }),
+        onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, depLimits[0], { scopeType: 'department', scopeId: dep.id }),
       })
     }
     openFloatingMenu(anchor, items)
@@ -369,11 +371,11 @@ export async function renderList(ctx) {
           type: 'button',
           class: 'badge-btn',
           title: t('编辑部门额度'),
-          onclick: () => writable && quotaDialog(ctx, { users, departments, catalog }, q, { scopeType: 'department', scopeId: dep.id }),
-        }, badge(PERIOD_LABEL[q.period] + ' ' + quotaAmount(q.metric, q.amount), 'plain')))),
+          onclick: () => writable && quotaDialog(ctx, { users, departments, catalog, mcps }, q, { scopeType: 'department', scopeId: dep.id }),
+        }, badge((q.targetType === 'mcp' ? quotaTargetLabel(q, mcpName) + ' · ' : '') + PERIOD_LABEL[q.period] + ' ' + quotaAmount(q.metric, q.amount), 'plain')))),
       writable && h('div', { class: 'org-context-actions' },
         button(t('分配场景包'), { kind: 'small', iconName: 'layers', onclick: () => assignTargetProfilesDialog(ctx, { targetType: 'department', targetId: dep.id, targetName: dep.name }) }),
-        ctx.me.gateway === 'direct' && button(depLimits.length > 0 ? t('编辑额度') : t('设置额度'), { kind: 'small', iconName: 'gauge', onclick: () => quotaDialog(ctx, { users, departments, catalog }, depLimits[0], { scopeType: 'department', scopeId: dep.id }) }),
+        ctx.me.gateway === 'direct' && button(depLimits.length > 0 ? t('编辑额度') : t('设置额度'), { kind: 'small', iconName: 'gauge', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, depLimits[0], { scopeType: 'department', scopeId: dep.id }) }),
         button(t('新建子部门'), { kind: 'small', iconName: 'plus', onclick: () => departmentDialog(ctx, dep) }))))
   }
 
@@ -833,11 +835,12 @@ export async function renderDetail(ctx, id, tab = 'config') {
 /** Thirty days of one person's usage, their top models, and every limit that covers them. */
 async function loadMemberUsage(ctx, person, departments) {
   const to = ctx.me.today
-  const [summary, status, catalog, users] = await Promise.all([
+  const [summary, status, catalog, users, mcps] = await Promise.all([
     api('GET', '/admin/api/usage/summary?' + new URLSearchParams({ from: shiftDay(to, -29), to, user: person.id })),
-    api('GET', '/admin/api/users/' + person.id + '/quotas'), api('GET', '/admin/api/catalog'), api('GET', '/admin/api/users'),
+    api('GET', '/admin/api/users/' + person.id + '/quotas'), api('GET', '/admin/api/catalog'), api('GET', '/admin/api/users'), api('GET', '/admin/api/mcps'),
   ])
   const modelName = new Map(catalog.models.map(model => [model.id, model.name]))
+  const mcpName = new Map(mcps.map(item => [item.id, item.title]))
   const people = new Map(users.map(user => [user.id, user]))
   const deptName = new Map(departments.map(dep => [dep.id, dep.name]))
   const totals = summary.totals
@@ -865,15 +868,15 @@ async function loadMemberUsage(ctx, person, departments) {
   const quotaPanel = panel({
     title: t('生效的额度'),
     actions: ctx.canWrite()
-      ? [button(t('给他单独设额度'), { kind: 'small', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog }, undefined, { scopeType: 'user', scopeId: person.id }) })]
+      ? [button(t('给他单独设额度'), { kind: 'small', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, undefined, { scopeType: 'user', scopeId: person.id }) })]
       : [],
     body: status.length === 0
       ? h('p', { class: 'muted' }, t('没有额度限制他的用量。'))
       : h('ul', { class: 'quota-lines' }, status.map(item => h('li', {},
-        h('div', { class: 'quota-head' }, h('span', {}, scopeName(item.quota, people, deptName) + ' / ' + PERIOD_LABEL[item.quota.period] + ' ' + quotaAmount(item.quota.metric, item.quota.amount)),
+        h('div', { class: 'quota-head' }, h('span', { class: 'title-line' }, badge(quotaTargetLabel(item.quota, mcpName), item.quota.targetType === 'mcp' ? 'ok' : 'plain'), h('span', {}, scopeName(item.quota, people, deptName) + ' / ' + PERIOD_LABEL[item.quota.period] + ' ' + quotaAmount(item.quota.metric, item.quota.amount))),
           h('span', { class: 'title-line' },
             h('span', { class: item.spent ? 'bad-text' : 'faint' }, item.spent ? (item.quota.action === 'fallback' ? tf('已用完，改用 {m}', { m: modelName.get(item.quota.fallbackModel) ?? item.quota.fallbackModel }) : t('已用完')) : quotaAmount(item.quota.metric, item.used)),
-            ctx.canWrite() && item.quota.scopeType === 'user' && button(t('编辑'), { kind: 'small ghost', onclick: () => quotaDialog(ctx, { users, departments, catalog }, item.quota, { scopeType: 'user', scopeId: person.id }) }))),
+            ctx.canWrite() && item.quota.scopeType === 'user' && button(t('编辑'), { kind: 'small ghost', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, item.quota, { scopeType: 'user', scopeId: person.id }) }))),
         meter(item.used, item.quota.amount),
         h('div', { class: 'cell-sub' }, resetText(item.reset))))),
   })
@@ -958,11 +961,13 @@ export function summarizeState(state, memberId = '') {
 // ---------- departments ----------
 
 export async function renderDepartments(ctx) {
-  const [departments, users, bindings, profiles, quotas, catalog] = await Promise.all([
+  const [departments, users, bindings, profiles, quotas, catalog, mcps] = await Promise.all([
     api('GET', '/admin/api/departments'), api('GET', '/admin/api/users'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/profiles'),
     ctx.me.gateway === 'direct' ? api('GET', '/admin/api/quotas').catch(() => []) : Promise.resolve([]),
     ctx.me.gateway === 'direct' ? api('GET', '/admin/api/catalog').catch(() => ({ models: [] })) : Promise.resolve({ models: [] }),
+    ctx.me.gateway === 'direct' ? api('GET', '/admin/api/mcps').catch(() => []) : Promise.resolve([]),
   ])
+  const mcpName = new Map(mcps.map(item => [item.id, item.title]))
   const tree = buildOrgTree(departments, users, { onlyActive: true })
   const profileById = new Map(profiles.map(profile => [profile.id, profile]))
   const deptProfiles = new Map()
@@ -1014,12 +1019,12 @@ export async function renderDepartments(ctx) {
           bound.length > 0 && h('span', { class: 'tree-badges' }, bound.map(profile => h('a', { class: 'badge plain', href: '#/profiles/' + profile.id }, profile.name))),
           depLimits.length > 0 && h('span', { class: 'tree-badges' }, depLimits.map(q => h('button', {
             type: 'button', class: 'badge-btn', title: t('编辑部门额度'),
-            onclick: () => writable && quotaDialog(ctx, { users, departments, catalog }, q, { scopeType: 'department', scopeId: dep.id }),
-          }, badge(PERIOD_LABEL[q.period] + ' ' + quotaAmount(q.metric, q.amount), 'plain')))),
+            onclick: () => writable && quotaDialog(ctx, { users, departments, catalog, mcps }, q, { scopeType: 'department', scopeId: dep.id }),
+          }, badge((q.targetType === 'mcp' ? quotaTargetLabel(q, mcpName) + ' · ' : '') + PERIOD_LABEL[q.period] + ' ' + quotaAmount(q.metric, q.amount), 'plain')))),
           h('span', { class: 'count' }, tf('{n} 人', { n: tree.totalUserCount(dep.id) })),
           writable && h('span', { class: 'tree-actions' },
             button(t('场景包'), { kind: 'ghost small', iconName: 'layers', title: tf('为「{name}」分配场景包', { name: dep.name }), onclick: () => assignTargetProfilesDialog(ctx, { targetType: 'department', targetId: dep.id, targetName: dep.name }) }),
-            ctx.me.gateway === 'direct' && button(depLimits.length > 0 ? t('编辑额度') : t('设置额度'), { kind: 'ghost small', iconName: 'gauge', title: tf('为「{name}」设置部门额度', { name: dep.name }), onclick: () => quotaDialog(ctx, { users, departments, catalog }, depLimits[0], { scopeType: 'department', scopeId: dep.id }) }),
+            ctx.me.gateway === 'direct' && button(depLimits.length > 0 ? t('编辑额度') : t('设置额度'), { kind: 'ghost small', iconName: 'gauge', title: tf('为「{name}」设置部门额度', { name: dep.name }), onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, depLimits[0], { scopeType: 'department', scopeId: dep.id }) }),
             button('', { kind: 'ghost icon-only small', iconName: 'plus', title: tf('在「{name}」下新建部门', { name: dep.name }), onclick: () => departmentDialog(ctx, dep) }))))
 
         if (hasChildren && isExpanded) {

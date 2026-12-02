@@ -36,7 +36,7 @@ const NAV = [
   { group: t('组织与管控'), items: [
     { href: '#/members', match: ['#/members', '#/departments', '#/identity'], label: t('成员与组织'), icon: 'people', count: () => counts.members },
     { href: '#/devices', match: ['#/devices', '#/distribution'], label: t('设备与接入'), icon: 'device', count: () => counts.devices },
-    { href: '#/usage', match: ['#/usage', '#/quotas'], label: t('用量与额度'), icon: 'chart' },
+    { href: '#/usage', match: ['#/usage', '#/usage/mcp', '#/quotas'], label: t('用量与额度'), icon: 'chart' },
     { href: '#/audit', label: t('审计日志'), icon: 'shield' },
   ] },
 ]
@@ -51,6 +51,7 @@ const ROUTES = [
   [/^#\/profiles\/([^/]+)(?:\/([a-z-]+))?$/, profiles.renderDetail],
   [/^#\/models$/, models.render],
   [/^#\/usage$/, usage.render],
+  [/^#\/usage\/mcp$/, usage.renderMcp],
   [/^#\/quotas$/, quotas.render],
   [/^#\/market$/, (ctx) => market.render(ctx, 'approved')],
   [/^#\/market\/(blocked|sources)$/, market.render],
@@ -137,7 +138,10 @@ function shell(crumbs, content) {
     event.stopPropagation()
     if (menuHost.firstChild) { dismissMenu(false); return }
     const menu = h('div', { class: 'menu', role: 'menu' },
-      h('div', { class: 'menu-head' }, h('div', { class: 'cell-title' }, displayName()), h('div', { class: 'cell-sub' }, ROLE_LABEL[me.role] ?? me.role)),
+      h('div', { class: 'menu-head' },
+        h('div', { class: 'cell-title' }, displayName()),
+        h('div', { class: 'cell-sub' }, ROLE_LABEL[me.role] ?? me.role),
+        me.serverVersion && h('div', { class: 'cell-sub mono' }, 'Console v' + me.serverVersion)),
       ctx.canWrite() && h('button', { role: 'menuitem', onclick: () => { dismissMenu(false); void editOrganizationDialog() } }, icon('edit'), t('编辑组织名称')),
       h('a', { href: '#/distribution', role: 'menuitem', onclick: () => dismissMenu(false) }, icon('download'), t('员工接入')),
       h('a', { href: DOCS_ENTERPRISE_URL(), target: '_blank', rel: 'noreferrer', role: 'menuitem', onclick: () => dismissMenu(false) }, icon('book'), t('部署指南')),

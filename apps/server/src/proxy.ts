@@ -44,28 +44,31 @@ function openAiError(res: ServerResponse, status: number, type: string, message:
 }
 
 /** A short name for what sent the request: the first product in its User-Agent. */
-function clientName(userAgent: string | undefined): string | null {
+export function clientName(userAgent: string | undefined): string | null {
   const first = (userAgent ?? '').trim().split(/\s+/)[0] ?? ''
   return first === '' ? null : first.slice(0, 60)
 }
 
-const PERIOD_TEXT: Record<string, string> = { minute: 'per minute', '5h': 'per 5 hours', day: 'per day', week: 'per week', month: 'per month' }
+export const PERIOD_TEXT: Record<string, string> = { minute: 'per minute', '5h': 'per 5 hours', day: 'per day', week: 'per week', month: 'per month' }
+
+/** The person behind a device gateway key; undefined when the key, the device or the person is no longer active. */
+export async function authenticateDeviceKey(store: Store, ctx: Context): Promise<{ person: User; deviceId: string } | undefined> {
+  const key = bearer(ctx.req) ?? String(ctx.req.headers['x-api-key'] ?? '')
+  if (!key.startsWith('sk-dsh-')) return undefined
+  const row = await store.db.get<{ user_id: string; device_id: string | null; device_status: string | null }>(
+    'SELECT k.user_id AS user_id, k.device_id AS device_id, d.status AS device_status FROM proxy_keys k LEFT JOIN devices d ON d.id = k.device_id AND d.tenant_id = k.tenant_id WHERE k.key_hash = $1 AND k.tenant_id = $2',
+    [sha256(key), store.tenantId])
+  if (row === undefined || row.device_id === null || row.device_status !== 'active') return undefined
+  const found = await store.user(row.user_id)
+  return found?.status === 'active' ? { person: found, deviceId: row.device_id } : undefined
+}
 
 export function installProxy(router: Router, store: Store, config: ServerConfig, fetchImpl: typeof fetch, metering: Metering): void {
   const gateway = config.gateway
   if (gateway.kind !== 'direct') return
 
   /** The person behind a device key; nobody when the key, the device or the person is no longer good. */
-  async function caller(ctx: Context): Promise<{ person: User; deviceId: string } | undefined> {
-    const key = bearer(ctx.req) ?? String(ctx.req.headers['x-api-key'] ?? '')
-    if (!key.startsWith('sk-dsh-')) return undefined
-    const row = await store.db.get<{ user_id: string; device_id: string | null; device_status: string | null }>(
-      'SELECT k.user_id AS user_id, k.device_id AS device_id, d.status AS device_status FROM proxy_keys k LEFT JOIN devices d ON d.id = k.device_id AND d.tenant_id = k.tenant_id WHERE k.key_hash = $1 AND k.tenant_id = $2',
-      [sha256(key), store.tenantId])
-    if (row === undefined || row.device_id === null || row.device_status !== 'active') return undefined
-    const found = await store.user(row.user_id)
-    return found?.status === 'active' ? { person: found, deviceId: row.device_id } : undefined
-  }
+  const caller = (ctx: Context) => authenticateDeviceKey(store, ctx)
 
   /** Requests each person has in flight. */
   const inFlight = new Map<string, number>()

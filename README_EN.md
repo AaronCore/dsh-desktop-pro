@@ -24,7 +24,7 @@ The client loads the official Web UI, and the installer includes a pinned versio
 It is one installer. On a machine without an organisation configuration, the client behaves exactly as for personal use.
 
 > [!NOTE]
-> Organisation features are generally available starting with 0.7.0; keep the client and management server upgraded together for protocol compatibility. See the [roadmap](docs/roadmap.md) (in Chinese) for upcoming plans.
+> Organisation features are generally available starting with 0.7.0. The management console & server are versioned and released independently (`console-v*`) from the desktop client (`v*`); see the [Console & Server README](apps/console/README.md) and [Console CHANGELOG](apps/console/CHANGELOG.md) (in Chinese). See the [roadmap](docs/roadmap.md) (in Chinese) for upcoming plans.
 
 ## Download
 
@@ -97,17 +97,17 @@ Connection modes, data directories and updates are covered in the [user guide](d
 - The console shows whether each device runs the current configuration, and which devices failed and why.
 - When IT allows it, employees can switch between organisation mode and personal mode. Organisation mode uses a separate data directory, so personal data is unaffected.
 
-### Models, usage and limits
+### Models, MCP gateway, usage and limits
 
-- The server's built-in model gateway connects to any OpenAI-compatible API, with as many upstreams as you need; LiteLLM can be used instead.
-- The real key for the company's model service stays on the server; employees' machines hold only their own keys.
-- Requests, tokens and cost by member, department and model, with a request log you can export for finance.
-- Cost or token limits for the company, departments and people; when one is used up, requests are refused or continue on a cheaper model.
+- The server's built-in model gateway connects to any OpenAI-compatible API, with as many upstreams as you need (or LiteLLM), and also proxies remote Streamable HTTP MCP servers so upstream MCP tokens never leave the server.
+- The real keys for company models and proxied MCP servers stay on the server; employees' machines hold only their own per-device gateway keys.
+- Requests, tokens, cost, and MCP tool-call counts/latency by member, department, model, and MCP/tool, with CSV export for finance.
+- Cost, token, or MCP tool-call limits for the company, departments, and people; when one is used up, requests are refused (with clear guidance for the model) or continue on a cheaper model.
 
-### Plugin market and skill library
+### Plugin market, skill library and MCP library
 
 - Plugins IT has reviewed go into the company plugin market at a pinned version and appear first on people's Discover page; a risky plugin can be blocked, which removes it from every computer.
-- A skill library for the company's skills: install one for everyone, or let people choose in the client.
+- A shared library for company skills and MCP servers: install for everyone, or let people choose in the client.
 
 ### Security and audit
 
@@ -116,7 +116,7 @@ Connection modes, data directories and updates are covered in the [user guide](d
 - Each audit record is chained to the previous one, so edited or deleted records can be detected.
 - Configuration sent to clients is signed and verified before it is applied.
 
-The console is available in Chinese and English. For deployment steps see the [enterprise deployment guide](docs/enterprise.md).
+The console is available in Chinese and English. See the [Console & Server README](apps/console/README.md) (in Chinese) for an illustrated tour, and the [enterprise deployment guide](docs/enterprise.md) for deployment steps.
 
 ## Status and roadmap
 
@@ -127,6 +127,7 @@ The [roadmap](docs/roadmap.md) (in Chinese) lists what each step must meet; the 
 
 ## Documentation
 
+- [Console & Server README](apps/console/README.md) (in Chinese): illustrated overview of console features, MCP proxy, unified quotas, and independent [Console CHANGELOG](apps/console/CHANGELOG.md).
 - [User guide](docs/user-guide.md): connection modes, data and security, background operation and updates, the bundled runtime, the preset plugin subscription.
 - [Enterprise deployment guide](docs/enterprise.md): file mode, server deployment, the model gateway, the console and SSO.
 - [Desktop client architecture](docs/desktop-client-architecture.md): process model, trust boundary and design decisions.

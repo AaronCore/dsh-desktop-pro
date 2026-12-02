@@ -27,6 +27,7 @@ import type { ServerConfig } from './config.ts'
 import { sha256, type Sealer } from './crypto.ts'
 import type { GatewayAdapter } from './gateway.ts'
 import { MCP_SECRET_MASK, type Market } from './market.ts'
+import { MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import type { Store, User } from './store.ts'
 
 /** Reissue a gateway key this long before it expires. */
@@ -44,10 +45,11 @@ const MCP_SECRET_VALUE = [
   /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./,
 ]
 const EXACT_CREDENTIAL_TEMPLATE = /^\$\{credential:[A-Z][A-Z0-9_]{0,63}\}$/
+const CONTAINS_CREDENTIAL_TEMPLATE = /\$\{credential:[A-Z][A-Z0-9_]{0,63}\}/
 
 /** Headers/env often carry tokens, but names alone are not proof; recognise either a sensitive key or a secret-shaped value. */
 function looksLikeMcpSecret(key: string, value: string): boolean {
-  if (value === '' || EXACT_CREDENTIAL_TEMPLATE.test(value)) return false
+  if (value === '' || EXACT_CREDENTIAL_TEMPLATE.test(value) || CONTAINS_CREDENTIAL_TEMPLATE.test(value)) return false
   return MCP_SECRET_KEY.test(key) || MCP_SECRET_VALUE.some(pattern => pattern.test(value))
 }
 
@@ -110,6 +112,8 @@ interface Content {
   state: DesiredState
   /** Models routed through the organisation gateway; empty when no key is needed. */
   gatewayModels: string[]
+  /** Whether the device needs an organisation gateway key (LLM routes or proxied MCPs). */
+  needsGatewayKey: boolean
   fingerprint: string
 }
 
@@ -157,6 +161,30 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
     // document closed-world and would reject every setting if this optional key
     // were present, so the server strips the section for them per device.
     if (!includeMcp) delete merged.mcp
+    let hasProxiedMcp = false
+    if (merged.mcp !== undefined && fromMarket !== undefined && fromMarket.proxiedMcpIds.size > 0) {
+      const publicBase = config.publicUrl.replace(/\/$/, '')
+      const rewritten: ManagedMcpServer[] = []
+      for (const server of merged.mcp) {
+        if (fromMarket.proxiedMcpIds.has(server.name)) {
+          if (config.gateway.kind === 'direct' && server.transport === 'streamable-http') {
+            rewritten.push({
+              name: server.name,
+              transport: 'streamable-http',
+              url: publicBase + MCP_PROXY_PREFIX + '/' + encodeURIComponent(server.name),
+              headers: { Authorization: 'Bearer ${credential:' + config.gateway.credential + '}' },
+              ...server.enabled !== undefined && { enabled: server.enabled },
+            })
+            hasProxiedMcp = true
+          }
+          // Security invariant: never fall back to sending upstream URL/headers for proxied MCPs.
+          continue
+        }
+        rewritten.push(server)
+      }
+      if (rewritten.length > 0) merged.mcp = rewritten
+      else delete merged.mcp
+    }
     const state: DesiredState = {
       schema: DESIRED_STATE_SCHEMA,
       version: DESIRED_STATE_VERSION,
@@ -169,8 +197,9 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
     credentialiseMcpSecrets(state)
     const routes = Object.values(state.models?.providers ?? {}).filter(route => route.credential === config.gateway.credential)
     const gatewayModels = gateway === undefined ? [] : [...new Set(routes.flatMap(route => route.models.map(model => model.id)))]
+    const needsGatewayKey = gateway !== undefined && (gatewayModels.length > 0 || hasProxiedMcp)
     const result: Content = {
-      state, gatewayModels,
+      state, gatewayModels, needsGatewayKey,
       // Everything but the two fields that change without the configuration changing.
       fingerprint: sha256(canonicalJson({ ...state, revision: 0, issuedAt: '' })),
     }
@@ -204,14 +233,14 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
 
   /** A device's fingerprint: the person's configuration, and which key the device was given. */
   function deviceFingerprint(configuration: Content, key: { created_at: number } | undefined): string {
-    return sha256(configuration.fingerprint + '|' + (configuration.gatewayModels.length > 0 && key !== undefined ? String(key.created_at) : ''))
+    return sha256(configuration.fingerprint + '|' + (configuration.needsGatewayKey && key !== undefined ? String(key.created_at) : ''))
   }
 
   async function compose(person: User, deviceId?: string, capabilities: ComposeCapabilities = {}): Promise<DesiredState> {
     const configuration = await content(person, capabilities.mcp !== false)
     // A fresh object each time: the cached one must not pick up a device's key.
     const state: DesiredState = { ...configuration.state, issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }
-    if (configuration.gatewayModels.length > 0) {
+    if (configuration.needsGatewayKey) {
       // Deliver the key under the reference the routes name.
       state.credentials = { ...state.credentials, [config.gateway.credential]: deviceId === undefined ? PREVIEW_KEY : await deviceKey(person, deviceId, configuration.gatewayModels) }
     }

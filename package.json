@@ -68,6 +68,7 @@
     "check:enterprise": "node scripts/check-enterprise-reconcile.mjs",
     "check:server": "node scripts/check-server.mjs",
     "check:gateway": "node scripts/check-gateway.mjs",
+    "check:mcp-gateway": "node scripts/check-mcp-gateway.mjs",
     "check:market": "node scripts/check-market.mjs",
     "check:oidc": "node scripts/check-oidc.mjs",
     "check:directory": "node scripts/check-directory.mjs",

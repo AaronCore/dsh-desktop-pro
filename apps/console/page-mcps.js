@@ -221,23 +221,30 @@ export async function render(ctx) {
       body: cardGrid(list, item => resourceCard({
         leading: h('span', { class: 'plugin-icon letter' }, icon('plug')),
         title: item.title,
-        titleExtras: [badge(TRANSPORT_LABEL[item.config.transport] ?? item.config.transport, 'plain')],
+        titleExtras: [
+          badge(TRANSPORT_LABEL[item.config.transport] ?? item.config.transport, 'plain'),
+          item.proxy && badge(t('网关代理'), 'ok'),
+        ].filter(Boolean),
         subtitle: h('span', { class: 'mono' }, item.id),
         description: item.description,
         meta: [
           { label: t('接入配置'), value: endpointSummary(item.config), wide: true, mono: true },
+          item.proxy && { label: t('代理地址'), value: (ctx.me.mcpGatewayUrl ?? '/mcp') + '/' + encodeURIComponent(item.id), wide: true, mono: true },
           { label: t('下发方式'), value: badge(DISTRIBUTION[item.distribution].label, 'plain') },
           { label: t('已安装'), value: item.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: full(item.subscribers) }) },
           { label: t('场景包'), value: (usedIn.get(item.id)?.length ?? 0) === 0
             ? '—'
             : usedIn.get(item.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
           { label: t('更新'), value: [h('span', { class: 'num' }, 'v' + String(item.version)), lang === 'en' ? ', ' : '，', timeCell(item.updatedAt)] },
-        ],
-        actions: writable ? [
-          button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushMcpToProfile(item) }),
-          button(t('编辑'), { kind: 'small ghost', onclick: () => mcpDialog(ctx, { item }) }),
-          button(t('删除'), { kind: 'small ghost', onclick: () => remove(item) }),
-        ] : [],
+        ].filter(Boolean),
+        actions: [
+          item.proxy && h('a', { class: 'btn small ghost', href: '#/usage/mcp?mcp=' + encodeURIComponent(item.id) }, t('用量')),
+          ...(writable ? [
+            button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushMcpToProfile(item) }),
+            button(t('编辑'), { kind: 'small ghost', onclick: () => mcpDialog(ctx, { item }) }),
+            button(t('删除'), { kind: 'small ghost', onclick: () => remove(item) }),
+          ] : []),
+        ].filter(Boolean),
         onclick: writable ? () => mcpDialog(ctx, { item }) : undefined,
       }), {
         emptyState: empty({
@@ -394,6 +401,7 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
     envText: kvToText(srcConfig.env),
     cwd: srcConfig.cwd ?? '',
     enabled: srcConfig.enabled !== false,
+    proxy: item?.proxy === true,
   }
   const pristine = JSON.stringify(draft)
 
@@ -440,6 +448,7 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
           title: draft.title.trim() || id,
           description: draft.description,
           distribution: draft.distribution,
+          proxy: draft.transport === 'streamable-http' && draft.proxy,
           config,
         })
         toast(creating
@@ -458,10 +467,21 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
             field(t('名称'), h('input', { value: draft.title, placeholder: 'Context7', oninput: (e) => { draft.title = e.target.value } })),
             field('MCP ID', idInput, creating ? t('字母、数字、下划线或连字符，创建后不可修改') : null, idError)),
           field(t('简介'), h('input', { value: draft.description, placeholder: t('一句话说明用途'), oninput: (e) => { draft.description = e.target.value } })),
-          field(t('传输协议'), select([['streamable-http', t('Streamable HTTP（远程服务）')], ['stdio', t('Stdio（本地命令）')]], draft.transport, (v) => { draft.transport = v; draw() }, t('传输协议'))),
+          field(t('传输协议'), select([['streamable-http', t('Streamable HTTP（远程服务）')], ['stdio', t('Stdio（本地命令）')]], draft.transport, (v) => { draft.transport = v; if (v === 'stdio') draft.proxy = false; draw() }, t('传输协议'))),
           draft.transport === 'streamable-http' && [
             field(t('服务地址'), urlInput, null, urlError),
             field(t('请求头（可选）'), h('textarea', { rows: 2, class: 'mono', value: draft.headersText, placeholder: 'Authorization=Bearer sk-…', oninput: (e) => { draft.headersText = e.target.value } }), t('每行一条，格式为 Header=Value；密钥保存后只显示掩码，留作掩码表示不修改')),
+            field(t('网关代理'), h('label', { class: 'check' + (draft.proxy ? ' on' : '') },
+              h('input', {
+                type: 'checkbox',
+                checked: draft.proxy,
+                disabled: ctx.me.gateway !== 'direct',
+                onchange: (e) => { draft.proxy = e.target.checked; draw() },
+              }),
+              h('div', {},
+                h('div', { class: 'check-title' }, t('经内置网关代理（隐藏密钥并统计用量）')),
+                h('div', { class: 'check-desc' }, t('开启后，上游地址和 API Key 仅保存在服务端，员工端改用个人网关 Key 经服务端转发，支持实时权限校验、次数额度与用量统计')))),
+            ctx.me.gateway !== 'direct' ? t('仅内置网关模式（DSH_GATEWAY=direct）支持 MCP 网关代理') : null),
           ],
           draft.transport === 'stdio' && [
             h('div', { class: 'field-row' },

@@ -3,6 +3,7 @@
  * @module @dsh-desktop-pro/server/app
  */
 
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { extname, join, normalize, sep } from 'node:path'
@@ -29,6 +30,7 @@ import { migrate } from './migrations.ts'
 import { createMarket, MCP_SECRET_MASK, type LibraryMcp, type Market } from './market.ts'
 import { createMetering, localDay, type Metering } from './metering.ts'
 import { startRetention } from './retention.ts'
+import { installMcpProxy, MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
 import { createStore, ROLES, type Role, type Store, type User } from './store.ts'
 
@@ -79,6 +81,15 @@ function restoreMaskedMcpSecrets(input: Record<string, unknown>, current: Librar
 const CONSOLE_COOKIE = 'dsh_console'
 const AUTH_AUDIENCE_COOKIE = 'dsh_auth_aud'
 const LANG_COOKIE = 'dsh_lang'
+
+export const SERVER_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: unknown }
+    return typeof pkg.version === 'string' && pkg.version !== '' ? pkg.version : '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+})()
 
 export interface AppOptions {
   config: ServerConfig
@@ -560,7 +571,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.get('/admin/api/me', async (ctx) => {
     const me = await admin(ctx, false)
     const tenant = await store.tenant()
-    sendJson(ctx.res, 200, { ...me, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) })
+    sendJson(ctx.res, 200, { ...me, serverVersion: SERVER_VERSION, protocolVersion: PROTOCOL_VERSION, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, mcpGatewayUrl: config.publicUrl + MCP_PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) })
   })
   router.patch('/admin/api/organization', async (ctx) => {
     const me = await admin(ctx)
@@ -1047,6 +1058,49 @@ export async function createApp(options: AppOptions): Promise<App> {
     const before = Number(ctx.url.searchParams.get('before') ?? '')
     sendJson(ctx.res, 200, await metering.requests(await usageFilter(ctx), Number(ctx.url.searchParams.get('limit') ?? 50) || 50, Number.isFinite(before) && before > 0 ? before : undefined))
   })
+  async function mcpUsageFilter(ctx: Context): Promise<Parameters<Metering['mcpSummary']>[0]> {
+    const query = ctx.url.searchParams
+    const today = localDay(Date.now(), config.timeZone)
+    const to = DAY_PATTERN.test(query.get('to') ?? '') ? query.get('to') as string : today
+    const from = DAY_PATTERN.test(query.get('from') ?? '') ? query.get('from') as string : shiftDay(to, -29)
+    const filter: Parameters<Metering['mcpSummary']>[0] = { from: from <= to ? from : to, to }
+    if (query.get('user')) filter.userId = query.get('user') as string
+    if (query.get('department')) filter.departmentIds = await metering.subtree(query.get('department') as string)
+    if (query.get('mcp')) filter.mcpId = query.get('mcp') as string
+    if (query.get('tool')) filter.toolName = query.get('tool') as string
+    if (query.get('status')) filter.status = query.get('status') as string
+    return filter
+  }
+  router.get('/admin/api/usage/mcp/summary', async (ctx) => {
+    await admin(ctx, false)
+    sendJson(ctx.res, 200, await metering.mcpSummary(await mcpUsageFilter(ctx)))
+  })
+  router.get('/admin/api/usage/mcp/requests', async (ctx) => {
+    await admin(ctx, false)
+    const before = Number(ctx.url.searchParams.get('before') ?? '')
+    sendJson(ctx.res, 200, await metering.mcpRequests(await mcpUsageFilter(ctx), Number(ctx.url.searchParams.get('limit') ?? 50) || 50, Number.isFinite(before) && before > 0 ? before : undefined))
+  })
+  router.get('/admin/api/usage/mcp/export', async (ctx) => {
+    const me = await admin(ctx, false)
+    const filter = await mcpUsageFilter(ctx)
+    const rows = await metering.mcpRequests(filter, 100_000)
+    const people = new Map((await store.users()).map(user => [user.id, user]))
+    const departments = new Map((await store.departments()).map(department => [department.id, department.name]))
+    const cell = (value: unknown): string => {
+      const text = value === null || value === undefined ? '' : String(value)
+      return /[",\n\r]/.test(text) || /^[=+\-@]/.test(text) ? '"' + text.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"' : text
+    }
+    const header = ['time', 'member', 'email', 'department', 'mcp', 'tool', 'method', 'client', 'status', 'http_status', 'error', 'duration_ms']
+    const lines = [header.join(',')]
+    for (const row of rows) {
+      const person = people.get(String(row['user_id']))
+      lines.push([new Date(Number(row['started_at'])).toISOString(), person?.name ?? row['user_id'], person?.email ?? '', departments.get(String(row['department_id'])) ?? '',
+        row['mcp_id'], row['tool_name'], row['method'], row['client'], row['status'], row['http_status'], row['error'], row['duration_ms']].map(cell).join(','))
+    }
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'usage.exported', detail: { kind: 'mcp', from: filter.from, to: filter.to, rows: rows.length } })
+    ctx.res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="dsh-mcp-usage-' + filter.from + '-' + filter.to + '.csv"' })
+    ctx.res.end('\ufeff' + lines.join('\r\n') + '\r\n')
+  })
   /** Every request in the range as CSV, for finance and compliance. Metadata only: no prompts or replies. */
   router.get('/admin/api/usage/export', async (ctx) => {
     const me = await admin(ctx, false)
@@ -1256,7 +1310,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const result = await market.saveMcp(ctx.params['id'] ?? '', input, me.id)
     await store.bumpRevision()
     await store.audit({ actorType: 'admin', actorId: me.id, action: result.created ? 'mcp.created' : 'mcp.updated', target: result.mcp.id, detail: {
-      version: result.mcp.version, distribution: result.mcp.distribution, transport: result.mcp.config.transport,
+      version: result.mcp.version, distribution: result.mcp.distribution, transport: result.mcp.config.transport, proxy: result.mcp.proxy,
     } })
     sendJson(ctx.res, 200, redactMcp(result.mcp))
   })
@@ -1269,6 +1323,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   installProxy(router, store, config, fetchImpl, metering)
+  installMcpProxy(router, store, config, fetchImpl, metering, market)
 
   // ---------- console static files ----------
 
@@ -1293,7 +1348,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.get('/console/', serveConsole)
   router.get('/console/:file', serveConsole)
   router.get('/', ({ res }) => { redirect(res, '/console/') })
-  router.get('/healthz', async ({ res }) => { await db.get('SELECT 1 AS ok'); sendJson(res, 200, { ok: true }) })
+  router.get('/healthz', async ({ res }) => { await db.get('SELECT 1 AS ok'); sendJson(res, 200, { ok: true, version: SERVER_VERSION }) })
 
   const server = createServer((req, res) => {
     securityHeaders(res)

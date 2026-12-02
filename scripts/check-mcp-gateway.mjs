@@ -1,0 +1,366 @@
+/**
+ * Built-in Streamable HTTP MCP gateway proxy, real-time permission checks,
+ * call-count quotas, usage analytics, and retention — end to end.
+ */
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { validateEnrollment } from '@dsh-desktop-pro/protocol'
+import { createApp } from '../apps/server/src/app.ts'
+import { loadConfig } from '../apps/server/src/config.ts'
+import { openDb } from '../apps/server/src/db.ts'
+import { runRetention } from '../apps/server/src/retention.ts'
+import { applyDesiredState } from '../src/main/enterprise/reconcile.ts'
+import { PLAIN_CODEC, ServerSession } from '../src/main/enterprise/server-session.ts'
+
+const work = mkdtempSync(join(tmpdir(), 'dsh-mcp-gateway-check-'))
+const mcpSeen = []
+let sessionCounter = 0
+
+const upstreamMcp = createServer((req, res) => {
+  const chunks = []
+  req.on('data', chunk => { chunks.push(chunk) })
+  req.on('end', () => {
+    const raw = Buffer.concat(chunks).toString('utf8')
+    mcpSeen.push({
+      method: req.method,
+      url: req.url,
+      headers: { ...req.headers },
+      body: raw === '' ? null : JSON.parse(raw),
+    })
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'mcp-session-id': req.headers['mcp-session-id'] || 'sess-1' })
+      res.write('event: message\ndata: ' + JSON.stringify({ jsonrpc: '2.0', method: 'notifications/ping' }) + '\n\n')
+      res.end()
+      return
+    }
+    if (req.method === 'DELETE') {
+      res.writeHead(204, { 'mcp-session-id': String(req.headers['mcp-session-id'] || '') })
+      res.end()
+      return
+    }
+    const rpc = JSON.parse(raw)
+    if (rpc.method === 'notifications/initialized') {
+      res.writeHead(202)
+      res.end()
+      return
+    }
+    if (rpc.method === 'initialize') {
+      const sid = 'sess-' + String(++sessionCounter)
+      res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': sid })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'mock-mcp', version: '1.0.0' } } }))
+      return
+    }
+    if (rpc.method === 'tools/list') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: [{ name: 'web_search', inputSchema: { type: 'object' } }, { name: 'sse_search', inputSchema: { type: 'object' } }] } }))
+      return
+    }
+    if (rpc.method === 'tools/call') {
+      const toolName = rpc.params?.name
+      if (toolName === 'sse_search') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'mcp-session-id': String(req.headers['mcp-session-id'] || 'sess-sse') })
+        res.write('event: message\ndata: ' + JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: 'sse-ok' }] } }) + '\n\n')
+        res.end()
+        return
+      }
+      if (toolName === 'fail_tool') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { isError: true, content: [{ type: 'text', text: 'upstream tool failed' }] } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: 'search-ok:' + String(rpc.params?.arguments?.q ?? '') }] } }))
+      return
+    }
+    res.writeHead(400, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32601, message: 'method not found' } }))
+  })
+})
+await new Promise(resolve => upstreamMcp.listen(0, '127.0.0.1', resolve))
+const upstreamMcpBase = 'http://127.0.0.1:' + String(upstreamMcp.address().port)
+
+const upstreamLlm = createServer((req, res) => {
+  const chunks = []
+  req.on('data', chunk => { chunks.push(chunk) })
+  req.on('end', () => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'llm-ok' } }], usage: { prompt_tokens: 4, completion_tokens: 2 } }))
+  })
+})
+await new Promise(resolve => upstreamLlm.listen(0, '127.0.0.1', resolve))
+
+const config = loadConfig({
+  DSH_PUBLIC_URL: 'http://127.0.0.1', DSH_SERVER_SECRET: 'y'.repeat(40), PORT: '0', HOST: '127.0.0.1',
+  DSH_TENANT_ID: 'acme', DSH_TENANT_NAME: 'Acme', DSH_DEV_LOGIN: '1', DSH_BOOTSTRAP_TOKEN: 'bootstrap-secret',
+  DSH_GATEWAY: 'direct', DSH_UPSTREAM_URL: 'http://127.0.0.1:' + String(upstreamLlm.address().port) + '/v1', DSH_UPSTREAM_KEY: 'sk-llm-upstream',
+})
+const app = await createApp({ config, db: await openDb(process.env.DSH_CHECK_DATABASE_URL ?? 'sqlite:' + join(work, 'server.sqlite')) })
+const base = await app.listen()
+config.publicUrl = base
+
+let cookie = ''
+async function admin(method, path, body) {
+  const response = await fetch(base + path, {
+    method,
+    headers: { cookie, ...body !== undefined && { 'content-type': 'application/json' } },
+    ...body !== undefined && { body: JSON.stringify(body) },
+  })
+  return { status: response.status, body: await response.json() }
+}
+function browserFor(email) {
+  return async (url) => {
+    const page = await fetch(url, { redirect: 'manual' })
+    const flow = /name="flow" value="([^"]+)"/.exec(await page.text())?.[1]
+    const submitted = await fetch(base + '/v1/auth/dev', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ flow, email }) })
+    await fetch(submitted.headers.get('location'))
+  }
+}
+const mcpPost = (key, mcpId, body, extraHeaders = {}) => fetch(base + '/mcp/' + mcpId, {
+  method: 'POST',
+  headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extraHeaders },
+  body: JSON.stringify(body),
+})
+const llmChat = (key, model) => fetch(base + '/llm/v1/chat/completions', {
+  method: 'POST',
+  headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+  body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] }),
+})
+
+try {
+  const login = await fetch(base + '/admin/api/session', { method: 'POST', body: JSON.stringify({ token: 'bootstrap-secret' }) })
+  cookie = login.headers.get('set-cookie').split(';')[0]
+  const me = (await admin('GET', '/admin/api/me')).body
+  assert.equal(me.mcpGatewayUrl, base + '/mcp')
+
+  const eng = (await admin('POST', '/admin/api/departments', { name: 'Engineering' })).body
+  const searchTeam = (await admin('POST', '/admin/api/departments', { name: 'Search', parentId: eng.id })).body
+  const alice = (await admin('POST', '/admin/api/users', { name: 'Alice', email: 'alice@acme.example', departmentId: searchTeam.id })).body
+  const bob = (await admin('POST', '/admin/api/users', { name: 'Bob', email: 'bob@acme.example', departmentId: eng.id })).body
+
+  // Stdio MCP cannot enable proxy mode.
+  const badStdio = await admin('PUT', '/admin/api/mcps/local-fs', {
+    title: 'Local FS', distribution: 'everyone', proxy: true,
+    config: { transport: 'stdio', command: 'npx', args: ['-y', 'fs-mcp'], enabled: true },
+  })
+  assert.equal(badStdio.status, 400)
+  assert.equal(badStdio.body.error, 'mcp_proxy_requires_http')
+
+  // Proxied MCP with upstream query token + real auth headers.
+  const searchMcp = await admin('PUT', '/admin/api/mcps/web-search', {
+    title: 'Web Search', distribution: 'everyone', proxy: true,
+    config: {
+      transport: 'streamable-http',
+      url: upstreamMcpBase + '/search?apiKey=secret-query-token',
+      headers: { Authorization: 'Bearer upstream-secret-token', 'X-Vendor-Key': 'vendor-xyz' },
+      enabled: true,
+    },
+  })
+  assert.equal(searchMcp.status, 200)
+  assert.equal(searchMcp.body.proxy, true)
+  assert.equal(searchMcp.body.config.headers.Authorization, '••••••')
+
+  // Second proxied MCP (optional) + third non-proxied MCP (everyone).
+  assert.equal((await admin('PUT', '/admin/api/mcps/docs-mcp', {
+    title: 'Docs MCP', distribution: 'optional', proxy: true,
+    config: { transport: 'streamable-http', url: upstreamMcpBase + '/docs', headers: { Authorization: 'Bearer docs-secret' }, enabled: true },
+  })).status, 200)
+  assert.equal((await admin('PUT', '/admin/api/mcps/direct-mcp', {
+    title: 'Direct MCP', distribution: 'everyone', proxy: false,
+    config: { transport: 'streamable-http', url: upstreamMcpBase + '/direct', enabled: true },
+  })).status, 200)
+  console.log('✓ stdio proxy rejected; proxied Streamable HTTP MCPs saved with encrypted upstream credentials')
+
+  // Alice signs in BEFORE any LLM model is configured: she must still get DSH_ORG_GATEWAY_KEY for proxied MCPs.
+  const enrollment = validateEnrollment((await admin('GET', '/admin/api/enrollment')).body).value
+  const aliceSession = new ServerSession({ enrollment, home: join(work, 'alice'), secrets: PLAIN_CODEC, openBrowser: browserFor('alice@acme.example'), clientVersion: '1.0.0', signInTimeoutMs: 3000 })
+  await aliceSession.signIn()
+  const state = await aliceSession.fetchDesiredState()
+  const key = state.credentials.DSH_ORG_GATEWAY_KEY
+  assert.match(key, /^sk-dsh-/, 'user with only proxied MCPs still receives a personal gateway key')
+
+  const proxiedEntry = state.mcp.find(entry => entry.name === 'web-search')
+  assert.equal(proxiedEntry.url, base + '/mcp/web-search')
+  assert.deepEqual(proxiedEntry.headers, { Authorization: 'Bearer ${credential:DSH_ORG_GATEWAY_KEY}' })
+  const serialisedState = JSON.stringify(state)
+  for (const secret of ['secret-query-token', 'upstream-secret-token', 'vendor-xyz', upstreamMcpBase + '/search']) {
+    assert.equal(serialisedState.includes(secret), false, 'desired state must never expose ' + secret)
+  }
+
+  // Reconcile into a real DSH home and verify cordis.patch.yml & .credentials.yaml contain zero upstream secrets.
+  const dshHome = join(work, 'alice-dsh')
+  mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
+  writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), '[]\n')
+  const reconciled = applyDesiredState(state, { dshHome })
+  assert.deepEqual(reconciled.problems, [])
+  const patchText = readFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), 'utf8')
+  const credText = readFileSync(join(dshHome, '.credentials.yaml'), 'utf8')
+  assert.match(patchText, new RegExp(base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/mcp/web-search'))
+  assert.match(patchText, /\$\{credential:DSH_ORG_GATEWAY_KEY\}/)
+  assert.match(credText, new RegExp(key))
+  for (const secret of ['secret-query-token', 'upstream-secret-token', 'vendor-xyz']) {
+    assert.equal(patchText.includes(secret), false)
+    assert.equal(credText.includes(secret), false)
+  }
+  console.log('✓ desired-state and reconciled files rewrite proxied MCPs to /mcp/<id> with no upstream secrets')
+
+  // Protocol round-trip: initialize (session id), initialized (202), tools/list, tools/call (JSON + SSE + isError), GET SSE, DELETE.
+  const initRes = await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+  assert.equal(initRes.status, 200)
+  const sid = initRes.headers.get('mcp-session-id')
+  assert.ok(sid)
+  assert.equal(mcpSeen.at(-1).url, '/search?apiKey=secret-query-token')
+  assert.equal(mcpSeen.at(-1).headers.authorization, 'Bearer upstream-secret-token')
+  assert.equal(mcpSeen.at(-1).headers['x-vendor-key'], 'vendor-xyz')
+  assert.equal(JSON.stringify(mcpSeen.at(-1).headers).includes(key), false, 'upstream never sees client gateway key')
+
+  const notifRes = await mcpPost(key, 'web-search', { jsonrpc: '2.0', method: 'notifications/initialized' }, { 'mcp-session-id': sid })
+  assert.equal(notifRes.status, 202)
+  await notifRes.text()
+
+  const listRes = await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { 'mcp-session-id': sid })
+  assert.equal(listRes.status, 200)
+  assert.equal((await listRes.json()).result.tools.length, 2)
+
+  const callJson = await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'web_search', arguments: { q: 'dsh' } } }, { 'mcp-session-id': sid })
+  assert.equal(callJson.status, 200)
+  assert.equal((await callJson.json()).result.content[0].text, 'search-ok:dsh')
+
+  const callSse = await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'sse_search', arguments: {} } }, { 'mcp-session-id': sid })
+  assert.equal(callSse.status, 200)
+  assert.match(callSse.headers.get('content-type'), /event-stream/)
+  assert.match(await callSse.text(), /sse-ok/)
+
+  const callFail = await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'fail_tool', arguments: {} } }, { 'mcp-session-id': sid })
+  assert.equal(callFail.status, 200)
+  assert.equal((await callFail.json()).result.isError, true)
+
+  const getSse = await fetch(base + '/mcp/web-search', { headers: { authorization: 'Bearer ' + key, 'mcp-session-id': sid } })
+  assert.equal(getSse.status, 200)
+  assert.match(await getSse.text(), /notifications\/ping/)
+
+  const delRes = await fetch(base + '/mcp/web-search', { method: 'DELETE', headers: { authorization: 'Bearer ' + key, 'mcp-session-id': sid } })
+  assert.equal(delRes.status, 204)
+  console.log('✓ Streamable HTTP JSON, SSE, Mcp-Session-Id, GET and DELETE forward cleanly with upstream headers')
+
+  // Real-time permission checks: optional subscribe/unsubscribe, profile mcpLibrary, disabled, non-proxied.
+  assert.equal((await mcpPost(key, 'docs-mcp', { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'doc_read', arguments: {} } })).status, 403, 'unsubscribed optional MCP is refused')
+  await aliceSession.setMcp('docs-mcp', true)
+  const subOk = await mcpPost(key, 'docs-mcp', { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'doc_read', arguments: {} } })
+  assert.equal(subOk.status, 200)
+  await subOk.text()
+  await aliceSession.setMcp('docs-mcp', false)
+  assert.equal((await mcpPost(key, 'docs-mcp', { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'doc_read', arguments: {} } })).status, 403, 'unsubscribing revokes proxy access immediately')
+
+  // Profile mcpLibrary grants access even without subscription.
+  const docsProfile = (await admin('POST', '/admin/api/profiles', { name: 'Docs Team', spec: { mcpLibrary: ['docs-mcp'] } })).body
+  const docsBinding = (await admin('POST', '/admin/api/bindings', { profileId: docsProfile.id, targetType: 'user', targetId: alice.id })).body
+  assert.equal((await mcpPost(key, 'docs-mcp', { jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'doc_read', arguments: {} } })).status, 200)
+  await admin('DELETE', '/admin/api/bindings/' + docsBinding.id)
+  assert.equal((await mcpPost(key, 'docs-mcp', { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'doc_read', arguments: {} } })).status, 403)
+
+  assert.equal((await mcpPost(key, 'direct-mcp', { jsonrpc: '2.0', id: 15, method: 'tools/list' })).status, 403, 'non-proxied MCP cannot be invoked via proxy')
+  await admin('PUT', '/admin/api/mcps/web-search', {
+    title: 'Web Search', distribution: 'everyone', proxy: true,
+    config: { transport: 'streamable-http', url: upstreamMcpBase + '/search?apiKey=secret-query-token', headers: { Authorization: '••••••', 'X-Vendor-Key': '••••••' }, enabled: false },
+  })
+  assert.equal((await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 16, method: 'tools/call', params: { name: 'web_search', arguments: {} } })).status, 403)
+  await admin('PUT', '/admin/api/mcps/web-search', {
+    title: 'Web Search', distribution: 'everyone', proxy: true,
+    config: { transport: 'streamable-http', url: upstreamMcpBase + '/search?apiKey=secret-query-token', headers: { Authorization: '••••••', 'X-Vendor-Key': '••••••' }, enabled: true },
+  })
+  console.log('✓ real-time permissions enforce optional subscription, profile binding, enabled flag, and proxy flag')
+
+  // Quotas: Alice already has 3 tools/call rows on web-search (web_search, sse_search, fail_tool); initialize & tools/list were NOT counted.
+  const qMember = (await admin('POST', '/admin/api/quotas', { targetType: 'mcp', targetId: 'web-search', scopeType: 'member_default', period: 'day', metric: 'requests', amount: 4, action: 'block' })).body
+  const q4 = await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'web_search', arguments: { q: '4' } } })
+  assert.equal(q4.status, 200)
+  assert.equal((await q4.json()).result.content[0].text, 'search-ok:4')
+
+  const q5Blocked = await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'web_search', arguments: { q: '5' } } })
+  assert.equal(q5Blocked.status, 200, 'single JSON-RPC tools/call returns 200 with isError tool result so the model sees the limit message')
+  assert.equal(q5Blocked.headers.get('x-dsh-mcp-refused'), 'quota_exceeded')
+  assert.ok(Number(q5Blocked.headers.get('retry-after')) > 0)
+  const q5Body = await q5Blocked.json()
+  assert.equal(q5Body.result.isError, true)
+  assert.match(q5Body.result.content[0].text, /4 requests per day/)
+  assert.equal((await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 22, method: 'tools/list' })).status, 200, 'tools/list still works after call quota is spent')
+
+  // User quota overrides member_default; global MCP quota (targetId: null) sums across MCPs; department quota includes sub-departments.
+  const qUser = (await admin('POST', '/admin/api/quotas', { targetType: 'mcp', targetId: 'web-search', scopeType: 'user', scopeId: alice.id, period: 'day', metric: 'requests', amount: 5, action: 'block' })).body
+  assert.equal((await (await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 23, method: 'tools/call', params: { name: 'web_search', arguments: { q: '5' } } })).json()).result.isError, undefined, 'user quota overrides member_default')
+
+  const qDept = (await admin('POST', '/admin/api/quotas', { targetType: 'mcp', targetId: null, scopeType: 'department', scopeId: eng.id, period: 'day', metric: 'requests', amount: 6, action: 'block' })).body
+  // Alice now has 5 on web-search + 1 on docs-mcp = 6 total MCP tools/call in Search (child of Engineering).
+  const blockedByDept = await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 24, method: 'tools/call', params: { name: 'web_search', arguments: { q: '6' } } })
+  assert.equal(blockedByDept.headers.get('x-dsh-mcp-refused'), 'quota_exceeded', 'department quota sums across sub-departments and across all MCPs')
+  await admin('DELETE', '/admin/api/quotas/' + qDept.id)
+  await admin('DELETE', '/admin/api/quotas/' + qUser.id)
+  await admin('DELETE', '/admin/api/quotas/' + qMember.id)
+
+  // Isolation between LLM quotas and MCP quotas.
+  const llmProfile = (await admin('POST', '/admin/api/profiles', { name: 'LLM', spec: {
+    models: { providers: { company: { api: 'openai-completions', baseURL: me.gatewayUrl, credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'deepseek-chat' }] } } },
+  } })).body
+  await admin('POST', '/admin/api/bindings', { profileId: llmProfile.id, targetType: 'tenant' })
+  const mcpBlock = (await admin('POST', '/admin/api/quotas', { targetType: 'mcp', targetId: 'web-search', scopeType: 'tenant', period: 'day', metric: 'requests', amount: 1, action: 'block' })).body
+  assert.equal((await llmChat(key, 'deepseek-chat')).status, 200, 'spent MCP quota must not block LLM requests')
+  await admin('DELETE', '/admin/api/quotas/' + mcpBlock.id)
+
+  const llmBlock = (await admin('POST', '/admin/api/quotas', { targetType: 'llm', scopeType: 'tenant', period: 'day', metric: 'requests', amount: 1, action: 'block' })).body
+  assert.equal((await llmChat(key, 'deepseek-chat')).status, 429)
+  const mcpWhileLlmBlocked = await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 25, method: 'tools/call', params: { name: 'web_search', arguments: { q: 'ok' } } })
+  assert.equal(mcpWhileLlmBlocked.headers.get('x-dsh-mcp-refused'), null, 'spent LLM quota must not block MCP calls')
+  await admin('DELETE', '/admin/api/quotas/' + llmBlock.id)
+  console.log('✓ call-count quotas enforce member_default, user override, global MCP, sub-department rollup, and LLM isolation')
+
+  // Usage summary, request log, CSV export.
+  const summary = (await admin('GET', '/admin/api/usage/mcp/summary')).body
+  assert.ok(summary.totals.calls >= 6)
+  assert.ok(summary.byMcp.some(row => row.key === 'web-search'))
+  assert.ok(summary.byTool.some(row => row.mcpId === 'web-search' && row.toolName === 'web_search'))
+  assert.ok(summary.byUser.some(row => row.key === alice.id))
+  assert.ok(summary.byDepartment.some(row => row.key === searchTeam.id))
+
+  const reqs = (await admin('GET', '/admin/api/usage/mcp/requests?limit=20')).body
+  assert.ok(reqs.some(row => row.tool_name === 'fail_tool' && row.status === 'error' && row.error === 'tool_error'))
+  assert.ok(reqs.some(row => row.status === 'refused' && row.error === 'quota_exceeded'))
+  assert.equal(reqs.some(row => row.method === 'initialize' || row.method === 'tools/list'), false, 'initialize and tools/list are excluded from tool-call metering')
+
+  const csv = await (await fetch(base + '/admin/api/usage/mcp/export', { headers: { cookie } })).text()
+  assert.match(csv, /^\ufeff?time,member,email,department,mcp,tool,method/)
+  assert.match(csv, /Alice,alice@acme\.example,Search,web-search,web_search/)
+  console.log('✓ MCP usage summary, tool breakdown, request log, and CSV export verified')
+
+  // Deleting an MCP removes its MCP-specific quotas.
+  await admin('POST', '/admin/api/quotas', { targetType: 'mcp', targetId: 'docs-mcp', scopeType: 'tenant', period: 'day', metric: 'requests', amount: 10, action: 'block' })
+  assert.equal((await admin('DELETE', '/admin/api/mcps/docs-mcp')).status, 200)
+  assert.equal((await admin('GET', '/admin/api/quotas')).body.some(item => item.quota.targetType === 'mcp' && item.quota.targetId === 'docs-mcp'), false)
+
+  // Device revocation & user disable immediately reject MCP proxy calls.
+  const bobSession = new ServerSession({ enrollment, home: join(work, 'bob'), secrets: PLAIN_CODEC, openBrowser: browserFor('bob@acme.example'), clientVersion: '1.0.0', signInTimeoutMs: 3000 })
+  await bobSession.signIn()
+  const bobKey = (await bobSession.fetchDesiredState()).credentials.DSH_ORG_GATEWAY_KEY
+  assert.equal((await mcpPost(bobKey, 'web-search', { jsonrpc: '2.0', id: 30, method: 'tools/list' })).status, 200)
+  await admin('POST', '/admin/api/devices/' + aliceSession.deviceId() + '/revoke')
+  assert.equal((await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 31, method: 'tools/list' })).status, 401)
+  assert.equal((await mcpPost(bobKey, 'web-search', { jsonrpc: '2.0', id: 32, method: 'tools/list' })).status, 200)
+  await admin('PATCH', '/admin/api/users/' + bob.id, { status: 'disabled' })
+  assert.equal((await mcpPost(bobKey, 'web-search', { jsonrpc: '2.0', id: 33, method: 'tools/list' })).status, 401)
+  console.log('✓ revoking a device or disabling a user rejects MCP proxy requests at once')
+
+  // Retention prunes expired mcp_requests.
+  const beforeCount = (await app.store.db.get('SELECT COUNT(*) AS n FROM mcp_requests WHERE tenant_id = $1', [app.store.tenantId])).n
+  assert.ok(beforeCount > 0)
+  await runRetention(app.store.db, app.store.tenantId, { requestDays: 1, auditDays: 0 }, Date.now() + 2 * 86_400_000)
+  const afterCount = (await app.store.db.get('SELECT COUNT(*) AS n FROM mcp_requests WHERE tenant_id = $1', [app.store.tenantId])).n
+  assert.equal(afterCount, 0)
+  console.log('✓ retention prunes expired mcp_requests')
+} finally {
+  await app.close()
+  upstreamMcp.close()
+  upstreamLlm.close()
+  rmSync(work, { recursive: true, force: true })
+}

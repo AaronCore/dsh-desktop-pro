@@ -210,6 +210,26 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       `ALTER TABLE devices ADD COLUMN protocol INTEGER NOT NULL DEFAULT 2`,
     ],
   },
+  {
+    id: 10,
+    statements: [
+      // Whether a library MCP server is proxied through the built-in gateway.
+      `ALTER TABLE market_mcps ADD COLUMN proxy INTEGER NOT NULL DEFAULT 0`,
+      // Per-tool-call records through the built-in MCP proxy.
+      `CREATE TABLE IF NOT EXISTS mcp_requests (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT, department_id TEXT,
+        started_at BIGINT NOT NULL, day TEXT NOT NULL, mcp_id TEXT NOT NULL, method TEXT NOT NULL, tool_name TEXT,
+        client TEXT, status TEXT NOT NULL, http_status INTEGER NOT NULL, error TEXT, duration_ms BIGINT NOT NULL)`,
+      `CREATE INDEX IF NOT EXISTS mcp_requests_time ON mcp_requests (tenant_id, started_at)`,
+      `CREATE INDEX IF NOT EXISTS mcp_requests_user ON mcp_requests (tenant_id, user_id, started_at)`,
+      `CREATE INDEX IF NOT EXISTS mcp_requests_department ON mcp_requests (tenant_id, department_id, started_at)`,
+      `CREATE INDEX IF NOT EXISTS mcp_requests_mcp ON mcp_requests (tenant_id, mcp_id, started_at)`,
+      `CREATE INDEX IF NOT EXISTS mcp_requests_day ON mcp_requests (tenant_id, day)`,
+      // Quotas apply either to the LLM gateway ('llm') or to proxied MCP tool calls ('mcp').
+      `ALTER TABLE quotas ADD COLUMN target_type TEXT NOT NULL DEFAULT 'llm'`,
+      `ALTER TABLE quotas ADD COLUMN target_id TEXT`,
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

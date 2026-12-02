@@ -129,6 +129,7 @@ jobs:
           pnpm run check:enterprise
           pnpm run check:server
           pnpm run check:gateway
+          pnpm run check:mcp-gateway
           pnpm run check:market
           pnpm run check:oidc
           pnpm run check:directory
@@ -269,7 +270,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: 每项检查一个空数据库 / One empty database per check
         run: |
-          for db in server gateway market oidc directory_feishu directory_dingtalk directory_wecom; do
+          for db in server gateway mcp_gateway market oidc directory_feishu directory_dingtalk directory_wecom; do
             psql -h 127.0.0.1 -U dsh -d dsh -c "CREATE DATABASE check_$db"
           done
       - name: 验证服务端 / Verify server
@@ -280,6 +281,10 @@ jobs:
         run: pnpm run check:gateway
         env:
           DSH_CHECK_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/check_gateway
+      - name: 验证 MCP 网关 / Verify MCP gateway
+        run: pnpm run check:mcp-gateway
+        env:
+          DSH_CHECK_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/check_mcp_gateway
       - name: 验证插件市场 / Verify market
         run: pnpm run check:market
         env:

@@ -1,0 +1,89 @@
+/**
+ * Build the GitHub Release body for an independent Management Server & Console
+ * release (`console-v*`) from `apps/console/CHANGELOG.md`.
+ *
+ * Usage:
+ *   node scripts/write-console-release-notes.mjs \
+ *     --version 1.1.0 \
+ *     --changelog apps/console/CHANGELOG.md \
+ *     --out release-notes.md \
+ *     [--image ghcr.io/bruc3van/dsh-desktop-pro-server]
+ *
+ * @module desktop/scripts/write-console-release-notes
+ */
+
+import { readFileSync, writeFileSync } from 'node:fs'
+
+const args = parseArgs(process.argv.slice(2))
+const version = (args.version ?? '').replace(/^(?:console-)?v/i, '')
+const changelogPath = args.changelog ?? 'apps/console/CHANGELOG.md'
+const out = args.out
+const image = (args.image ?? 'ghcr.io/bruc3van/dsh-desktop-pro-server').replace(/\/+$/, '')
+
+if (version === '' || out === undefined) {
+  throw new Error('usage: write-console-release-notes.mjs --version <version> --out <file> [--changelog apps/console/CHANGELOG.md] [--image <repo>]')
+}
+
+const changes = extractVersionSection(readFileSync(changelogPath, 'utf8'), version)
+const body = `> **管理控制台与服务端独立发布 / Independent Console & Server release：** 控制台与服务端采用独立版本号（\`console-v*\`）与更新日志维护，与桌面客户端（\`v*\`）解耦并通过协议版本向后兼容。
+
+## 版本变更
+
+${changes}
+
+## 部署与升级
+
+### 方式一：源码 Docker Compose 构建（推荐）
+
+\`\`\`bash
+git fetch --tags
+git checkout console-v${version}
+docker compose -f deploy/docker-compose.yml up -d --build server
+\`\`\`
+
+### 方式二：拉取预构建镜像
+
+\`\`\`bash
+docker pull ${image}:${version}
+\`\`\`
+
+> 升级服务端不会改动 PostgreSQL 数据卷，启动时会自动执行增量数据库迁移；如未改动桌面端协议，员工无需强制重装客户端。
+`
+
+writeFileSync(out, body)
+console.log('wrote ' + out + ' from ' + changelogPath + ' ' + version)
+
+function extractVersionSection(changelog, requestedVersion) {
+  const lines = changelog.replace(/\r\n/g, '\n').split('\n')
+  const escaped = requestedVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const heading = new RegExp('^##\\s+\\[?' + escaped + '\\]?(?:\\s+-\\s+.*|\\s*（.*）)?\\s*$')
+  const start = lines.findIndex(line => heading.test(line.trim()))
+  if (start < 0) throw new Error('CHANGELOG has no section for version ' + requestedVersion)
+  let end = lines.length
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^##\s+/.test(lines[index] ?? '')) {
+      end = index
+      break
+    }
+  }
+  const section = lines.slice(start + 1, end).join('\n').trim()
+  if (section === '') throw new Error('CHANGELOG section is empty for version ' + requestedVersion)
+  return section
+}
+
+function parseArgs(argv) {
+  const parsed = {}
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index] ?? ''
+    if (!token.startsWith('--')) continue
+    const key = token.slice(2)
+    const value = argv[index + 1]
+    if (value === undefined || value.startsWith('--')) {
+      parsed[key] = '1'
+      continue
+    }
+    parsed[key] = value
+    index += 1
+  }
+  return parsed
+}

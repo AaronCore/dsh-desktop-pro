@@ -41,7 +41,9 @@ export async function runRetention(db: Db, tenantId: string, config: RetentionCo
 
   let requests = 0
   if (config.requestDays > 0) {
-    requests = await db.run('DELETE FROM gateway_requests WHERE tenant_id = $1 AND started_at < $2', [tenantId, now - config.requestDays * DAY_MS])
+    const cutoff = now - config.requestDays * DAY_MS
+    requests += await db.run('DELETE FROM gateway_requests WHERE tenant_id = $1 AND started_at < $2', [tenantId, cutoff])
+    requests += await db.run('DELETE FROM mcp_requests WHERE tenant_id = $1 AND started_at < $2', [tenantId, cutoff])
   }
 
   let audit = 0
