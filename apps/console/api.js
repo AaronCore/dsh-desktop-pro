@@ -89,6 +89,7 @@ export const ROLE_LABEL = { member: lang === 'en' ? 'Member' : '成员', admin: 
  * does not put this device behind.
  */
 export function deviceState(device) {
+  if (device.status === 'left') return 'left'
   if (device.status !== 'active') return 'revoked'
   if (device.mode === 'personal') return 'personal'
   if (device.applied_result === 'failed' || device.applied_result === 'partial') return 'attention'
@@ -103,6 +104,7 @@ export const DEVICE_STATE = {
   attention: { label: t('需要处理'), tone: 'bad', segment: 'seg-bad' },
   offline: { label: t('超过 3 天未上线'), tone: '', segment: 'seg-idle' },
   revoked: { label: t('已吊销'), tone: '', segment: '' },
+  left: { label: t('已离开'), tone: '', segment: '' },
   personal: { label: t('个人模式'), tone: '', segment: 'seg-idle' },
 }
 
@@ -113,6 +115,7 @@ const ACTIONS = {
   'console.login': t('登录了控制台'),
   'device.enrolled': t('注册了一台设备'),
   'device.joined': t('从客户端设置加入了组织'),
+  'device.left': t('离开了组织'),
   'device.revoked': t('吊销了设备'),
   'desired-state.served': t('设备拉取了新配置'),
   'desired-state.applied': t('设备已应用配置'),

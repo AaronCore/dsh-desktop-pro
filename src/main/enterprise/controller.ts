@@ -645,6 +645,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
    */
   async function signOut(): Promise<void> {
     if (source.kind !== 'server') return
+    const current = serverSession()
+    if (current !== undefined) await current.leave().catch(() => undefined)
     await wipe(joined ? 'the person left the organisation' : 'the person signed out')
     session = undefined
     if (joined) {
@@ -673,9 +675,15 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       return { ok: false, error: messages[address.problem] }
     }
     const { server, fingerprint } = address
+    const checkCodeMismatch = (): string => zh(
+      '组织公钥和加入地址里的校验码对不上。可能是地址抄错了、组织换过公钥，也可能有人冒充这个服务端；请向管理员/IT 索取新的完整加入地址。',
+      'The organisation\'s keys do not match the check code in the join address. The address may be mistyped or out of date after a key change, or someone may be posing as this server; ask your administrator/IT for a new complete join address.')
     let organization: { id: string; name: string }
+    let discoveredFingerprint: string | undefined
     try {
-      organization = (await discoverServer(server, fetch, options.chinese)).organization
+      const discovered = await discoverServer(server, fetch, options.chinese)
+      organization = discovered.organization
+      discoveredFingerprint = discovered.keyFingerprint
     } catch (error) {
       return {
         ok: false,
@@ -683,6 +691,9 @@ export function createEnterpriseController(options: EnterpriseOptions) {
           '无法连接这个企业服务器。请检查网络或公司 VPN 后重试；如果仍然失败，请联系管理员/IT。',
           'This organisation server cannot be reached. Check your network or company VPN and try again; if it still fails, contact your administrator/IT.') + ' (' + errorDetail(error) + ')',
       }
+    }
+    if (fingerprint !== undefined && discoveredFingerprint !== undefined && discoveredFingerprint !== fingerprint) {
+      return { ok: false, error: checkCodeMismatch() }
     }
     if (!await confirm(organization.name, server, { checked: fingerprint !== undefined, plainHttp: server.startsWith('http:') })) return { ok: false, cancelled: true }
     const trial = new ServerSession({
@@ -700,8 +711,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       options.focusApp?.()
       const enrollment = await trial.fetchEnrollment()
       if (fingerprint !== undefined && keyFingerprint(enrollment.keys) !== fingerprint) {
-        throw new SessionError('invalid-response', zh('组织公钥和加入地址里的校验码对不上。可能是地址抄错了、组织换过公钥，也可能有人冒充这个服务端；请向管理员/IT 索取新的完整加入地址。',
-          'The organisation\'s keys do not match the check code in the join address. The address may be mistyped or out of date after a key change, or someone may be posing as this server; ask your administrator/IT for a new complete join address.'))
+        throw new SessionError('invalid-response', checkCodeMismatch())
       }
       mkdirSync(root, { recursive: true, mode: 0o700 })
       const temporary = joinedPath + '.' + String(process.pid) + '.tmp'
@@ -711,7 +721,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       options.log('[enterprise] joined ' + enrollment.organization.id + ' at ' + server)
       return { ok: true, organization: enrollment.organization.name }
     } catch (error) {
-      // Leave nothing half-joined: no session, no device identity for this server.
+      // Leave nothing half-joined: mark any newly registered server device as left, then clear local credentials.
+      await trial.leave().catch(() => undefined)
       await trial.signOut().catch(() => undefined)
       trial.forgetDevice()
       if (error instanceof SessionError && error.kind === 'cancelled') return { ok: false, cancelled: true, error: zh('登录没有完成。请重新登录。', 'Sign-in did not complete. Sign in again.') }

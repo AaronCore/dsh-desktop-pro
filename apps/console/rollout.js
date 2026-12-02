@@ -6,7 +6,7 @@ import { h } from './ui.js'
 const ORDER = ['current', 'pending', 'attention', 'offline']
 
 export function tally(devices) {
-  const counts = { current: 0, pending: 0, attention: 0, offline: 0, revoked: 0, personal: 0 }
+  const counts = { current: 0, pending: 0, attention: 0, offline: 0, revoked: 0, left: 0, personal: 0 }
   for (const device of devices) counts[deviceState(device)] += 1
   return counts
 }
