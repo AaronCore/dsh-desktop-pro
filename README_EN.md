@@ -60,7 +60,7 @@ macOS/Windows packages do not yet have full developer signing and notarization, 
 4. Start a conversation and send the task.
 
 > [!TIP]
-> A fresh data directory may start in English. Change the language under **Settings → General → Language**.
+> Follows the system language by default; you can switch anytime in **Settings → General → Language**.
 
 **Employees**
 
@@ -75,7 +75,7 @@ Read the [Console & Server README](apps/console/README.md) (in Chinese) for an i
 - It keeps running in the background after the window closes and reopens from the tray or menu bar.
 - An official Web UI already running on the machine is reused; otherwise the client starts and manages the bundled runtime. It can also connect to an address you specify.
 - On first launch it subscribes to a curated plugin index you can browse and install from on the Discover page. The client only adds the subscription; it does not install plugins for you.
-- Bundles [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro) (enabled by default in personal mode, toggleable in Desktop settings, and registered in the official **Plugins → Installed** list so you can check for updates, upgrade, disable, or uninstall it directly): manage plugins, skills, and 33 curated / managed MCP servers in one place, with batch updates, post-install AI security review, and in-chat AI-native plugin & MCP discovery (`/dsh-market-pro`, `/dsh-mcp-pro`, toggleable anytime in market settings).
+- Bundles [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro) (enabled by default in personal mode, toggleable in Desktop settings, and registered in the official **Plugins → Installed** list so you can check for updates, upgrade, disable, or uninstall it directly): manage plugins, skills, and 200 curated / managed MCP servers in one place, with batch updates, post-install AI security review, and in-chat AI-native plugin & MCP discovery (`/dsh-market-pro`, `/dsh-mcp-pro`, toggleable anytime in market settings).
 - It updates itself, and checks update packages against SHA-256 before installing.
 - Windows run sandboxed with context isolation, and navigation and permissions are restricted.
 
@@ -157,7 +157,7 @@ No. The client only adds the index address. Whether and what to install is your 
 ## Related projects
 
 - [awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro): source of the preset index. It collects plugin repositories daily and maintains exclusion records.
-- [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro): an agent-native DSH plugin and MCP marketplace with curated and full plugin catalogs, batch updates, 33 curated and managed MCP servers, skill browsing, in-chat AI discovery (`/dsh-market-pro`, `/dsh-mcp-pro`), and post-install AI security review, bundled with the installer.
+- [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro): an agent-native DSH plugin and MCP marketplace with curated and full plugin catalogs, batch updates, 200 curated and managed MCP servers, skill browsing, in-chat AI discovery (`/dsh-market-pro`, `/dsh-mcp-pro`), and post-install AI security review, bundled with the installer.
 - [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness): the upstream project for the official dsh and Web UI.
 
 ## License

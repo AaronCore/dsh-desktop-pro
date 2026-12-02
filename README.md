@@ -60,7 +60,7 @@ macOS/Windows 安装包尚未完成正式开发者签名认证，首次打开时
 4. 新建会话并发送任务。
 
 > [!TIP]
-> 全新数据目录可能默认显示英文。可在 **Settings → General → Language** 中切换语言。
+> 默认跟随系统语言，可在 **Settings → General → Language** 中切换。
 
 **企业员工**
 
@@ -75,7 +75,7 @@ IT 放好配置后，打开客户端会显示「登录 公司名」。点击后�
 - 关闭窗口后继续在后台运行，可从托盘或菜单栏重新打开。
 - 本机已有官方 Web UI 在运行时直接复用，否则由客户端启动并管理内置运行时；也可以连接指定地址。
 - 首次启动自动订阅一份精选插件列表，在「发现」页浏览和安装；客户端只添加订阅，不替你安装插件。
-- 内置 [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro)（个人模式默认启用，可在桌面设置中关闭，也出现在官方「插件 → 已安装」列表中支持直接检查更新、停用与卸载）：一站式管理插件、技能与 33 个精选 / 托管 MCP 服务器，支持一键批量更新、安装后 AI 安全审查，以及对话内 AI 原生选插件与配 MCP（`/dsh-market-pro`、`/dsh-mcp-pro`，可随时在市场设置中关闭）。
+- 内置 [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro)（个人模式默认启用，可在桌面设置中关闭，也出现在官方「插件 → 已安装」列表中支持直接检查更新、停用与卸载）：一站式管理插件、技能与 200 个精选 / 托管 MCP 服务器，支持一键批量更新、安装后 AI 安全审查，以及对话内 AI 原生选插件与配 MCP（`/dsh-market-pro`、`/dsh-mcp-pro`，可随时在市场设置中关闭）。
 - 自动更新，更新包安装前校验 SHA-256。
 - 窗口启用沙箱和上下文隔离，并限制页面导航与权限。
 
@@ -157,7 +157,7 @@ IT 放好配置后，打开客户端会显示「登录 公司名」。点击后�
 ## 相关项目
 
 - [awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro)：预置订阅列表的数据来源。每日采集插件仓库并维护排除记录。
-- [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro)：面向 Agent 的 DSH 插件与 MCP 市场，提供精选与全量插件目录、一键批量更新、33 个精选与托管 MCP 管理、技能浏览、对话内 AI 选型（`/dsh-market-pro`、`/dsh-mcp-pro`）及安装后 AI 安全审查，随安装包内置。
+- [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro)：面向 Agent 的 DSH 插件与 MCP 市场，提供精选与全量插件目录、一键批量更新、200 个精选与托管 MCP 管理、技能浏览、对话内 AI 选型（`/dsh-market-pro`、`/dsh-mcp-pro`）及安装后 AI 安全审查，随安装包内置。
 - [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)：官方 dsh 和 Web UI 的上游项目。
 
 ## 许可证

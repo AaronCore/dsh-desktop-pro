@@ -10,7 +10,7 @@
 
 ```sh
 git clone https://github.com/bruc3van/dsh-desktop-pro.git
-cd dsh-desktop
+cd dsh-desktop-pro
 pnpm install
 pnpm run dev          # 构建并准备与 DSH 安装树分离的离线载荷
 ```

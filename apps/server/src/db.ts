@@ -69,7 +69,21 @@ async function openSqlite(file: string): Promise<Db> {
   return db
 }
 
+/** Describe the PostgreSQL host/port/database for startup logs without exposing credentials. */
+export function describePostgresTarget(url: string): string {
+  try {
+    const parsed = new URL(url)
+    const host = parsed.hostname || 'localhost'
+    const port = parsed.port || '5432'
+    const dbName = parsed.pathname.replace(/^\//, '')
+    return host + ':' + port + (dbName ? '/' + dbName : '')
+  } catch {
+    return 'postgres'
+  }
+}
+
 async function openPostgres(url: string): Promise<Db> {
+  console.log('[db] connecting to database at ' + describePostgresTarget(url))
   const pg = await import('pg')
   const pool = new pg.default.Pool({ connectionString: url, max: 10 })
   const wrap = (query: (sql: string, params: Param[]) => Promise<{ rows: Row[]; rowCount: number | null }>): Omit<Db, 'transaction' | 'close' | 'engine'> => ({
