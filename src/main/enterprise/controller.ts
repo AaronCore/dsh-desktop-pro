@@ -34,7 +34,7 @@ export const POLL_INTERVAL_MS = 5 * 60 * 1000
 
 export type Readiness =
   | { kind: 'ready' }
-  | { kind: 'sign-in'; organization: string; server: string; personalAllowed: boolean; reason?: string }
+  | { kind: 'sign-in'; organization: string; server: string; personalAllowed: boolean; reason?: string; reasonKind?: 'retired' | 'sign-in-required' }
   | { kind: 'blocked'; title: string; reason: string; personalAllowed?: boolean }
 
 interface CachedState { receivedAt: number; source: 'file' | 'server'; state: DesiredState }
@@ -151,6 +151,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   const joinedPath = join(root, ENROLLMENT_FILE)
   const joined = source.kind === 'server' && source.joined === true
   const statePath = join(root, 'state.json')
+  const retiredNoticePath = join(root, 'retired-notice.json')
   /** Present when the person chose personal mode on an enrolled machine that allows it. */
   const personalChoicePath = join(root, 'personal-mode.json')
   // Server mode: the enrollment says so before anyone signs in. File mode: the managed file.
@@ -276,11 +277,37 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     return changed
   }
 
+  interface RetiredNotice { reason: string; kind: 'retired' | 'sign-in-required' }
+
+  function readRetiredNotice(): RetiredNotice | undefined {
+    try {
+      const parsed = JSON.parse(readFileSync(retiredNoticePath, 'utf8')) as Partial<RetiredNotice> | null
+      if (typeof parsed?.reason !== 'string' || parsed.reason === '') return undefined
+      if (parsed.kind !== 'retired' && parsed.kind !== 'sign-in-required') return undefined
+      return { reason: parsed.reason, kind: parsed.kind }
+    } catch {
+      return undefined
+    }
+  }
+
+  function writeRetiredNotice(reason: string, kind: 'retired' | 'sign-in-required'): void {
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    const temporary = retiredNoticePath + '.' + String(process.pid) + '.tmp'
+    writeFileSync(temporary, JSON.stringify({ reason, kind } satisfies RetiredNotice) + '\n', { mode: 0o600 })
+    renameSync(temporary, retiredNoticePath)
+  }
+
+  function clearRetiredNotice(): void {
+    rmSync(retiredNoticePath, { force: true })
+  }
+
   /** Remove everything this organisation put on the machine. */
-  async function wipe(reason: string): Promise<void> {
+  async function wipe(reason: string, notice?: RetiredNotice): Promise<void> {
     options.log('[enterprise] removing managed configuration: ' + reason)
     removeManagedConfiguration({ dshHome: dshHome() })
     rmSync(statePath, { force: true })
+    if (notice !== undefined) writeRetiredNotice(notice.reason, notice.kind)
+    else clearRetiredNotice()
     const current = serverSession()
     if (current !== undefined) {
       await current.signOut()
@@ -314,7 +341,14 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     const gate = { organization, server: source.enrollment.server, personalAllowed }
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!current.isSignedIn()) {
-        if (!interactive) return { kind: 'sign-in', ...gate }
+        if (!interactive) {
+          const notice = readRetiredNotice()
+          return {
+            kind: 'sign-in',
+            ...gate,
+            ...notice !== undefined && { reason: notice.reason, reasonKind: notice.kind },
+          }
+        }
         try {
           await current.signIn()
           options.focusApp?.()
@@ -326,17 +360,19 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         const state = await current.fetchDesiredState()
         lastCheckedAt = Date.now()
         if (state.wipe === true) {
-          await wipe('the server retired this device')
-          return { kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: zh('IT 管理员已停用这台设备或你的账号。', 'Your IT administrator retired this device or your account.') }
+          const reason = zh('你的账号或这台设备已被管理员停用，请联系 IT。', 'Your account or this device has been disabled by your administrator. Please contact IT.')
+          await wipe('the server retired this device', { reason, kind: 'retired' })
+          return { kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason }
         }
         accept(state, 'server')
+        clearRetiredNotice()
         return { kind: 'ready' }
       } catch (error) {
         if (!(error instanceof SessionError)) throw error
         if (error.kind === 'sign-in-required') continue
         if (error.kind === 'device-revoked') {
-          await wipe('the server revoked this device')
-          return { kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: zh('IT 管理员已停用这台设备或你的账号。', 'Your IT administrator retired this device or your account.') }
+          await wipe('the server revoked this device', { reason: error.message, kind: 'retired' })
+          return { kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: error.message }
         }
         const cached = readCache()
         if (cached !== undefined && cached.source === 'server' && usableOffline(cached.state, cached.receivedAt, Date.now())) {
@@ -465,8 +501,9 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         backOnline()
         lastCheckedAt = Date.now()
         if (state.wipe === true) {
-          await wipe('the server retired this device')
-          onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: zh('IT 管理员已停用这台设备或你的账号。', 'Your IT administrator retired this device or your account.') })
+          const reason = zh('你的账号或这台设备已被管理员停用，请联系 IT。', 'Your account or this device has been disabled by your administrator. Please contact IT.')
+          await wipe('the server retired this device', { reason, kind: 'retired' })
+          onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason })
           return 'applied'
         }
         const changed = accept(state, 'server')
@@ -476,10 +513,11 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         return 'unchanged'
       } catch (error) {
         if (error instanceof SessionError && error.kind === 'device-revoked') {
-          await wipe('the server revoked this device')
+          await wipe('the server revoked this device', { reason: error.message, kind: 'retired' })
           onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: error.message })
         } else if (error instanceof SessionError && error.kind === 'sign-in-required') {
-          onRetired({ kind: 'sign-in', organization: source.enrollment.organization.name, server: source.enrollment.server, personalAllowed, reason: error.message })
+          writeRetiredNotice(error.message, 'sign-in-required')
+          onRetired({ kind: 'sign-in', organization: source.enrollment.organization.name, server: source.enrollment.server, personalAllowed, reason: error.message, reasonKind: 'sign-in-required' })
         } else {
           wentOffline(error)
           options.log('[enterprise] refresh failed: ' + (error instanceof Error ? error.message : String(error)))
@@ -708,6 +746,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       writeFileSync(temporary, JSON.stringify(enrollment, undefined, 2) + '\n', { mode: 0o600 })
       renameSync(temporary, joinedPath)
       rmSync(personalChoicePath, { force: true })
+      clearRetiredNotice()
       options.log('[enterprise] joined ' + enrollment.organization.id + ' at ' + server)
       return { ok: true, organization: enrollment.organization.name }
     } catch (error) {

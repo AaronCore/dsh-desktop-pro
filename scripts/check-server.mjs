@@ -479,6 +479,35 @@ try {
   assert.equal(existsSync(joinedFile), false, 'leaving removes the enrollment')
   assert.equal(controllerFor().status().joinable, true, 'and the next start is personal use again')
   console.log('✓ joining from settings: the server is named first, keys arrive only after sign-in, IT wins, and leaving is clean')
+
+  // FIX-016: an employee whose account was disabled/revoked while signed in keeps seeing the reason after restart, until re-sign-in succeeds.
+  const retiredHome = join(work, 'retired-client')
+  const retiredManaged = join(work, 'retired-it')
+  mkdirSync(retiredManaged, { recursive: true })
+  writeFileSync(join(retiredManaged, 'enrollment.json'), JSON.stringify({ ...enrollment.value }))
+  const makeRetiredController = () => createEnterpriseController({
+    clientHome: retiredHome, managedDir: retiredManaged, clientVersion: '1.0.0', chinese: () => true,
+    policyPluginPath: () => policyPlugin, secrets: () => PLAIN_CODEC, openBrowser: browserFor('jo@acme.example'),
+    runPluginCommand: async () => ({ ok: true }), dshVersion: () => undefined, log: () => {},
+  })
+  const activeCtrl = makeRetiredController()
+  assert.deepEqual(await activeCtrl.prepare(true), { kind: 'ready' })
+  const retiredEvents = []
+  activeCtrl.startPolling((r) => { retiredEvents.push(r) })
+  assert.equal((await admin('PATCH', '/admin/api/users/' + joUser.id, { status: 'disabled' }, adaCookie)).status, 200)
+  await activeCtrl.checkNow()
+  activeCtrl.stop()
+  assert.ok(retiredEvents.length >= 1, 'polling detects user disable and retires session')
+  const afterRestart = makeRetiredController()
+  const gateReadiness = await afterRestart.prepare(false)
+  assert.equal(gateReadiness.kind, 'sign-in', 'restarted client asks employee to sign in again')
+  assert.equal(gateReadiness.reasonKind, 'retired', 'sign-in gate knows the previous session was retired/disabled')
+  assert.match(gateReadiness.reason ?? '', /停用/, 'sign-in gate displays Chinese disabled explanation')
+  assert.equal((await admin('PATCH', '/admin/api/users/' + joUser.id, { status: 'active' }, adaCookie)).status, 200)
+  assert.deepEqual(await afterRestart.prepare(true), { kind: 'ready' })
+  assert.equal(existsSync(join(retiredHome, 'enterprise', 'retired-notice.json')), false, 're-sign-in clears retired notice')
+  afterRestart.stop()
+  console.log('✓ disabled employee keeps retired explanation across restart and clears it on re-sign-in (FIX-016)')
 } finally {
   await app.close()
   gateway.close()

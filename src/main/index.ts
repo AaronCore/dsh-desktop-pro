@@ -1984,7 +1984,16 @@ function showEnterpriseGate(readiness: Exclude<Readiness, { kind: 'ready' }>): v
     ] },
     primary: signIn ? zh('使用企业账号登录', 'Sign in with organisation account') : zh('重试', 'Retry'),
     ...signIn && { primaryNote: zh('将在浏览器打开 ', 'Opens in browser: ') + new URL(readiness.server).host },
-    ...(signIn ? readiness.reason !== undefined && readiness.reason !== '' && { problem: readiness.reason, problemLabel: zh('上次登录未完成', 'Last sign-in incomplete') } : { problem: readiness.reason }),
+    ...(signIn
+      ? readiness.reason !== undefined && readiness.reason !== '' && {
+        problem: readiness.reason,
+        problemLabel: readiness.reasonKind === 'retired'
+          ? zh('账号已停用', 'Account disabled')
+          : readiness.reasonKind === 'sign-in-required'
+            ? zh('需要重新登录', 'Sign-in required')
+            : zh('上次登录未完成', 'Last sign-in incomplete'),
+      }
+      : { problem: readiness.reason }),
     ...personalAllowed && { personal: {
       title: zh('个人模式', 'Personal mode'),
       text: zh('使用个人 Key 与独立数据', 'Use your own API key and separate personal data'),
