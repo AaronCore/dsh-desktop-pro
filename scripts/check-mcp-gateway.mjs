@@ -66,6 +66,18 @@ const upstreamMcp = createServer((req, res) => {
         res.end()
         return
       }
+      if (toolName === 'sse_hold_after_result' || toolName === 'sse_hold_before_result') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'mcp-session-id': String(req.headers['mcp-session-id'] || 'sess-sse') })
+        if (toolName === 'sse_hold_after_result') {
+          res.write('event: message\ndata: ' + JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: 'sse-done' }] } }) + '\n\n')
+        } else {
+          res.write('event: message\ndata: ' + JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progress: 1 } }) + '\n\n')
+        }
+        const timer = setTimeout(() => { if (!res.writableEnded) res.end() }, 5000)
+        timer.unref()
+        res.on('close', () => { clearTimeout(timer); if (!res.writableEnded) res.end() })
+        return
+      }
       if (toolName === 'fail_tool') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { isError: true, content: [{ type: 'text', text: 'upstream tool failed' }] } }))
@@ -333,6 +345,56 @@ try {
   assert.match(csv, /^\ufeff?time,member,email,department,mcp,tool,method/)
   assert.match(csv, /Alice,alice@acme\.example,Search,web-search,web_search/)
   console.log('✓ MCP usage summary, tool breakdown, request log, and CSV export verified')
+
+  // MCP SSE tool call: disconnecting after JSON-RPC result records ok; before result records stream_interrupted.
+  {
+    const mcpStreamAndAbortOn = async (marker, id, toolName) => {
+      const ac = new AbortController()
+      const response = await fetch(base + '/mcp/web-search', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: toolName, arguments: {} } }),
+        signal: ac.signal,
+      })
+      assert.equal(response.status, 200)
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let seenText = ''
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          seenText += decoder.decode(value, { stream: true })
+          if (seenText.includes(marker)) {
+            ac.abort()
+            break
+          }
+        }
+      } catch (error) {
+        if (!ac.signal.aborted) throw error
+      }
+    }
+    const waitForMcpRequest = async (toolName) => {
+      const deadline = Date.now() + 2000
+      while (Date.now() < deadline) {
+        const rows = (await admin('GET', '/admin/api/usage/mcp/requests?limit=10')).body
+        const hit = rows.find(row => row.tool_name === toolName)
+        if (hit !== undefined) return hit
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      throw new Error('timed out waiting for mcp_requests row for ' + toolName)
+    }
+    await mcpStreamAndAbortOn('sse-done', 40, 'sse_hold_after_result')
+    const afterResult = await waitForMcpRequest('sse_hold_after_result')
+    assert.equal(afterResult.status, 'ok')
+    assert.equal(afterResult.error, null)
+
+    await mcpStreamAndAbortOn('notifications/progress', 41, 'sse_hold_before_result')
+    const beforeResult = await waitForMcpRequest('sse_hold_before_result')
+    assert.equal(beforeResult.status, 'error')
+    assert.equal(beforeResult.error, 'stream_interrupted')
+    console.log('✓ MCP SSE tool calls record ok when client disconnects after result, and stream_interrupted before result')
+  }
 
   // Deleting an MCP removes its MCP-specific quotas.
   await admin('POST', '/admin/api/quotas', { targetType: 'mcp', targetId: 'docs-mcp', scopeType: 'tenant', period: 'day', metric: 'requests', amount: 10, action: 'block' })

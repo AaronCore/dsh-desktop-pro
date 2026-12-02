@@ -43,7 +43,21 @@ const upstream = createServer((req, res) => {
     const json = JSON.parse(body || '{}')
     seen.push({ path: req.url, authorization: req.headers.authorization, body: json })
     if (json.stream === true) {
+      const content = json.messages?.[0]?.content
       res.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (content === 'disconnect-after-done' || content === 'disconnect-before-done') {
+        if (content === 'disconnect-after-done') {
+          res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }) + '\n\n')
+          res.write('data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 1 } }) + '\n\n')
+          res.write('data: [DONE]\n\n')
+        } else {
+          res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'half' } }] }) + '\n\n')
+        }
+        const timer = setTimeout(() => { if (!res.writableEnded) res.end() }, 5000)
+        timer.unref()
+        res.on('close', () => { clearTimeout(timer); if (!res.writableEnded) res.end() })
+        return
+      }
       res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'he' } }] }) + '\n\n')
       res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'llo' } }] }) + '\n\n')
       res.write('data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 7, completion_tokens: 2 } }) + '\n\n')
@@ -239,6 +253,63 @@ try {
   assert.equal((await llm(key, 'chat/completions', { model: 'company-chat', messages: [] })).status, 429, 'a sub-department\'s requests count toward the parent\'s budget')
   await admin('DELETE', '/admin/api/quotas/' + budget.id)
   console.log('✓ department limits include sub-departments')
+
+  // Disconnecting after [DONE] records ok; disconnecting mid-stream still records stream_interrupted.
+  {
+    const streamAndAbortOn = async (marker, content) => {
+      const ac = new AbortController()
+      const response = await fetch(base + '/llm/v1/chat/completions', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-chat', stream: true, messages: [{ role: 'user', content }] }),
+        signal: ac.signal,
+      })
+      assert.equal(response.status, 200)
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let seenText = ''
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          seenText += decoder.decode(value, { stream: true })
+          if (seenText.includes(marker)) {
+            ac.abort()
+            break
+          }
+        }
+      } catch (error) {
+        if (!ac.signal.aborted) throw error
+      }
+    }
+    const knownIds = new Set((await admin('GET', '/admin/api/usage/requests?limit=20')).body.map(row => row.id))
+    const waitForNewRequest = async () => {
+      const deadline = Date.now() + 2000
+      while (Date.now() < deadline) {
+        const rows = (await admin('GET', '/admin/api/usage/requests?limit=10')).body
+        const hit = rows.find(row => !knownIds.has(row.id))
+        if (hit !== undefined) {
+          knownIds.add(hit.id)
+          return hit
+        }
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      throw new Error('timed out waiting for gateway_requests row')
+    }
+    await streamAndAbortOn('[DONE]', 'disconnect-after-done')
+    const afterDone = await waitForNewRequest()
+    assert.equal(afterDone.status, 'ok')
+    assert.equal(afterDone.error, null)
+    assert.equal(afterDone.stop_reason, 'stop')
+    assert.equal(afterDone.input_tokens, 9)
+    assert.equal(afterDone.output_tokens, 1)
+
+    await streamAndAbortOn('half', 'disconnect-before-done')
+    const beforeDone = await waitForNewRequest()
+    assert.equal(beforeDone.status, 'error')
+    assert.equal(beforeDone.error, 'stream_interrupted')
+    console.log('✓ streamed completions record ok when client disconnects after [DONE], and stream_interrupted before [DONE]')
+  }
 
   // Each device has its own key: revoking one leaves the person's others working.
   const laptop = new ServerSession({ enrollment, home: join(work, 'alice-laptop'), secrets: PLAIN_CODEC, openBrowser: browserFor('alice@acme.example'), clientVersion: '1.0.0', signInTimeoutMs: 3000 })

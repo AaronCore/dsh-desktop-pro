@@ -133,20 +133,42 @@ function inspectRpcMessage(value: unknown): string | null {
   return null
 }
 
-function readRpcError(tail: string, contentType: string): string | null {
-  if (!contentType.includes('event-stream')) {
-    try { return inspectRpcMessage(JSON.parse(tail) as unknown) } catch { return null }
+function collectRpcResponseIds(value: unknown, ids: Set<string | number | null>): void {
+  if (value === null || typeof value !== 'object') return
+  if (Array.isArray(value)) {
+    for (const item of value) collectRpcResponseIds(item, ids)
+    return
   }
-  for (const line of tail.split('\n')) {
-    if (!line.startsWith('data:')) continue
-    const data = line.slice(5).trim()
-    if (data === '' || data === '[DONE]') continue
+  const msg = value as Record<string, unknown>
+  if (!Object.hasOwn(msg, 'result') && !Object.hasOwn(msg, 'error')) return
+  const rawId = msg['id']
+  if (typeof rawId === 'string' || typeof rawId === 'number' || rawId === null) ids.add(rawId)
+}
+
+function readRpcReply(tail: string, contentType: string, expectedIds: ReadonlyArray<string | number | null>): { error: string | null; completed: boolean } {
+  if (!contentType.includes('event-stream')) {
+    try { return { error: inspectRpcMessage(JSON.parse(tail) as unknown), completed: false } } catch { return { error: null, completed: false } }
+  }
+  let rpcError: string | null = null
+  let seenDone = false
+  const respondedIds = new Set<string | number | null>()
+  for (const rawLine of tail.split('\n')) {
+    const trimmed = rawLine.trim()
+    if (!trimmed.startsWith('data:')) continue
+    const data = trimmed.slice(5).trim()
+    if (data === '') continue
+    if (data === '[DONE]') {
+      seenDone = true
+      continue
+    }
     try {
-      const found = inspectRpcMessage(JSON.parse(data) as unknown)
-      if (found !== null) return found
+      const parsed = JSON.parse(data) as unknown
+      collectRpcResponseIds(parsed, respondedIds)
+      if (rpcError === null) rpcError = inspectRpcMessage(parsed)
     } catch { /* partial line at start of tail */ }
   }
-  return null
+  const allResponded = expectedIds.length > 0 && expectedIds.every(id => respondedIds.has(id))
+  return { error: rpcError, completed: seenDone || allResponded }
 }
 
 function buildUpstreamHeaders(req: IncomingMessage, item: LibraryMcp, method: string): Headers {
@@ -180,10 +202,10 @@ async function streamUpstreamResponse(ctx: Context, upstream: Response): Promise
   if (upstream.body !== null) {
     try {
       for await (const chunk of Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream<Uint8Array>)) {
+        tail = (tail + Buffer.from(chunk as Uint8Array).toString('utf8')).slice(-24_000)
         if (!ctx.res.write(chunk)) {
           await new Promise<void>((resolve) => { ctx.res.once('drain', resolve); ctx.res.once('close', resolve) })
         }
-        tail = (tail + Buffer.from(chunk as Uint8Array).toString('utf8')).slice(-24_000)
       }
     } catch {
       cut = true
@@ -385,12 +407,14 @@ export function installMcpProxy(router: Router, store: Store, config: ServerConf
 
       const { tail, cut, type } = await streamUpstreamResponse(ctx, upstream)
       if (parsed.toolCalls.length > 0) {
-        const rpcError = readRpcError(tail, type)
-        const ok = upstream.ok && !cut && rpcError === null
-        const error = ok ? null : cut ? 'stream_interrupted' : rpcError ?? 'upstream_' + String(upstream.status)
+        const expectedIds = parsed.toolCalls.map(call => call.id).filter((id): id is string | number | null => id !== undefined)
+        const rpc = readRpcReply(tail, type, expectedIds)
+        const interrupted = cut && !rpc.completed
+        const ok = upstream.ok && !interrupted && rpc.error === null
+        const error = ok ? null : interrupted ? 'stream_interrupted' : rpc.error ?? 'upstream_' + String(upstream.status)
         await recordCalls(ok ? 'ok' : 'error', upstream.status, error)
       }
-      ctx.res.end()
+      if (!ctx.res.writableEnded) ctx.res.end()
     } finally {
       const left = (inFlight.get(person.id) ?? 1) - 1
       if (left <= 0) inFlight.delete(person.id)
