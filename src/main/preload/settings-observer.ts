@@ -6,6 +6,7 @@ import { DESKTOP_TAB_ID, DESKTOP_PANEL_ID } from './constants.ts'
 import { removeSettingsIntegration, reconcileSettingsNavigation } from './settings-navigation.ts'
 import { paintUpdateCard } from './update-card.ts'
 import { injectKeyHelp } from './key-help.ts'
+import { injectManagedDiscoverNotice } from './managed-discover-notice.ts'
 import { currentEnglish } from './language.ts'
 
 let watching = false
@@ -39,6 +40,7 @@ export function watchSettingsDialog(): () => void {
   })
   const probe = (): void => {
     injectKeyHelp()
+    injectManagedDiscoverNotice()
     try {
       const host = inspectSettingsHost()
       if (host.state !== 'absent' && observedDialog !== host.dialog) {

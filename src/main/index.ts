@@ -2152,10 +2152,10 @@ async function signOutOfOrganisation(): Promise<void> {
   const answer = await showConfirmationDialog(mainWindow, leaving ? {
     type: 'warning',
     title: 'DSH Desktop Pro',
-    buttons: [chinese ? '取消' : 'Cancel', chinese ? '离开' : 'Leave'],
+    buttons: [chinese ? '取消' : 'Cancel', chinese ? '离开组织' : 'Leave organisation'],
     defaultId: 0,
     cancelId: 0,
-    message: chinese ? '离开 ' + organization + '？' : 'Leave ' + organization + '?',
+    message: chinese ? '离开组织 ' + organization + '？' : 'Leave ' + organization + '?',
     detail: chinese
       ? '会退出企业账号，移除组织下发的模型凭据、插件配置和 Skill，并重启客户端回到个人使用。组织的会话记录保留在这台电脑上；以后可以在桌面设置里重新加入。'
       : 'This signs you out, removes the organisation\'s model credentials, plugin settings and skills, and restarts the client for personal use. The organisation\'s sessions stay on this computer; you can join again from Desktop settings.',
