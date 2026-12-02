@@ -395,8 +395,7 @@ export async function renderList(ctx) {
   const hasDirectory = identityInfo?.directory !== null && identityInfo?.directory !== undefined
   const imQuickBanner = writable && !hasDirectory && h('div', { class: 'im-banner' },
     h('div', { class: 'im-banner-text' },
-      h('div', { class: 'im-banner-title' }, t('接入企业 IM，自动同步组织架构与授权登录')),
-      h('div', { class: 'im-banner-sub' }, t('推荐优先打通飞书、钉钉或企业微信，部门架构将自动对齐场景包权限；手动添加与 CSV 导入作为补充'))),
+      h('div', { class: 'im-banner-title' }, t('接入企业 IM，自动同步组织架构与授权登录'))),
     h('div', { class: 'im-banner-actions' },
       button(t('接入飞书'), { kind: 'small primary', onclick: () => imConfigDialog(ctx, 'feishu', identityInfo) }),
       button(t('接入钉钉'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'dingtalk', identityInfo) }),
@@ -778,7 +777,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
   if (isDirect) {
     void loadMemberUsage(ctx, person, departments).then(({ summary, node }) => {
       usageStatValue.textContent = yuan(summary.totals.costMicros)
-      usageStatSub.textContent = tf('{req} 次请求 · {tok} Token', { req: full(summary.totals.requests), tok: compact(summary.totals.tokens) })
+      usageStatSub.textContent = tf('{req} 次请求 / {tok} Token', { req: full(summary.totals.requests), tok: compact(summary.totals.tokens) })
       if (activeTab === 'usage') usageHost.replaceChildren(node)
     }, (error) => {
       usageStatValue.textContent = '—'
@@ -837,7 +836,7 @@ async function loadMemberUsage(ctx, person, departments) {
     body: status.length === 0
       ? h('p', { class: 'muted' }, t('没有额度限制他的用量。'))
       : h('ul', { class: 'quota-lines' }, status.map(item => h('li', {},
-        h('div', { class: 'quota-head' }, h('span', {}, scopeName(item.quota, people, deptName) + ' · ' + PERIOD_LABEL[item.quota.period] + ' ' + quotaAmount(item.quota.metric, item.quota.amount)),
+        h('div', { class: 'quota-head' }, h('span', {}, scopeName(item.quota, people, deptName) + ' / ' + PERIOD_LABEL[item.quota.period] + ' ' + quotaAmount(item.quota.metric, item.quota.amount)),
           h('span', { class: 'title-line' },
             h('span', { class: item.spent ? 'bad-text' : 'faint' }, item.spent ? (item.quota.action === 'fallback' ? tf('已用完，改用 {m}', { m: modelName.get(item.quota.fallbackModel) ?? item.quota.fallbackModel }) : t('已用完')) : quotaAmount(item.quota.metric, item.used)),
             ctx.canWrite() && item.quota.scopeType === 'user' && button(t('修改'), { kind: 'small ghost', onclick: () => quotaDialog(ctx, { users, departments, catalog }, item.quota, { scopeType: 'user', scopeId: person.id }) }))),

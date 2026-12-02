@@ -101,7 +101,7 @@ export async function renderDistribution(ctx) {
           h('dt', {}, t('服务地址')), h('dd', { class: 'mono' }, enrollment.server),
           h('dt', {}, t('组织')), h('dd', {}, enrollment.organization.name),
           h('dt', {}, t('个人模式')), h('dd', {}, personal ? t('允许') : t('不允许')),
-          h('dt', {}, t('签名公钥')), h('dd', {}, tf('{n} 把', { n: enrollment.keys.length }), h('span', { class: 'faint mono' }, ' · ' + enrollment.keys.map(key => key.keyId).join(', ')))),
+          h('dt', {}, t('签名公钥')), h('dd', {}, tf('{n} 把', { n: enrollment.keys.length }), h('span', { class: 'faint mono' }, ' / ' + enrollment.keys.map(key => key.keyId).join(', ')))),
         h('details', { class: 'details-box' },
           h('summary', {}, t('查看 JSON 内容（不含密钥）')),
           h('pre', { class: 'code' }, JSON.stringify(enrollment, null, 2))),

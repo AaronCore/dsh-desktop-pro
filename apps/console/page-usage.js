@@ -75,12 +75,10 @@ export async function render(ctx) {
 
   const kpi = (label, value, sub, tone) => h('div', { class: 'kpi' + (tone ? ' ' + tone : '') }, h('div', { class: 'kpi-label' }, label), h('div', { class: 'kpi-value' }, value), sub && h('div', { class: 'kpi-sub' }, sub))
   const kpis = h('div', { class: 'kpis' },
-    kpi(t('请求'), full(totals.requests), tf('成功率 {p}', { p: percent(totals.ok, totals.requests) })),
-    kpi('Token', compact(totals.tokens), tf('输入 {i} · 输出 {o}', { i: compact(totals.input + totals.cacheRead), o: compact(totals.output) })),
-    kpi(t('缓存命中'), percent(totals.cacheRead, totals.input + totals.cacheRead), tf('{n} Token 来自缓存', { n: compact(totals.cacheRead) })),
+    kpi(t('请求'), full(totals.requests), tf('成功率 {p}', { p: percent(totals.ok, totals.requests) }) + ' / ' + t('首字延迟') + ' ' + duration(totals.ttftP50)),
+    kpi('Token', compact(totals.tokens), tf('输入 {i} / 输出 {o}', { i: compact(totals.input + totals.cacheRead), o: compact(totals.output) })),
     kpi(t('费用'), yuan(totals.costMicros), totals.unpriced > 0 ? tf('另有 {n} 次请求的模型没有定价', { n: full(totals.unpriced) }) : t('按模型目录里的价格估算'), totals.unpriced > 0 ? 'warn' : ''),
-    kpi(t('活跃成员'), full(totals.people), totals.refused > 0 ? tf('被拦截 {n} 次', { n: full(totals.refused) }) : t('没有被拦截的请求')),
-    kpi(t('首字延迟'), duration(totals.ttftP50), totals.ttftP95 === null ? t('流式请求的中位数') : tf('P95 {v}', { v: duration(totals.ttftP95) }) + (totals.outputSpeed ? ' · ' + tf('{n} Token/秒', { n: totals.outputSpeed }) : '')))
+    kpi(t('活跃成员'), full(totals.people), totals.refused > 0 ? tf('被拦截 {n} 次', { n: full(totals.refused) }) : t('没有被拦截的请求')))
 
   const breakdownRows = { user: summary.byUser, department: summary.byDepartment, model: summary.byModel, client: summary.byClient }[breakdown]
   const nameOf = (row) => {
@@ -126,7 +124,7 @@ export async function render(ctx) {
               { label: t('费用'), className: 'num', cell: row => yuan(row.costMicros) },
               { label: t('失败 / 拦截'), className: 'num', cell: row => (row.errors + row.refused > 0 ? h('span', { class: 'bad-text' }, full(row.errors) + ' / ' + full(row.refused)) : h('span', { class: 'faint' }, '0')) },
               { label: tf('占比（{m}）', { m: MEASURES[measure] }), cell: row => shareBar(shareOf(row), shareBase, percent(shareOf(row), shareBase)) },
-            ], breakdownRows.slice(0, 50)),
+            ], breakdownRows.slice(0, 20)),
           ],
         }),
         await requestsPanel(ctx, params, people, modelName),
@@ -151,7 +149,7 @@ function trendChart(summary, measure) {
   const ticks = days.length <= 1 ? days : [days[0], days[Math.floor((days.length - 1) / 2)], days[days.length - 1]]
   return h('div', { class: 'chart', role: 'img', 'aria-label': t('每日用量趋势') },
     h('div', { class: 'chart-scale' }, h('span', {}, format(max)), h('span', {}, format(max / 2)), h('span', {}, '0')),
-    h('div', { class: 'chart-plot' }, h('div', { class: 'chart-grid' }, h('i'), h('i'), h('i')), h('div', { class: 'chart-cols' }, columns)),
+    h('div', { class: 'chart-plot' }, h('div', { class: 'chart-grid' }, h('span'), h('span'), h('span')), h('div', { class: 'chart-cols' }, columns)),
     h('div', { class: 'chart-axis' }, ticks.map(day => h('span', {}, day.slice(5)))))
 }
 
@@ -169,7 +167,7 @@ async function requestsPanel(ctx, params, people, modelName) {
   const status = STATUS_FILTERS.some(([value]) => value === ctx.query.get('status')) ? ctx.query.get('status') ?? '' : ''
   const query = new URLSearchParams(params)
   if (status) query.set('status', status)
-  query.set('limit', '50')
+  query.set('limit', '12')
   const rows = await api('GET', '/admin/api/usage/requests?' + query)
   const host = h('div')
   const here = (value) => { const next = new URLSearchParams(ctx.query); if (value) next.set('status', value); else next.delete('status'); return '#/usage?' + next }
@@ -178,12 +176,11 @@ async function requestsPanel(ctx, params, people, modelName) {
     { label: t('成员'), cell: row => h('a', { href: '#/members/' + row.user_id }, people.get(row.user_id)?.name ?? row.user_id) },
     { label: t('模型'), cell: row => h('div', {},
       h('div', { class: 'cell-title' }, modelName.get(row.model) ?? row.model),
-      row.fallback_from && h('div', { class: 'cell-sub' }, badge(tf('从 {m} 降级', { m: modelName.get(row.fallback_from) ?? row.fallback_from }), 'warn')),
-      row.served_model && row.served_model !== row.model && h('div', { class: 'cell-sub mono' }, '→ ' + row.served_model)) },
+      row.fallback_from && h('div', { class: 'cell-sub' }, badge(tf('从 {m} 降级', { m: modelName.get(row.fallback_from) ?? row.fallback_from }), 'warn'))) },
     { label: t('输入 / 输出'), className: 'num', cell: row => compact(row.input_tokens + row.cache_read_tokens) + ' / ' + compact(row.output_tokens) },
     { label: t('费用'), className: 'num', cell: row => yuan(row.cost_micros) },
     { label: t('首字 / 总耗时'), className: 'num', cell: row => duration(row.ttft_ms) + ' / ' + duration(row.duration_ms) },
-    { label: t('结果'), cell: row => row.status === 'ok' ? badge(t('成功'), 'ok') : h('div', {}, badge(row.status === 'refused' ? t('被拦截') : t('失败'), row.status === 'refused' ? 'warn' : 'bad'), h('div', { class: 'cell-sub' }, ERROR_TEXT[row.error] ?? row.error ?? 'HTTP ' + row.http_status)) },
+    { label: t('结果'), cell: row => row.status === 'ok' ? h('span', { class: 'faint' }, t('成功')) : h('div', {}, badge(row.status === 'refused' ? t('被拦截') : t('失败'), row.status === 'refused' ? 'warn' : 'bad'), h('div', { class: 'cell-sub' }, ERROR_TEXT[row.error] ?? row.error ?? 'HTTP ' + row.http_status)) },
   ]
   let last = rows.at(-1)?.started_at
   const more = button(t('加载更多'), { kind: 'small', onclick: async () => {
@@ -191,10 +188,10 @@ async function requestsPanel(ctx, params, people, modelName) {
     const next = await api('GET', '/admin/api/usage/requests?' + query + '&before=' + last)
     rows.push(...next)
     last = rows.at(-1)?.started_at
-    draw(next.length === 50)
+    draw(next.length === 12)
   } })
   const draw = (hasMore) => host.replaceChildren(...[table(columns, rows, { emptyState: empty({ iconName: 'check', title: t('没有符合条件的请求') }) }), hasMore && h('div', { class: 'panel-more' }, more)].filter(Boolean))
-  draw(rows.length === 50)
+  draw(rows.length === 12)
   return panel({
     title: t('请求明细'),
     flush: true,

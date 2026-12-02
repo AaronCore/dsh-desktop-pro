@@ -162,10 +162,10 @@ function planBody(plan) {
   return [
     plan.blocked && callout('bad', tf('这次会停用 {n} 人，超过允许的上限（{limit} 人，受管理在职 {active} 人）。常见原因是应用的通讯录权限范围被改小，或接口暂时返回了空列表。确认无误才强制同步。', { n: plan.blocked.disabling, limit: plan.blocked.limit, active: plan.blocked.managedActive })),
     total === 0 && empty({ iconName: 'check', title: t('与通讯录一致'), text: tf('{n} 人没有变化。', { n: plan.unchanged }) }),
-    list(t('新增成员'), u.create, user => [user.name, user.email && h('span', { class: 'faint' }, ' · ' + user.email)]),
+    list(t('新增成员'), u.create, user => [user.name, user.email && h('span', { class: 'faint' }, ' / ' + user.email)]),
     list(t('认领已有成员'), u.adopt, item => [item.name, h('span', { class: 'faint' }, ' → ' + item.user.name + t('（同一邮箱，保留角色和设备）'))]),
-    list(t('更新成员'), u.update, item => [item.name, h('span', { class: 'faint' }, ' · ' + item.fields.map(field => ({ name: t('姓名'), email: t('邮箱'), department: t('部门') })[field]).join('、'))]),
-    list(t('停用成员'), u.disable, item => [item.name, h('span', { class: 'faint' }, ' · ' + (item.reason === 'missing' ? t('已不在通讯录') : t('已离职或被冻结')))]),
+    list(t('更新成员'), u.update, item => [item.name, h('span', { class: 'faint' }, ' / ' + item.fields.map(field => ({ name: t('姓名'), email: t('邮箱'), department: t('部门') })[field]).join('、'))]),
+    list(t('停用成员'), u.disable, item => [item.name, h('span', { class: 'faint' }, ' / ' + (item.reason === 'missing' ? t('已不在通讯录') : t('已离职或被冻结')))]),
     list(t('恢复成员'), u.enable, item => item.name),
     list(t('新增部门'), d.create, dep => dep.name),
     list(t('更新部门'), d.update, dep => [dep.was.name, dep.was.name !== dep.name ? ' → ' + dep.name : h('span', { class: 'faint' }, t('（上级部门变了）'))]),

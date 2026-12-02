@@ -63,7 +63,7 @@ export async function renderList(ctx) {
           { label: t('场景包'), value: (usedIn.get(skill.id)?.length ?? 0) === 0
             ? '—'
             : usedIn.get(skill.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
-          { label: t('版本'), value: ['v' + String(skill.version), ' · ', timeCell(skill.updatedAt)] },
+          { label: t('版本'), value: ['v' + String(skill.version), ' / ', timeCell(skill.updatedAt)] },
         ],
         actions: writable ? [button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushSkillToProfile(ctx, skill) })] : [],
         onclick: () => { location.hash = '#/skills/' + encodeURIComponent(skill.id) },
@@ -275,7 +275,7 @@ export async function renderDetail(ctx, rawId) {
         : h('div', { class: 'chips' }, skill.subscriberIds.map(userId => h('a', { class: 'chip', href: '#/members/' + encodeURIComponent(userId) }, people.get(userId) ?? userId))),
     }),
     h('div', { class: 'form-actions' }, writable && skill && button(t('删除 Skill'), { kind: 'danger ghost', onclick: remove }), h('span', { class: 'spacer' }),
-      skill && h('span', { class: 'faint' }, tf('v{n} · 更新于 ', { n: skill.version }), timeCell(skill.updatedAt)), save),
+      skill && h('span', { class: 'faint' }, tf('v{n} / 更新于 ', { n: skill.version }), timeCell(skill.updatedAt)), save),
   ].filter(Boolean))
   draw()
 

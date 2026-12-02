@@ -99,7 +99,8 @@ try {
   const consoleLoginPage = await fetch(base + '/admin/login', { headers: { cookie: 'dsh_lang=zh', 'accept-language': 'en-US' } })
   const audCookie = (consoleLoginPage.headers.get('set-cookie') ?? '').split(';')[0]
   const consoleLoginHtml = await consoleLoginPage.text()
-  assert.match(consoleLoginHtml, /Acme · 仅限管理员与审计员/)
+  assert.match(consoleLoginHtml, /<h1>登录管理控制台<\/h1>/)
+  assert.match(consoleLoginHtml, /<p class="lead">Acme<\/p>/)
   assert.match(consoleLoginHtml, /href="\/console\/"/)
   const consoleFlow = /name="flow" value="([^"]+)"/.exec(consoleLoginHtml)?.[1]
   assert.ok(consoleFlow)

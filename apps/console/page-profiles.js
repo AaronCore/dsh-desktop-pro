@@ -198,12 +198,12 @@ export async function createProfileDialog(ctx, options = {}) {
           ['none', t('暂不分配'), t('创建后在详情页补充配置再分配')],
         ]
         updateSave()
-        assignHost.replaceChildren(
+        assignHost.replaceChildren(...[
           h('div', { class: 'checks two' }, modeOptions.map(([value, label, desc]) => h('label', { class: 'check' + (assignMode === value ? ' on' : '') },
             h('input', { type: 'radio', name: 'create-assign', checked: assignMode === value, onchange: () => { assignMode = value; drawAssign() } }),
             h('div', {}, h('div', { class: 'check-title' }, label), h('div', { class: 'check-desc' }, desc))))),
           assignMode === 'assign' && h('div', { class: 'org-picker-wrap' }, picker.element),
-        )
+        ].filter(Boolean))
       }
       drawAssign()
       return {
@@ -778,7 +778,7 @@ async function pickSkillFromLibrary(spec, redraw) {
             } }),
             h('div', {},
               h('div', { class: 'check-title title-line' }, item.title, item.distribution === 'everyone' && badge(t('已全员下发'), 'plain')),
-              h('div', { class: 'check-desc mono' }, item.id + ' · ' + tf('{n} 个文件', { n: item.files.length })))))),
+              h('div', { class: 'check-desc mono' }, item.id + ' / ' + tf('{n} 个文件', { n: item.files.length })))))),
         ],
       actions: list.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('确定'), { kind: 'primary', onclick: () => close(true) })],
     }),
@@ -814,7 +814,7 @@ async function pickMcpFromLibrary(spec, redraw) {
               if (event.target.checked) chosen.add(item.id); else chosen.delete(item.id)
               event.target.closest('.check').classList.toggle('on', event.target.checked)
             } }),
-            h('div', {}, h('div', { class: 'check-title' }, item.title), h('div', { class: 'check-desc mono' }, item.id + ' · ' + item.config.transport))))),
+            h('div', {}, h('div', { class: 'check-title' }, item.title), h('div', { class: 'check-desc mono' }, item.id + ' / ' + item.config.transport))))),
         ],
       actions: list.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('确定'), { kind: 'primary', onclick: () => close(true) })],
     }),
@@ -940,7 +940,7 @@ function catalogProviderNames(catalog) {
 function profileCatalogModel(catalog, model) {
   if (!catalog.models.some(other => other.name === model.name && other.upstreamId !== model.upstreamId)) return model
   const name = catalogProviderNames(catalog).get(model.upstreamId) ?? model.upstreamId
-  return { ...model, name: model.name + ' · ' + name }
+  return { ...model, name: model.name + ' / ' + name }
 }
 
 function catalogModelChoices(catalog, selectable, chosen) {
@@ -959,7 +959,7 @@ function catalogModelChoices(catalog, selectable, chosen) {
           if (event.target.checked) chosen.add(model.id); else chosen.delete(model.id)
           event.target.closest('.check').classList.toggle('on', event.target.checked)
         } }),
-        h('div', {}, h('div', { class: 'check-title' }, model.name ?? model.id, model.recommended ? ' · ' + t('推荐') : ''),
+        h('div', {}, h('div', { class: 'check-title' }, model.name ?? model.id, model.recommended ? ' / ' + t('推荐') : ''),
           h('div', { class: 'check-desc mono' }, model.upstreamModel ?? model.id)))
     }))))
 }

@@ -16,7 +16,7 @@ export const PROVIDER_PRESETS = [
     name: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
     keysUrl: 'https://platform.deepseek.com/api_keys',
-    note: { zh: '官方直连 · Chat / Reasoner', en: 'Official API · Chat & Reasoner' },
+    note: { zh: '官方直连 / Chat / Reasoner', en: 'Official API / Chat & Reasoner' },
     models: ['deepseek-chat', 'deepseek-reasoner'],
   },
   {
@@ -25,7 +25,7 @@ export const PROVIDER_PRESETS = [
     name: { zh: '通义千问 / 阿里云百炼', en: 'Qwen / Alibaba Bailian' },
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     keysUrl: 'https://bailian.console.aliyun.com/?tab=model#/api-key',
-    note: { zh: 'DashScope · 按量 / Token Plan', en: 'DashScope · Pay-as-you-go & Token Plan' },
+    note: { zh: 'DashScope / 按量 / Token Plan', en: 'DashScope / Pay-as-you-go & Token Plan' },
     regions: [
       { id: 'cn', label: { zh: '中国大陆（按量）', en: 'China (Pay-as-you-go)' }, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
       { id: 'plan-cn', label: { zh: '百炼 Token Plan', en: 'Bailian Token Plan' }, baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', keysUrl: 'https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal' },

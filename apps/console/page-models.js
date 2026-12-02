@@ -7,7 +7,6 @@ import { findPresetByUrl, guessModelSpec, PRESET_GROUPS, presetText, PROVIDER_PR
 import { badge, busy, button, callout, confirmAction, copyButton, empty, field, h, openDialog, pageHead, panel, searchBox, select, table, toast } from './ui.js'
 
 const TAGS = [['reasoning', t('推理')], ['vision', t('看图')], ['code', t('编程')], ['fast', t('快速')], ['long', t('长上下文')]]
-const TAG_LABEL = Object.fromEntries(TAGS)
 
 export async function render(ctx) {
   const [catalog, profileList] = await Promise.all([api('GET', '/admin/api/catalog'), api('GET', '/admin/api/profiles')])
@@ -44,13 +43,11 @@ export async function render(ctx) {
     ctx.refresh()
   })
 
-  const gwKind = ctx.me.gateway
   const enabledModels = catalog.models.filter(model => model.enabled)
   ctx.render([{ label: t('模型与网关') }], [
     pageHead({
       title: t('模型与网关'),
       description: t('内置主流模型服务商预设，支持粘贴配置一键接入与自动参考计费'),
-      badges: [gwKind === 'direct' ? badge(t('内置网关'), 'ok') : gwKind === 'litellm' ? badge(t('已接入 LiteLLM'), 'ok') : badge(t('未接入'), 'warn')],
       actions: writable ? [button(t('添加服务商'), { kind: 'primary', iconName: 'plus', onclick: () => providerPickerDialog(ctx, catalog) })] : [],
     }),
     ctx.me.gateway !== 'direct' && callout('warn', t('模型目录仅对内置网关生效（DSH_GATEWAY=direct）')),
@@ -71,7 +68,7 @@ export async function render(ctx) {
       flush: true,
       body: table([
         { label: t('模型'), cell: model => h('div', {},
-          h('div', { class: 'title-line' }, h('span', { class: 'cell-title' }, model.name), model.recommended && badge(t('推荐'), 'accent'), model.tags.map(tag => badge(TAG_LABEL[tag] ?? tag, 'plain'))),
+          h('div', { class: 'title-line' }, h('span', { class: 'cell-title' }, model.name), model.recommended && badge(t('推荐'), 'accent')),
           h('div', { class: 'cell-sub mono' }, model.id, model.upstreamModel !== model.id && ' → ' + model.upstreamModel)) },
         { label: t('场景包'), className: 'wrap', cell: model => {
           const used = referencedBy.get(model.id) ?? []
@@ -79,7 +76,7 @@ export async function render(ctx) {
         } },
         { label: t('输入 / 输出（每百万 Token）'), className: 'num', cell: model => model.prices.input === null
           ? (writable
-            ? h('button', { type: 'button', class: 'badge-btn', onclick: () => modelDialog(ctx, catalog, model) }, badge(t('未定价 · 去设置'), 'warn'))
+            ? h('button', { type: 'button', class: 'badge-btn', onclick: () => modelDialog(ctx, catalog, model) }, badge(t('未定价 / 去设置'), 'warn'))
             : badge(t('未定价'), 'warn'))
           : h('div', {}, price(model.prices.input) + ' / ' + price(model.prices.output), model.prices.cacheRead !== null && h('div', { class: 'cell-sub' }, tf('缓存命中 {p}', { p: price(model.prices.cacheRead) }))) },
         { label: t('上下文'), className: 'num', cell: model => (model.contextWindow ? compact(model.contextWindow) : '—') },
@@ -223,7 +220,7 @@ function pasteConfigDialog(ctx, catalog, closeParent) {
         if (parsed.apiKey) found.push(t('已提取 API Key'))
         else if (parsed.placeholderKey) found.push(tf('示例占位 Key（{k}）需替换', { k: parsed.placeholderKey }))
         if (parsed.models.length > 0) found.push(tf('{n} 个模型', { n: parsed.models.length }))
-        feedback.replaceChildren(callout('ok', found.join(' · ')))
+        feedback.replaceChildren(callout('ok', found.join(' / ')))
       }
       input.addEventListener('input', parse)
       return {
@@ -252,7 +249,7 @@ function upstreamDialog(ctx, { upstream, preset, pasted, catalog } = {}) {
   const pristine = JSON.stringify(draft)
 
   return openDialog({
-    title: upstream ? tf('管理服务商 · {name}', { name: upstream.builtin ? t('默认服务商') : upstream.name }) : (activePreset ? tf('添加 {name}', { name: presetText(activePreset.name) }) : t('添加自定义服务商')),
+    title: upstream ? tf('管理服务商 / {name}', { name: upstream.builtin ? t('默认服务商') : upstream.name }) : (activePreset ? tf('添加 {name}', { name: presetText(activePreset.name) }) : t('添加自定义服务商')),
     wide: true,
     isDirty: () => JSON.stringify(draft) !== pristine || selected.size > 0,
     build: (close) => {
@@ -271,7 +268,7 @@ function upstreamDialog(ctx, { upstream, preset, pasted, catalog } = {}) {
         if (pasted.baseUrl) items.push(t('接口地址'))
         if (pasted.apiKey) items.push('API Key')
         if (pasted.models.length > 0) items.push(tf('{n} 个模型', { n: pasted.models.length }))
-        const msg = items.length > 0 ? tf('已从粘贴配置自动填充：{items}', { items: items.join(' · ') }) : ''
+        const msg = items.length > 0 ? tf('已从粘贴配置自动填充：{items}', { items: items.join(' / ') }) : ''
         if (pasted.placeholderKey) paintNotice(tf('粘贴内容中的「{k}」为占位符，请填写你的真实 API Key', { k: pasted.placeholderKey }), 'warn')
         else if (pasted.urlHole) paintNotice(tf('请替换接口地址中的占位符：{part}', { part: pasted.urlHole }), 'warn')
         else if (msg) paintNotice(msg, 'ok')

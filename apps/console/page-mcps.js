@@ -231,7 +231,7 @@ export async function render(ctx) {
           { label: t('场景包'), value: (usedIn.get(item.id)?.length ?? 0) === 0
             ? '—'
             : usedIn.get(item.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
-          { label: t('版本'), value: ['v' + String(item.version), ' · ', timeCell(item.updatedAt)] },
+          { label: t('版本'), value: ['v' + String(item.version), ' / ', timeCell(item.updatedAt)] },
         ],
         actions: writable ? [
           button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushMcpToProfile(item) }),
@@ -401,7 +401,7 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
   const pristine = JSON.stringify(draft)
 
   return openDialog({
-    title: creating ? (preset ? tf('添加 {name}', { name: preset.title }) : t('添加 MCP 服务')) : tf('修改 MCP · {name}', { name: item.title }),
+    title: creating ? (preset ? tf('添加 {name}', { name: preset.title }) : t('添加 MCP 服务')) : tf('修改 MCP / {name}', { name: item.title }),
     wide: true,
     isDirty: () => JSON.stringify(draft) !== pristine,
     build: (close) => {
@@ -456,7 +456,7 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
         field(t('下发方式'), h('div', { class: 'checks two' }, Object.entries(DISTRIBUTION).map(([value, info]) => h('label', { class: 'check' + (draft.distribution === value ? ' on' : '') },
           h('input', { type: 'radio', name: 'mcp-dist', checked: draft.distribution === value, onchange: () => { draft.distribution = value; draw() } }),
           h('div', {}, h('div', { class: 'check-title' }, info.label), h('div', { class: 'check-desc' }, info.help)))))),
-      ].filter(Boolean))
+      ].flat().filter(Boolean))
       draw()
       return { body: host, actions: [button(t('取消'), { onclick: () => close() }), save] }
     },

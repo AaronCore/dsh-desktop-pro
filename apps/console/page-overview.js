@@ -131,7 +131,7 @@ export async function render(ctx) {
       body: h('ul', { class: 'feed' }, attention.map(device => h('li', {},
         h('div', { class: 'feed-icon bad' }, icon('alert')),
         h('div', { class: 'feed-text' },
-          h('div', {}, h('a', { href: '#/members/' + device.user_id }, device.user_name ?? device.user_id), t(' 的 '), device.hostname || t('设备'), h('span', { class: 'faint' }, ' · r' + (device.applied_revision ?? '—'))),
+          h('div', {}, h('a', { href: '#/members/' + device.user_id }, device.user_name ?? device.user_id), t(' 的 '), device.hostname || t('设备'), h('span', { class: 'faint' }, ' / r' + (device.applied_revision ?? '—'))),
           h('div', { class: 'cell-sub' }, (device.applied_problems ?? []).join('；') || t('部分配置未生效'))),
         h('div', { class: 'feed-time' }, relative(device.applied_at))))),
     }),

@@ -130,10 +130,8 @@ function shell(crumbs, content) {
       h('a', { class: 'workspace-head', href: '#/overview', title: shownOrg },
         h('img', { class: 'brand-mark', src: '/console/logo.svg', alt: '' }),
         h('div', { class: 'workspace-meta' },
-          h('div', { class: 'workspace-name' }, shownOrg),
-          h('div', { class: 'workspace-sub' }, t('管理控制台')))),
+          h('div', { class: 'workspace-name' }, shownOrg))),
       h('nav', { class: 'nav', 'aria-label': t('主导航') }, NAV.map(group => h('div', { class: 'nav-group' },
-        group.group && h('div', { class: 'nav-group-label' }, group.group),
         group.items.map(item => {
           const prefixes = item.match ?? [item.href]
           const active = prefixes.some(prefix => hash === prefix || hash.startsWith(prefix + '/'))
@@ -141,13 +139,10 @@ function shell(crumbs, content) {
             icon(item.icon), item.label, item.count && h('span', { class: 'count' }, item.count()))
         }))))),
     h('header', { class: 'topbar' },
-      h('nav', { class: 'crumbs', 'aria-label': t('位置') }, crumbs.map((crumb, index) => [
-        index > 0 && h('span', { class: 'sep' }, '/'),
-        crumb.href && index < crumbs.length - 1 ? h('a', { href: crumb.href }, crumb.label) : h('span', { class: 'here' }, crumb.label),
-      ])),
+      h('div', { class: 'topbar-title' }, crumbs.at(-1)?.label ?? ''),
       h('div', { class: 'spacer' }),
       languageSwitch(),
-      h('button', { class: 'menu-trigger', onclick: toggleMenu, 'aria-haspopup': 'menu' }, h('span', { class: 'avatar' }, initials(displayName())), h('span', {}, displayName()), icon('down')),
+      h('button', { class: 'menu-trigger', onclick: toggleMenu, 'aria-haspopup': 'menu' }, h('span', { class: 'avatar' }, initials(displayName())), h('span', {}, displayName())),
       menuHost),
     h('main', { class: 'content' }, content)))
 }
@@ -323,10 +318,8 @@ async function login() {
   }
 
   const subtitle = needsInitialSetup
-    ? t('首次初始化 · 使用初始管理员令牌登录控制台')
-    : orgName !== ''
-      ? t('DSH Desktop Pro 控制台 · 管理员与审计员登录')
-      : t('管理员与审计员登录')
+    ? t('使用初始管理员令牌登录控制台')
+    : t('管理员与审计员登录')
 
   const body = []
   let focusTarget = null

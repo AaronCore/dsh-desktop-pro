@@ -25,10 +25,10 @@ export function rolloutPanel(devices, revision, { compact = false, caption } = {
   // Widths through flex-grow set from script: inline style attributes are blocked by the CSP.
   for (const span of bar.children) span.style.flexGrow = span.dataset.grow
   const legend = h('div', { class: 'legend' }, ORDER.map(state => h('a', { href: '#/devices?state=' + state },
-    h('i', { class: DEVICE_STATE[state].segment }), h('span', { class: 'legend-label' }, DEVICE_STATE[state].label), h('b', {}, counts[state]))))
+    h('span', { class: 'legend-dot ' + DEVICE_STATE[state].segment }), h('span', { class: 'legend-label' }, DEVICE_STATE[state].label), h('b', {}, counts[state]))))
   if (total === 0) {
     return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
-      h('div', { class: 'muted' }, t('暂无已注册设备'), ' · ', h('a', { href: '#/distribution' }, t('去员工接入'))))
+      h('div', { class: 'muted' }, t('暂无已注册设备'), ' / ', h('a', { href: '#/distribution' }, t('去员工接入'))))
   }
   return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
     !compact && h('div', { class: 'rollout-top' },

@@ -83,9 +83,9 @@ export function button(label, { kind = '', iconName, onclick, disabled, title, t
   return h('button', { class: 'btn ' + kind, type, onclick, disabled, title, 'aria-label': title }, iconName && icon(iconName), label)
 }
 
-export function pageHead({ title, description, actions = [], badges = [] }) {
+export function pageHead({ title, actions = [], badges = [] }) {
   return h('div', { class: 'page-head' },
-    h('div', {}, h('div', { class: 'title-line' }, h('h1', {}, title), badges), description && h('p', {}, description)),
+    h('div', {}, h('div', { class: 'title-line' }, h('h1', {}, title), badges)),
     actions.length > 0 && h('div', { class: 'actions' }, actions))
 }
 

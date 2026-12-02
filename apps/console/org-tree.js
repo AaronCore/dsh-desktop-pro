@@ -695,7 +695,7 @@ export function orgTreePopover({ orgName, departments, users, value, onSelect })
         window.removeEventListener('resize', close)
       }
     },
-  }, icon(leadIcon), h('span', { class: 'org-filter-label' }, currentLabel), icon('down'))
+  }, icon(leadIcon), h('span', { class: 'org-filter-label' }, currentLabel))
 
   return trigger
 }

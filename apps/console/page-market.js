@@ -29,8 +29,8 @@ function pluginTitle(plugin, ...extra) {
 
 function sourceText(version) {
   if (version === undefined) return ''
-  if (version.source.type === 'git') return 'Git · ' + version.source.commit.slice(0, 7)
-  return version.source.registry ? 'npm · ' + new URL(version.source.registry).host : 'npm'
+  if (version.source.type === 'git') return 'Git / ' + version.source.commit.slice(0, 7)
+  return version.source.registry ? 'npm / ' + new URL(version.source.registry).host : 'npm'
 }
 
 export async function render(ctx, section = 'approved') {
@@ -91,13 +91,11 @@ export async function render(ctx, section = 'approved') {
         subtitle: h('span', { class: 'mono' }, plugin.name),
         description: loc(plugin.description),
         meta: [
-          { label: t('版本'), value: [h('span', { class: 'mono' }, plugin.version?.version ?? '—'), plugin.version ? ' · ' + sourceText(plugin.version) : null] },
+          { label: t('版本'), value: [h('span', { class: 'mono' }, plugin.version?.version ?? '—'), plugin.version ? ' / ' + sourceText(plugin.version) : null] },
           { label: t('来源'), value: plugin.sourceId === null ? t('手动添加') : sourceName.get(plugin.sourceId) ?? t('来源已删除') },
           { label: t('必装场景包'), value: (requiredBy.get(plugin.name)?.length ?? 0) === 0
             ? t('仅发现页自选')
             : requiredBy.get(plugin.name).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
-          { label: t('审核'), value: [reviewer(plugin.reviewedBy), ' · ', timeCell(plugin.reviewedAt)] },
-          ...(plugin.note ? [{ label: t('审核备注'), value: plugin.note, wide: true }] : []),
         ],
         actions: writable ? [
           plugin.version && button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushToProfile(plugin) }),
@@ -236,7 +234,7 @@ function browseDialog(ctx, market, sourceId = market.sources[0]?.id, focus) {
             entry.repository && h('a', { href: entry.repository.url, target: '_blank', rel: 'noopener noreferrer' }, t('源码')),
             entry.homepage && h('a', { href: entry.homepage, target: '_blank', rel: 'noopener noreferrer' }, t('主页'))),
           ctx.canWrite() && h('div', { class: 'pick-actions' },
-            select(entry.versions.map(item => [item.version, item.version + ' · ' + new Date(item.publishTimestamp * 1000).toLocaleDateString(lang === 'en' ? 'en' : 'zh-CN') + (item.engines.dsh ? ' · dsh ' + item.engines.dsh : '')]), chosen.version, (value) => { chosen.version = value }, t('版本')),
+            select(entry.versions.map(item => [item.version, item.version + ' / ' + new Date(item.publishTimestamp * 1000).toLocaleDateString(lang === 'en' ? 'en' : 'zh-CN') + (item.engines.dsh ? ' / dsh ' + item.engines.dsh : '')]), chosen.version, (value) => { chosen.version = value }, t('版本')),
             button(entry.company?.status === 'approved' ? t('换成这个版本') : t('上架'), { kind: 'small primary', onclick: async () => {
               const done = await approveDialog(ctx, { sourceId: state.sourceId, entry, version: chosen.version })
               if (done) { close(true); ctx.refresh() }
