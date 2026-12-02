@@ -86,7 +86,17 @@ async function signIn(who) {
   let response = await fetch(authorize, { redirect: 'manual' })
   for (let hops = 0; hops < 5 && response.status === 302; hops += 1) {
     const location = response.headers.get('location')
-    if (location.startsWith('http://127.0.0.1:5599/')) return { signedIn: true, location }
+    if (location.startsWith('http://127.0.0.1:5599/')) {
+      const cb = new URL(location)
+      if (cb.searchParams.has('code')) return { signedIn: true, location }
+      return {
+        signedIn: false,
+        status: response.status,
+        error: cb.searchParams.get('error'),
+        errorDescription: cb.searchParams.get('error_description'),
+        location,
+      }
+    }
     response = await fetch(location, { redirect: 'manual' })
   }
   return { signedIn: false, status: response.status, page: await response.text() }
@@ -98,7 +108,7 @@ try {
 
   const spoofed = await signIn({ sub: 'attacker-1', email: 'alice@acme.example', email_verified: false })
   assert.equal(spoofed.signedIn, false, 'an unverified e-mail does not sign anyone in as Alice')
-  assert.equal(spoofed.status, 403)
+  assert.deepEqual([spoofed.error, spoofed.errorDescription], ['access_denied', 'not_a_member'])
   const unverified = await app.store.db.get("SELECT detail FROM audit_events WHERE action = 'login.email_unverified'")
   assert.match(unverified.detail, /alice@acme\.example/, 'the attempt is audited')
   const silent = await signIn({ sub: 'attacker-2', email: 'alice@acme.example' })

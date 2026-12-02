@@ -195,6 +195,7 @@ const local = {
   /** Organisation gate: save a support bundle for IT. */
   diagnostics: (): void => { ipcRenderer.send('desktop:local:diagnostics') },
   completeOnboardingPersonal: (): void => { ipcRenderer.send('desktop:local:onboarding-personal') },
+  cancelSignIn: (): void => { ipcRenderer.send('desktop:local:cancel-signin') },
   joinFromOnboarding: (server: string): Promise<{ saved: boolean; error?: string }> =>
     ipcRenderer.invoke('desktop:local:onboarding-join', server) as Promise<{ saved: boolean; error?: string }>,
 }

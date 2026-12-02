@@ -75,7 +75,16 @@ async function signIn(base) {
   let response = await fetch(authorize, { redirect: 'manual' })
   for (let hops = 0; hops < 6 && response.status === 302; hops += 1) {
     const location = response.headers.get('location')
-    if (location.startsWith('http://127.0.0.1:5599/')) return { signedIn: true }
+    if (location.startsWith('http://127.0.0.1:5599/')) {
+      const cb = new URL(location)
+      if (cb.searchParams.has('code')) return { signedIn: true }
+      return {
+        signedIn: false,
+        status: response.status,
+        error: cb.searchParams.get('error'),
+        errorDescription: cb.searchParams.get('error_description'),
+      }
+    }
     response = await fetch(location, { redirect: 'manual' })
   }
   return { signedIn: false, status: response.status, page: await response.text() }
@@ -226,8 +235,7 @@ try {
   feishu.signingIn = 'on-stranger'
   const stranger = await signIn(fs1.base)
   assert.equal(stranger.signedIn, false, 'someone outside the directory is refused, even with a member\'s e-mail')
-  assert.equal(stranger.status, 403)
-  assert.match(stranger.page, /not in the organisation directory|通讯录/)
+  assert.deepEqual([stranger.error, stranger.errorDescription], ['access_denied', 'not_in_directory'])
   feishu.signingIn = 'on-zhang'
   console.log('✓ feishu: sign-in matches the synced person by union_id; an outsider with a member\'s e-mail is refused')
 
@@ -327,7 +335,7 @@ try {
   assert.equal((await signIn(dt.base)).signedIn, true, 'a synced person signs in with DingTalk')
   dingtalk.corp = 'ding-other'
   const otherCorp = await signIn(dt.base)
-  assert.deepEqual([otherCorp.signedIn, otherCorp.status], [false, 403], 'choosing another organisation on DingTalk is refused')
+  assert.deepEqual([otherCorp.signedIn, otherCorp.error, otherCorp.errorDescription], [false, 'access_denied', 'wrong_organization'], 'choosing another organisation on DingTalk is refused')
   dingtalk.corp = 'ding-acme'
   // Leaving DingTalk means no longer being listed.
   dingtalk.members[11] = dingtalk.members[11].slice(1)
@@ -372,7 +380,7 @@ try {
   assert.equal((await signIn(wc.base)).signedIn, true, 'a member signs in with WeCom')
   wecom.answer = { openid: 'outsider' }
   const outsider = await signIn(wc.base)
-  assert.deepEqual([outsider.signedIn, outsider.status], [false, 403], 'a non-member (openid, no userid) is refused')
+  assert.deepEqual([outsider.signedIn, outsider.error, outsider.errorDescription], [false, 'access_denied', 'wrong_organization'], 'a non-member (openid, no userid) is refused')
   console.log('✓ wecom: the organisation root is not a department; main departments, statuses and non-members are handled')
 } finally {
   for (const server of servers) await (server.close.length === 0 && typeof server.listen === 'function' && 'store' in server ? server.close() : new Promise(resolve => { server.close(() => resolve()) }))
