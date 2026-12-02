@@ -146,13 +146,26 @@ try {
     models: { providers: { 'acme-gateway': { api: 'openai-completions', baseURL: 'https://llm.acme.example/v1', credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'acme-chat' }] } }, default: { provider: 'acme-gateway', model: 'acme-chat' } },
     tools: { deny: ['bash'] }, plugins: { indexes: ['https://market.acme.example/index.json'], blocked: ['dsh-purge'] },
   } })).body
-  const financeProfile = (await admin('POST', '/admin/api/profiles', { name: 'Finance', spec: {
+  const financeSpec = {
     skills: [{ name: 'invoice', files: { 'SKILL.md': '---\nname: invoice\ndescription: invoices\n---\n' } }],
     tools: { deny: ['web_fetch'] }, plugins: { required: [{ name: 'dsh-im', spec: 'dsh-im@1.2.3' }] },
-  } })).body
+  }
+  const financeProfile = (await admin('POST', '/admin/api/profiles', { name: 'Finance', spec: financeSpec })).body
   const invalid = await admin('POST', '/admin/api/profiles', { name: 'Bad', spec: { tools: { deny: ['Bash!'] } } })
   assert.equal(invalid.status, 400, 'an invalid profile is refused with its path')
   assert.match(invalid.body.message, /\$\.tools\.deny\[0\]/)
+  // Profile names must be unique per tenant (case- and whitespace-insensitive).
+  {
+    const dupCreate = await admin('POST', '/admin/api/profiles', { name: 'Company', spec: {} })
+    assert.deepEqual([dupCreate.status, dupCreate.body.error], [409, 'profile_name_taken'])
+    const dupTrimCreate = await admin('POST', '/admin/api/profiles', { name: ' company ', spec: {} })
+    assert.deepEqual([dupTrimCreate.status, dupTrimCreate.body.error], [409, 'profile_name_taken'])
+    const dupRename = await admin('PUT', '/admin/api/profiles/' + financeProfile.id, { name: 'Company', spec: financeSpec })
+    assert.deepEqual([dupRename.status, dupRename.body.error], [409, 'profile_name_taken'])
+    const probe = (await admin('POST', '/admin/api/profiles', { name: 'UniqueProbe', spec: {} })).body
+    const sameSelf = await admin('PUT', '/admin/api/profiles/' + probe.id, { name: 'UniqueProbe', spec: {} })
+    assert.equal(sameSelf.status, 200)
+  }
   await admin('POST', '/admin/api/bindings', { profileId: company.id, targetType: 'tenant' })
   await admin('POST', '/admin/api/bindings', { profileId: financeProfile.id, targetType: 'department', targetId: finance.id })
   // The console's list pages need every profile's current spec; the list

@@ -1037,9 +1037,14 @@ export async function createApp(options: AppOptions): Promise<App> {
   }
   router.put('/admin/api/catalog/models/:id', async (ctx) => {
     const me = await admin(ctx)
+    const id = ctx.params['id'] ?? ''
+    const prev = await metering.model(id)
     const body = await readJson(ctx.req) as Record<string, unknown>
-    const saved = await metering.saveModel(ctx.params['id'] ?? '', body, body['createOnly'] === true)
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'catalog.model.saved', target: saved.id, detail: { upstream: saved.upstreamId, upstreamModel: saved.upstreamModel, prices: saved.prices, enabled: saved.enabled } })
+    const saved = await metering.saveModel(id, body, body['createOnly'] === true)
+    const toggleOnly = prev !== undefined && body['enabled'] !== undefined && prev.enabled !== saved.enabled
+      && Object.keys(body).every(key => key === 'enabled')
+    const action = toggleOnly ? (saved.enabled ? 'catalog.model.enabled' : 'catalog.model.disabled') : 'catalog.model.saved'
+    await store.audit({ actorType: 'admin', actorId: me.id, action, target: saved.id, detail: { name: saved.name, upstream: saved.upstreamId, upstreamModel: saved.upstreamModel, prices: saved.prices, enabled: saved.enabled } })
     sendJson(ctx.res, 200, saved)
   })
   router.delete('/admin/api/catalog/models/:id', async (ctx) => {

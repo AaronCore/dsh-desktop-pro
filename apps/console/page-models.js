@@ -2,6 +2,7 @@
 import { t, tf } from './i18n.js'
 import { api } from './api.js'
 import { contextTokens, price } from './format.js'
+import { effectiveProfilesForUser } from './page-profiles.js'
 import { parsePastedConfig } from './paste.js'
 import { findPresetByUrl, guessModelSpec, PRESET_GROUPS, presetText, PROVIDER_PRESETS } from './presets.js'
 import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, pageHead, panel, searchBox, select, setFieldError, table, toast } from './ui.js'
@@ -11,7 +12,13 @@ const HTTP_URL_RE = /^https?:\/\/[^\s#]+$/i
 const MODEL_ID_RE = /^[A-Za-z0-9._:/@-]+$/
 
 export async function render(ctx) {
-  const [catalog, profileList] = await Promise.all([api('GET', '/admin/api/catalog'), api('GET', '/admin/api/profiles')])
+  const [catalog, profileList, bindings, users, departments] = await Promise.all([
+    api('GET', '/admin/api/catalog'),
+    api('GET', '/admin/api/profiles'),
+    api('GET', '/admin/api/bindings'),
+    api('GET', '/admin/api/users'),
+    api('GET', '/admin/api/departments'),
+  ])
   const specs = new Map(profileList.map(profile => [profile.id, profile.spec ?? {}]))
   const referencedBy = new Map()
   for (const profile of profileList) {
@@ -20,6 +27,20 @@ export async function render(ctx) {
       if (!referencedBy.has(id)) referencedBy.set(id, [])
       referencedBy.get(id).push(profile)
     }
+  }
+  const activeUsers = users.filter(user => user.status === 'active')
+  const effectiveByUser = new Map(activeUsers.map(user => [user.id, new Set(effectiveProfilesForUser(user, profileList, bindings, departments).map(item => item.profile.id))]))
+  const affectedCount = (modelId) => {
+    const usedProfiles = referencedBy.get(modelId) ?? []
+    if (usedProfiles.length === 0) return 0
+    const profileIds = new Set(usedProfiles.map(profile => profile.id))
+    let count = 0
+    for (const ids of effectiveByUser.values()) {
+      for (const pid of profileIds) {
+        if (ids.has(pid)) { count += 1; break }
+      }
+    }
+    return count
   }
   const writable = ctx.canWrite()
   const listedUpstreams = new Set(catalog.upstreams.map(upstream => upstream.id))
@@ -39,11 +60,24 @@ export async function render(ctx) {
     if (!await confirmAction({ title: tf('删除模型 {name}', { name: model.name }), text: t('删除后，场景包里仍然列着它的员工请求会直接发给默认上游，并且不再计费。想暂时停用，用「停用」更合适。'), confirmLabel: t('删除') })) return
     await busy(null, async () => { await api('DELETE', '/admin/api/catalog/models/' + encodeURIComponent(model.id)); toast(t('已删除模型')); ctx.refresh() })
   }
-  const toggle = (model, node) => busy(node, async () => {
-    await api('PUT', '/admin/api/catalog/models/' + encodeURIComponent(model.id), { enabled: !model.enabled })
-    toast(model.enabled ? tf('已停用 {name}', { name: model.name }) : tf('已启用 {name}', { name: model.name }))
-    ctx.refresh()
-  })
+  const toggle = async (model, node) => {
+    if (model.enabled) {
+      const used = referencedBy.get(model.id) ?? []
+      const affected = affectedCount(model.id)
+      const text = used.length > 0
+        ? tf('停用后，场景包「{profiles}」将无法继续使用该模型，预计影响 {n} 位在职成员。', {
+          profiles: used.map(profile => profile.name).join('、'),
+          n: affected,
+        })
+        : t('停用后，员工将无法通过网关调用该模型。')
+      if (!await confirmAction({ title: tf('停用模型 {name}', { name: model.name }), text, confirmLabel: t('停用') })) return
+    }
+    await busy(node, async () => {
+      await api('PUT', '/admin/api/catalog/models/' + encodeURIComponent(model.id), { enabled: !model.enabled })
+      toast(model.enabled ? tf('已停用 {name}', { name: model.name }) : tf('已启用 {name}', { name: model.name }))
+      ctx.refresh()
+    })
+  }
 
   const hasProviders = catalog.upstreams.length > 0
   ctx.render([{ label: t('模型与网关') }], [
