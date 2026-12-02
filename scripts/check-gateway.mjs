@@ -108,6 +108,8 @@ try {
   assert.equal(me.gateway, 'direct')
   assert.equal(me.gatewayUrl, base + '/llm/v1', 'the console shows the address profiles route to')
   await admin('POST', '/admin/api/users', { name: 'Alice', email: 'alice@acme.example' })
+  await admin('PUT', '/admin/api/catalog/models/deepseek-chat', { name: 'DeepSeek Chat', upstreamId: 'default', upstreamModel: 'deepseek-chat', prices: { input: null, output: null } })
+  await admin('PUT', '/admin/api/catalog/models/deepseek-reasoner', { name: 'DeepSeek Reasoner', upstreamId: 'default', upstreamModel: 'deepseek-reasoner', prices: { input: null, output: null } })
   const profile = (await admin('POST', '/admin/api/profiles', { name: 'Company', spec: {
     models: { providers: { company: { api: 'openai-completions', baseURL: me.gatewayUrl, credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'deepseek-chat' }] } }, default: { provider: 'company', model: 'deepseek-chat' } },
   } })).body
@@ -249,6 +251,26 @@ try {
   assert.equal((await llm(key, 'chat/completions', { model: 'deepseek-chat', messages: [] })).status, 401, 'a revoked device key stops working at once')
   assert.equal((await llm(laptopKey, 'chat/completions', { model: 'deepseek-chat', messages: [] })).status, 200, 'the other device of the person keeps working')
   console.log('✓ gateway keys belong to a device: revoking one ends only its key')
+
+  const profileBeforeFallbackQuota = (await admin('GET', '/admin/api/profiles/' + profile.id)).body.current_version
+  const fallbackQuota = (await admin('POST', '/admin/api/quotas', { scopeType: 'member_default', period: 'day', metric: 'requests', amount: 100, action: 'fallback', fallbackModel: 'cheap' })).body
+  assert.equal((await admin('DELETE', '/admin/api/catalog/models/deepseek-chat')).status, 409, 'FIX-009: model referenced by a profile cannot be deleted')
+  assert.equal((await admin('DELETE', '/admin/api/catalog/models/cheap')).status, 409, 'FIX-009: model referenced as a quota fallback cannot be deleted')
+  await admin('DELETE', '/admin/api/quotas/' + fallbackQuota.id)
+
+  await admin('PUT', '/admin/api/catalog/models/temp-uncatalogued-check', { name: 'Temp', upstreamId: 'default', upstreamModel: 'temp' })
+  const revBeforeDelete = (await admin('GET', '/admin/api/me')).body.organization.revision
+  assert.equal((await admin('DELETE', '/admin/api/catalog/models/temp-uncatalogued-check')).status, 200, 'unused catalog model can be deleted')
+  assert.ok((await admin('GET', '/admin/api/me')).body.organization.revision > revBeforeDelete, 'deleting a catalog model bumps revision')
+
+  // Uncatalogued model listed in profile must be refused cleanly rather than falling back unpriced.
+  await admin('PUT', '/admin/api/profiles/' + profile.id, { spec: { models: { providers: { company: { api: 'openai-completions', baseURL: me.gatewayUrl, credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }, { id: 'company-chat' }, { id: 'ghost-model' }] } } } } })
+  const listedIds = (await (await llm(laptopKey, 'models')).json()).data.map(m => m.id)
+  assert.equal(listedIds.includes('ghost-model'), false, 'FIX-009: /llm/v1/models excludes models not in catalog')
+  const ghostRes = await llm(laptopKey, 'chat/completions', { model: 'ghost-model', messages: [{ role: 'user', content: 'hi' }] })
+  assert.equal(ghostRes.status, 400, 'FIX-009: model not in catalog is rejected instead of falling back unpriced')
+  assert.equal((await ghostRes.json()).error.type, 'model_not_in_catalog')
+  assert.equal((await admin('GET', '/admin/api/profiles/' + profile.id)).body.current_version > profileBeforeFallbackQuota, true)
 
   const alice = (await admin('GET', '/admin/api/users')).body.find(user => user.email === 'alice@acme.example')
   await admin('PATCH', '/admin/api/users/' + alice.id, { status: 'disabled' })

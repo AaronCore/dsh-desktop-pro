@@ -36,7 +36,16 @@ export async function render(ctx) {
     await busy(null, async () => { await api('DELETE', '/admin/api/catalog/upstreams/' + encodeURIComponent(upstream.id)); toast(t('已删除服务商')); ctx.refresh() })
   }
   const removeModel = async (model) => {
-    if (!await confirmAction({ title: tf('删除模型 {name}', { name: model.name }), text: t('删除后，场景包里仍然列着它的员工请求会直接发给默认上游，并且不再计费。想暂时停用，用「停用」更合适。'), confirmLabel: t('删除') })) return
+    const refs = referencedBy.get(model.id) ?? []
+    if (refs.length > 0) {
+      openDialog({
+        title: tf('无法删除模型 {name}', { name: model.name }),
+        body: h('p', {}, tf('以下场景包正在使用此模型：{names}。请先从这些场景包中移除后再删除；如需暂停使用，可用「停用」。', { names: refs.map(p => p.name).join('、') })),
+        actions: ({ close }) => [button(t('知道了'), { kind: 'primary', onclick: () => close() })],
+      })
+      return
+    }
+    if (!await confirmAction({ title: tf('删除模型 {name}', { name: model.name }), text: t('删除后，该模型将从目录中移除且不能再经网关调用。'), confirmLabel: t('删除') })) return
     await busy(null, async () => { await api('DELETE', '/admin/api/catalog/models/' + encodeURIComponent(model.id)); toast(t('已删除模型')); ctx.refresh() })
   }
   const toggle = (model, node) => busy(node, async () => {

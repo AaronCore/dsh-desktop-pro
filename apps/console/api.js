@@ -45,6 +45,7 @@ function describeError(code, status) {
     invalid_base_url: t('接口地址不正确，应以 http:// 或 https:// 开头。'),
     invalid_model_id: t('模型 ID 只能包含字母、数字和 . _ : / @ -。'),
     model_id_taken: t('该模型 ID 已存在。'),
+    model_in_use: t('这个模型仍被场景包或额度降级规则使用，请先移除引用后再删除。'),
     invalid_price: t('价格要填 0 或正数。'),
     invalid_amount: t('上限要大于 0。'),
     invalid_scope_id: t('请选择部门或成员。'),

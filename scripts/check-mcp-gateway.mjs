@@ -301,6 +301,7 @@ try {
   await admin('DELETE', '/admin/api/quotas/' + qMember.id)
 
   // Isolation between LLM quotas and MCP quotas.
+  await admin('PUT', '/admin/api/catalog/models/deepseek-chat', { name: 'DeepSeek Chat', upstreamId: 'default', upstreamModel: 'deepseek-chat', prices: { input: null, output: null } })
   const llmProfile = (await admin('POST', '/admin/api/profiles', { name: 'LLM', spec: {
     models: { providers: { company: { api: 'openai-completions', baseURL: me.gatewayUrl, credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'deepseek-chat' }] } } },
   } })).body
