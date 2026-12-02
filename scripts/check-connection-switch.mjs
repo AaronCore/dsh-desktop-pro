@@ -138,8 +138,20 @@ async function evaluateThroughNavigation(window, fn) {
   }
 }
 
+async function waitForIdleWindows(app, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const idle = await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().every(win => !win.webContents.isLoading()),
+    ).catch(() => false)
+    if (idle) return
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+}
+
 let app
 let runtimeLog = ''
+const countReuseLogs = () => (runtimeLog.match(/\[desktop\] reusing running dsh web:/g) ?? []).length
 try {
   app = await electron.launch({
     args: [join(APP_DIR, '.build', 'main.mjs'), '--user-data-dir=' + join(checkHome, 'chromium')],
@@ -310,8 +322,12 @@ try {
   }
   await respondToConfirmations(app, 1)
   const toSmart = await evaluateThroughNavigation(window, () => window.desktop.connection.switchMode())
-  if (toSmart && (!toSmart.switched || toSmart.mode !== 'smart')) throw new Error('failed to switch to Smart mode: ' + JSON.stringify(toSmart))
-  ({ window } = await waitForStatus(app, status => status.selectedMode === 'smart' && status.targetUrl !== ''))
+  if (toSmart && (!toSmart.switched || toSmart.mode !== 'smart')) {
+    throw new Error('failed to switch to Smart mode: ' + JSON.stringify(toSmart))
+  }
+  window = (await waitForStatus(app, status => status.selectedMode === 'smart' && status.mode === 'probe' && status.targetUrl === remoteOrigin)).window
+  await waitForIdleWindows(app)
+  const reuseLogsBeforeRace = countReuseLogs()
   const racedPorts = await remoteSettingsPage.evaluate(async () => {
     const pin = fetch('desktop/local-web-port', {
       method: 'POST',
@@ -345,11 +361,20 @@ try {
     throw new Error('Smart mode did not retain the address behind Custom, or still showed the address field')
   }
   await remoteSettingsPage.close()
+  if (racedPorts.pin.applied || racedPorts.random.applied) {
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline && countReuseLogs() <= reuseLogsBeforeRace) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
+  await waitForIdleWindows(app)
   await new Promise(resolve => setTimeout(resolve, 100))
 
   const toRemote = await evaluateThroughNavigation(window, () => window.desktop.connection.switchMode())
-  if (toRemote && (!toRemote.switched || toRemote.mode !== 'connect')) throw new Error('failed to switch back to Pinned address mode: ' + JSON.stringify(toRemote))
-  ({ window } = await waitForStatus(app, status => status.selectedMode === 'connect' && status.targetUrl === remoteOrigin))
+  if (toRemote && (!toRemote.switched || toRemote.mode !== 'connect')) {
+    throw new Error('failed to switch back to Pinned address mode: ' + JSON.stringify(toRemote))
+  }
+  window = (await waitForStatus(app, status => status.selectedMode === 'connect' && status.mode === 'connect' && status.targetUrl === remoteOrigin)).window
   await window.waitForFunction(() => document.title === 'Remote Harness Fixture', null, { timeout: 10_000 })
   const remoteSettings = JSON.parse(readFileSync(join(desktopHome, 'settings.json'), 'utf8'))
   if (remoteSettings.serverUrl !== remoteOrigin || remoteSettings.connectionMode !== 'connect') {
@@ -364,7 +389,7 @@ try {
   if (backToSmart && (!backToSmart.switched || backToSmart.mode !== 'smart')) {
     throw new Error('failed to return to Smart mode: ' + JSON.stringify(backToSmart))
   }
-  ({ window } = await waitForStatus(app, status => status.selectedMode === 'smart' && status.targetUrl !== ''))
+  window = (await waitForStatus(app, status => status.selectedMode === 'smart' && status.mode === 'probe' && status.targetUrl === remoteOrigin)).window
   await window.evaluate(() => { window.__dshReconnectMarker = 1 })
   const resaved = await evaluateThroughNavigation(window, () => window.desktop.connection.saveServerUrl(''))
   if (resaved && !resaved.saved) throw new Error('saving the unchanged Smart selection failed: ' + JSON.stringify(resaved))

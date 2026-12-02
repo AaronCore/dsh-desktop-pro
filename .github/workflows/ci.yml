@@ -393,12 +393,16 @@ jobs:
         env:
           DSH_RUNTIME_TARGET: ${{ matrix.runtime_target }}
 
+      - name: 关闭 Spotlight 索引以防占用 DMG 卷 / Disable Spotlight indexing on runner
+        shell: bash
+        run: sudo mdutil -a -i off || true
+
       # 与发布同样的打包命令与签名设置，否则这里绿了也说明不了发布会绿。
       # 本作业不在 pull_request 上运行，因此可以使用签名证书；固定证书签名的
       # 钥匙串处理只有在真实 runner 上才会暴露问题。
       - name: 生成 DMG / Package DMG
         id: package
-        run: pnpm exec electron-builder --mac dmg --${{ matrix.arch }} --publish never
+        run: node scripts/package-mac-dmg.mjs --${{ matrix.arch }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           DSH_MAC_SIGN_REQUIRED: "1"

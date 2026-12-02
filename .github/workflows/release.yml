@@ -228,12 +228,12 @@ jobs:
           - name: macOS Apple Silicon
             id: macos-arm64
             os: macos-26
-            command: pnpm exec electron-builder --mac dmg --arm64 --publish never
+            command: node scripts/package-mac-dmg.mjs --arm64
             runtime_target: darwin-arm64
           - name: macOS Intel
             id: macos-x64
             os: macos-26-intel
-            command: pnpm exec electron-builder --mac dmg --x64 --publish never
+            command: node scripts/package-mac-dmg.mjs --x64
             runtime_target: darwin-x64
           - name: Windows x64
             id: windows-x64
@@ -285,6 +285,11 @@ jobs:
               Write-Host "could not exclude ${path}: $($_.Exception.Message)"
             }
           }
+
+      - name: 关闭 Spotlight 索引以防占用 DMG 卷 / Disable Spotlight indexing on runner
+        if: runner.os == 'macOS'
+        shell: bash
+        run: sudo mdutil -a -i off || true
 
       - name: 安装依赖 / Install dependencies
         run: pnpm install --frozen-lockfile
