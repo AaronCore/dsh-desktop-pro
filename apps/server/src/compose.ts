@@ -118,15 +118,16 @@ interface Content {
 }
 
 export function createComposer(store: Store, config: ServerConfig, sealer: Sealer, gateway: GatewayAdapter | undefined, market?: Market): Composer {
-  /** One entry per person, valid for one tenant revision: every change that can alter it moves the revision. */
-  const cache = new Map<string, { revision: number; content: Content }>()
+  /** One entry per person, valid for one tenant revision and market-token rotation bucket. */
+  const cache = new Map<string, { revision: number; marketBucket: number; content: Content }>()
 
   /** The person's configuration without credentials. Pure: nothing is issued or written. */
   async function content(person: User, includeMcp: boolean): Promise<Content> {
     const tenant = await store.tenant()
+    const marketBucket = market === undefined ? 0 : market.tokenBucket()
     const cacheKey = person.id + '|' + (includeMcp ? 'mcp' : 'legacy')
     const cached = cache.get(cacheKey)
-    if (cached !== undefined && cached.revision === tenant.config_revision) return cached.content
+    if (cached !== undefined && cached.revision === tenant.config_revision && cached.marketBucket === marketBucket) return cached.content
     const layers = await store.profilesFor(person)
     // The market goes under every profile: a profile's skill of the same name
     // wins, and its blocked plugins only add to the market's.
@@ -203,7 +204,7 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
       // Everything but the two fields that change without the configuration changing.
       fingerprint: sha256(canonicalJson({ ...state, revision: 0, issuedAt: '' })),
     }
-    cache.set(cacheKey, { revision: tenant.config_revision, content: result })
+    cache.set(cacheKey, { revision: tenant.config_revision, marketBucket, content: result })
     return result
   }
 

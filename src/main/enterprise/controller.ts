@@ -583,7 +583,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         source: state.source,
         modelRoutes: Object.keys(state.models?.providers ?? {}),
         credentialNames: Object.keys(state.credentials ?? {}),
-        pluginIndexes: state.plugins?.indexes,
+        pluginIndexes: state.plugins?.indexes?.map(url => url.replace(/(\/v1\/market\/)[^/]+(\/index\.json)/, '$1<redacted>$2')),
         requiredPlugins: state.plugins?.required?.map(plugin => plugin.spec),
         blockedPlugins: state.plugins?.blocked,
         skills: state.skills?.map(skill => skill.name),
