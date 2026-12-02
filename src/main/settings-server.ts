@@ -18,6 +18,8 @@ export interface SettingsServerOptions {
   enterpriseMcps: () => Promise<{ ok: boolean; mcps?: unknown; error?: string }>
   /** Enable or disable one optional company MCP server: `{ id, installed }`. */
   setEnterpriseMcp: (value: unknown) => Promise<SaveResult & { mcps?: unknown; synced?: boolean }>
+  /** Active usage limits for the signed-in person. */
+  enterpriseQuotas?: () => Promise<{ ok: boolean; timeZone?: string; quotas?: unknown; error?: string }>
   updater: () => Pick<DesktopUpdater, 'getState' | 'check' | 'resetDismiss' | 'dismiss'> | undefined
   getStatusJson: () => unknown
   setBundledMarketEnabled: (enabled: unknown, remoteCaller: boolean) => Promise<{ enabled: boolean }>
@@ -171,6 +173,13 @@ export function createSettingsServer(options: SettingsServerOptions) {
           return
         }
         void options.enterpriseMcps().then(
+          result => { writeJson(res, result.ok ? 200 : 409, result) },
+          (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
+        )
+        return
+      }
+      if (pathname === '/desktop/enterprise/quotas' && options.enterpriseQuotas !== undefined) {
+        void options.enterpriseQuotas().then(
           result => { writeJson(res, result.ok ? 200 : 409, result) },
           (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
         )

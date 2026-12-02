@@ -27,11 +27,22 @@ export function actionText(quota, modelName) {
     : t('拦截请求')
 }
 
-export function resetText(reset) {
+export function resetText(reset, timeZone) {
   if (!reset) return t('滚动窗口')
   const at = new Date(reset)
-  const midnight = at.getHours() === 0 && at.getMinutes() === 0
-  return tf('{at} 重置', { at: at.toLocaleString(lang === 'en' ? 'en' : 'zh-CN', midnight ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) })
+  let midnight = at.getHours() === 0 && at.getMinutes() === 0
+  if (timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(at)
+      const hh = parts.find(p => p.type === 'hour')?.value
+      const mm = parts.find(p => p.type === 'minute')?.value
+      midnight = (hh === '00' || hh === '24') && mm === '00'
+    } catch {}
+  }
+  const options = midnight
+    ? { month: 'short', day: 'numeric', ...(timeZone ? { timeZone } : {}) }
+    : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', ...(timeZone ? { timeZone } : {}) }
+  return tf('{at} 重置', { at: at.toLocaleString(lang === 'en' ? 'en' : 'zh-CN', options) })
 }
 
 export async function render(ctx) {
@@ -95,7 +106,8 @@ export async function render(ctx) {
         { label: t('上限'), className: 'num', cell: item => quotaAmount(item.quota.metric, item.quota.amount) },
         { label: t('已用'), cell: item => item.used === null
           ? h('div', { class: 'cell-sub' }, item.people.length === 0 ? t('无人超过 80%') : tf('{n} 人超过 80%', { n: item.people.length }))
-          : h('div', { class: 'quota-use' }, meter(item.used, item.quota.amount), h('div', { class: 'cell-sub' }, quotaAmount(item.quota.metric, item.used) + ' / ' + resetText(item.reset))) },
+          : h('div', { class: 'quota-use' }, meter(item.used, item.quota.amount), h('div', { class: 'cell-sub' }, quotaAmount(item.quota.metric, item.used))) },
+        { label: t('下次重置'), cell: item => h('div', { class: 'cell-sub' }, resetText(item.reset, ctx.me?.timeZone)) },
         { label: t('用完后'), cell: item => badge(actionText(item.quota, modelName), item.quota.action === 'fallback' ? 'plain' : 'bad') },
         { label: '', className: 'right', cell: item => writable && h('div', { class: 'row-actions' },
           button(t('编辑'), { kind: 'small ghost', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, item.quota) }),

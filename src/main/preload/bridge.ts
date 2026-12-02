@@ -23,6 +23,21 @@ export interface CompanyMcpItem {
   installed: boolean
 }
 
+export interface CompanyQuotaItem {
+  id: string
+  targetType: 'llm' | 'mcp'
+  targetId: string | null
+  scopeType: 'tenant' | 'department' | 'member_default' | 'user'
+  period: 'minute' | '5h' | 'day' | 'week' | 'month'
+  metric: 'tokens' | 'cost' | 'requests'
+  amount: number
+  used: number
+  resetAt: string | null
+  spent: boolean
+  action: 'block' | 'fallback'
+  fallbackModel: string | null
+}
+
 export interface MarketInstallation {
   state: 'unknown' | 'missing' | 'incomplete' | 'registered' | 'unregistered'
   version?: string
@@ -109,6 +124,8 @@ export const connection = {
     ipcRenderer.invoke('desktop:enterprise:mcps') as Promise<{ ok: boolean; mcps?: CompanyMcpItem[]; error?: string }>,
   setEnterpriseMcp: (mcp: { id: string; installed: boolean }): Promise<{ saved: boolean; mcps?: CompanyMcpItem[]; synced?: boolean; error?: string }> =>
     ipcRenderer.invoke('desktop:enterprise:mcp', mcp) as Promise<{ saved: boolean; mcps?: CompanyMcpItem[]; synced?: boolean; error?: string }>,
+  enterpriseQuotas: (): Promise<{ ok: boolean; timeZone?: string; quotas?: CompanyQuotaItem[]; error?: string }> =>
+    ipcRenderer.invoke('desktop:enterprise:quotas') as Promise<{ ok: boolean; timeZone?: string; quotas?: CompanyQuotaItem[]; error?: string }>,
   setBundledMarketEnabled: (enabled: boolean): Promise<{ enabled: boolean }> =>
     ipcRenderer.invoke('desktop:market:set', enabled) as Promise<{ enabled: boolean }>,
   /** An official Web UI answering on the default port right now, if any. */

@@ -7,6 +7,7 @@ import { removeSettingsIntegration, reconcileSettingsNavigation } from './settin
 import { paintUpdateCard } from './update-card.ts'
 import { injectKeyHelp } from './key-help.ts'
 import { currentEnglish } from './language.ts'
+import { clearManagedQuotaNotices, reconcileManagedQuotaNotice } from './managed-quota-notice.ts'
 
 let watching = false
 let lastIntegrationStatus = ''
@@ -39,6 +40,7 @@ export function watchSettingsDialog(): () => void {
   })
   const probe = (): void => {
     injectKeyHelp()
+    reconcileManagedQuotaNotice(currentEnglish())
     try {
       const host = inspectSettingsHost()
       if (host.state !== 'absent' && observedDialog !== host.dialog) {
@@ -96,5 +98,6 @@ export function watchSettingsDialog(): () => void {
     attributes.disconnect()
     ipcRenderer.removeListener('desktop:update:changed', onUpdate)
     removeSettingsIntegration()
+    clearManagedQuotaNotices()
   }
 }

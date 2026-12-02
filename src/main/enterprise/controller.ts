@@ -18,7 +18,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffline, validateDesiredState, type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type StatusReport } from '@dsh-desktop-pro/protocol'
+import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffline, validateDesiredState, type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type QuotaListResponse, type StatusReport } from '@dsh-desktop-pro/protocol'
 import type { ClientSettings } from '../client-settings.ts'
 import { MANAGED_STATE_VARIABLE, type ManagedBootRequest } from './managed-boot.ts'
 import { ENROLLMENT_FILE, loadManagedSource, type ManagedSource } from './managed-source.ts'
@@ -753,9 +753,16 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     return true
   }
 
+  /** The usage limits applying to this person (server mode, signed in). */
+  async function companyQuotas(): Promise<QuotaListResponse> {
+    const current = serverSession()
+    if (!active() || current?.isSignedIn() !== true) return { timeZone: 'UTC', quotas: [] }
+    return current.listQuotas()
+  }
+
   return {
     source, active, dshHome, prepare, launchRequest, afterRuntimeReady, startPolling, checkNow,
-    overlaySettings, status, diagnostics, signOut, joinOrganisation, companySkills, setCompanySkill, companyMcps, setCompanyMcp, managedUpdates, personalOption, choosePersonal, beforeLaunch,
+    overlaySettings, status, diagnostics, signOut, joinOrganisation, companySkills, setCompanySkill, companyMcps, setCompanyMcp, companyQuotas, managedUpdates, personalOption, choosePersonal, beforeLaunch,
     stop: () => { stopped = true; if (pollTimer !== undefined) clearInterval(pollTimer) },
   }
 }

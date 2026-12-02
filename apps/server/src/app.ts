@@ -10,7 +10,7 @@ import { extname, join, normalize, sep } from 'node:path'
 import { createPublicKey } from 'node:crypto'
 import {
   API, checkDeviceProof, DEVICE_ID_HEADER, DEVICE_PROOF_HEADER, DEVICE_PROOF_WINDOW_MS, ENROLLMENT_SCHEMA, keyFingerprint, PROTOCOL_HEADER, PROTOCOL_VERSION,
-  validateProfileSpec, type AuditBatch, type DiscoveryResponse, type ManagedMcpServer, type McpListResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
+  validateProfileSpec, type AuditBatch, type DiscoveryResponse, type ManagedMcpServer, type McpListResponse, type QuotaListResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
 } from '@dsh-desktop-pro/protocol'
 import { queryAudit, verifyAudit } from './audit.ts'
 import { createAuth, isLoopbackRedirect, type Auth } from './auth.ts'
@@ -1198,6 +1198,32 @@ export async function createApp(options: AppOptions): Promise<App> {
       await store.audit({ actorType: 'user', actorId: person.id, action: body.installed ? 'mcp.installed' : 'mcp.removed', target: id, detail: { device: deviceId } })
     }
     sendJson(ctx.res, 200, { mcps: await market.mcpsForClient(person.id) } satisfies McpListResponse)
+  })
+
+  router.get(API.quotas, async (ctx) => {
+    const { person } = await device(ctx)
+    if (config.gateway.kind !== 'direct') {
+      sendJson(ctx.res, 200, { timeZone: metering.timeZone, quotas: [] } satisfies QuotaListResponse)
+      return
+    }
+    const items = await metering.statusFor(person)
+    sendJson(ctx.res, 200, {
+      timeZone: metering.timeZone,
+      quotas: items.map(({ quota, used, reset, spent }) => ({
+        id: quota.id,
+        targetType: quota.targetType,
+        targetId: quota.targetId,
+        scopeType: quota.scopeType,
+        period: quota.period,
+        metric: quota.metric,
+        amount: quota.amount,
+        used,
+        resetAt: reset === null ? null : new Date(reset).toISOString(),
+        spent,
+        action: quota.action,
+        fallbackModel: quota.fallbackModel,
+      })),
+    } satisfies QuotaListResponse)
   })
 
   router.get('/admin/api/market', async (ctx) => {

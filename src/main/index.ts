@@ -417,6 +417,7 @@ const settingsServer = createSettingsServer({
   setEnterpriseSkill,
   enterpriseMcps,
   setEnterpriseMcp,
+  enterpriseQuotas,
   updater: () => desktopUpdater,
   getStatusJson,
   setBundledMarketEnabled,
@@ -2116,6 +2117,14 @@ async function setEnterpriseMcp(value: unknown): Promise<{ saved: boolean; error
   }
 }
 
+async function enterpriseQuotas(): Promise<{ ok: boolean; timeZone?: string; quotas?: unknown; error?: string }> {
+  try {
+    return { ok: true, ...await enterprise.companyQuotas() }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 /**
  * Personal mode on an enrolled machine that allows it, or back. Either way
  * the client restarts: runtime, data home and policy are chosen at start-up.
@@ -2241,6 +2250,7 @@ const desktopIpc = createDesktopIpc({
   setEnterpriseSkill,
   enterpriseMcps,
   setEnterpriseMcp,
+  enterpriseQuotas,
   setBundledMarketEnabled,
   bridgeCaller,
   bridgeDenied,
