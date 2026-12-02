@@ -511,6 +511,23 @@ export async function createApp(options: AppOptions): Promise<App> {
     return row !== undefined
   }
 
+  async function activeAdminCount(): Promise<number> {
+    const row = await db.get<{ n: number | string }>(
+      "SELECT COUNT(*) AS n FROM users WHERE tenant_id = $1 AND role = 'admin' AND status = 'active'",
+      [store.tenantId])
+    return Number(row?.n ?? 0)
+  }
+
+  async function assertAdminChangeAllowed(actorId: string, target: User, nextRole: Role, nextStatus: 'active' | 'disabled'): Promise<void> {
+    if (target.id === actorId) {
+      if (nextStatus === 'disabled') throw new HttpError(409, 'cannot_disable_self', 'You cannot disable your own account.')
+      if (target.role === 'admin' && nextRole !== 'admin') throw new HttpError(409, 'cannot_demote_self', 'You cannot remove your own administrator role.')
+    }
+    if (target.role === 'admin' && target.status === 'active' && (nextRole !== 'admin' || nextStatus !== 'active')) {
+      if (await activeAdminCount() <= 1) throw new HttpError(409, 'last_admin', 'At least one active administrator must remain.')
+    }
+  }
+
   router.get('/admin/login', async ({ req, res, url }) => {
     const lang = requestLang(req, url)
     setCookie(res, AUTH_AUDIENCE_COOKIE, 'console', { secure: secureCookies, maxAge: 600 })
@@ -605,7 +622,11 @@ export async function createApp(options: AppOptions): Promise<App> {
     if (body.status !== undefined) { if (body.status !== 'active' && body.status !== 'disabled') throw new HttpError(400, 'invalid_status'); patch.status = body.status }
     if (body.departmentId !== undefined) patch.departmentId = typeof body.departmentId === 'string' && body.departmentId !== '' ? body.departmentId : null
     if (body.name !== undefined) patch.name = str(body.name, 'name')
-    const person = await store.updateUser(ctx.params['id'] ?? '', patch)
+    const targetId = ctx.params['id'] ?? ''
+    const current = await store.user(targetId)
+    if (current === undefined) throw new HttpError(404, 'user_not_found')
+    await assertAdminChangeAllowed(me.id, current, patch.role ?? current.role, patch.status ?? current.status)
+    const person = await store.updateUser(targetId, patch)
     if (patch.status === 'disabled') await offboard(person.id)
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'user.updated', target: person.id, detail: patch as Record<string, unknown> })
     sendJson(ctx.res, 200, person)
@@ -629,6 +650,36 @@ export async function createApp(options: AppOptions): Promise<App> {
     const header = rows[0]?.map(cell => cell.trim().toLowerCase()) ?? []
     const column = (name: string): number => header.indexOf(name)
     if (column('name') < 0 || column('email') < 0) throw new HttpError(400, 'csv_header', 'The first row must name the columns: name,email,department,role')
+    const existingUsers = await store.users()
+    const byEmail = new Map<string, User>()
+    const activeAdmins = new Set<string>()
+    for (const user of existingUsers) {
+      if (user.email !== null) byEmail.set(user.email.toLowerCase(), user)
+      if (user.role === 'admin' && user.status === 'active') activeAdmins.add(user.id)
+    }
+    const hadActiveAdmin = activeAdmins.size > 0
+    for (const row of rows.slice(1)) {
+      const name = row[column('name')]?.trim() ?? ''
+      const email = row[column('email')]?.trim().toLowerCase() ?? ''
+      const role = (row[column('role')]?.trim() || 'member') as Role
+      if (name === '' || !EMAIL.test(email) || !ROLES.includes(role)) continue
+      const existing = byEmail.get(email)
+      if (existing !== undefined) {
+        if (existing.id === me.id && existing.role === 'admin' && role !== 'admin') {
+          throw new HttpError(409, 'cannot_demote_self', 'You cannot remove your own administrator role.')
+        }
+        if (existing.status === 'active') {
+          if (role === 'admin') activeAdmins.add(existing.id)
+          else activeAdmins.delete(existing.id)
+        }
+      } else {
+        if (role === 'admin') activeAdmins.add('new:' + email)
+        else activeAdmins.delete('new:' + email)
+      }
+    }
+    if (hadActiveAdmin && activeAdmins.size === 0) {
+      throw new HttpError(409, 'last_admin', 'At least one active administrator must remain.')
+    }
     let created = 0
     let updated = 0
     const errors: string[] = []

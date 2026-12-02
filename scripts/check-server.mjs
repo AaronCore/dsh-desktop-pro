@@ -350,6 +350,17 @@ try {
 
   // ---- the bootstrap token ends when an administrator signs in ----
   const firstAdmin = (await admin('POST', '/admin/api/users', { name: 'Ada', email: 'ada@acme.example', role: 'admin' })).body
+  // Even via bootstrap, the only active administrator cannot be disabled or demoted.
+  {
+    const disableLast = await admin('PATCH', '/admin/api/users/' + firstAdmin.id, { status: 'disabled' })
+    assert.deepEqual([disableLast.status, disableLast.body.error], [409, 'last_admin'])
+    const demoteLast = await admin('PATCH', '/admin/api/users/' + firstAdmin.id, { role: 'member' })
+    assert.deepEqual([demoteLast.status, demoteLast.body.error], [409, 'last_admin'])
+    const csvDemoteLast = await admin('POST', '/admin/api/users/import', 'name,email,department,role\nAda,ada@acme.example,,member\n')
+    assert.deepEqual([csvDemoteLast.status, csvDemoteLast.body.error], [409, 'last_admin'])
+    const adaNow = await app.store.user(firstAdmin.id)
+    assert.deepEqual([adaNow?.role, adaNow?.status], ['admin', 'active'])
+  }
   const pendingBoot = (await admin('GET', '/admin/api/bootstrap', undefined, '')).body
   assert.deepEqual([pendingBoot.open, pendingBoot.hasAdmin], [true, true], 'bootstrap stays open until an admin signs in, while reporting hasAdmin')
   const adaCookie = 'dsh_console=' + await app.auth.consoleSession(await app.store.user(firstAdmin.id))
@@ -361,6 +372,26 @@ try {
   assert.equal((await admin('GET', '/admin/api/me', undefined, adaCookie)).status, 200)
   assert.equal(consoleCookie.includes('bootstrap-secret'), false, 'the token itself never sits in a cookie')
   console.log('✓ the bootstrap token opens a short session, never sits in a cookie, and closes once an administrator signs in')
+
+  // Administrators cannot disable or demote themselves, even when another admin exists.
+  {
+    const disableSelf = await admin('PATCH', '/admin/api/users/' + firstAdmin.id, { status: 'disabled' }, adaCookie)
+    assert.deepEqual([disableSelf.status, disableSelf.body.error], [409, 'cannot_disable_self'])
+    const demoteSelf = await admin('PATCH', '/admin/api/users/' + firstAdmin.id, { role: 'member' }, adaCookie)
+    assert.deepEqual([demoteSelf.status, demoteSelf.body.error], [409, 'cannot_demote_self'])
+    const auditorSelf = await admin('PATCH', '/admin/api/users/' + firstAdmin.id, { role: 'auditor' }, adaCookie)
+    assert.deepEqual([auditorSelf.status, auditorSelf.body.error], [409, 'cannot_demote_self'])
+    const csvDemoteSelf = await admin('POST', '/admin/api/users/import', 'name,email,department,role\nAda,ada@acme.example,,member\n', adaCookie)
+    assert.deepEqual([csvDemoteSelf.status, csvDemoteSelf.body.error], [409, 'cannot_demote_self'])
+    const keepSelf = await admin('PATCH', '/admin/api/users/' + firstAdmin.id, { name: 'Ada', role: 'admin' }, adaCookie)
+    assert.equal(keepSelf.status, 200, 'updating own name while keeping admin role is allowed')
+
+    const secondAdmin = (await admin('POST', '/admin/api/users', { name: 'Grace', email: 'grace@acme.example', role: 'admin' }, adaCookie)).body
+    assert.deepEqual([(await admin('PATCH', '/admin/api/users/' + firstAdmin.id, { status: 'disabled' }, adaCookie)).status,
+      (await admin('PATCH', '/admin/api/users/' + firstAdmin.id, { role: 'member' }, adaCookie)).status], [409, 409])
+    assert.equal((await admin('PATCH', '/admin/api/users/' + secondAdmin.id, { role: 'member' }, adaCookie)).status, 200, 'another admin can still be demoted when at least one active admin remains')
+    console.log('✓ administrators cannot disable or demote themselves, and at least one active administrator remains')
+  }
   // ---- joining from the client's settings, as a new member ----
   assert.equal((await admin('POST', '/admin/api/users', { name: 'Jo', email: 'jo@acme.example' }, adaCookie)).status, 200)
   assert.equal((await admin('PUT', '/admin/api/skills/review', { title: 'Review', distribution: 'optional', files: { 'SKILL.md': '# Review\n' } }, adaCookie)).status, 200)
