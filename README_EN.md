@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-**A desktop client for DeepSeek Harness (`dsh`). Individuals install it and start working; in a company, IT sets up models, plugins, skills and tool permissions once, and employees sign in and get to work.**
+**A desktop client for DeepSeek Harness (`dsh`). Individuals install it and start working; in a company, IT sets up models, MCP servers, plugins, skills and tool permissions once, and employees sign in and get to work.**
 
 > [!IMPORTANT]
 > **This is an unofficial community project.** It is not developed, published, endorsed, or supported by DeepSeek. `DeepSeek`, `DeepSeek Harness`, `dsh`, and related names and marks belong to their respective owners.
@@ -16,8 +16,8 @@ The client loads the official Web UI, and the installer includes a pinned versio
 | | Personal | Organisation |
 |---|---|---|
 | Getting started | Enter your own API key | IT provides a configuration; employees sign in with their company account |
-| Models | Your own DeepSeek or other model account | The company model gateway, with each employee's own key |
-| Plugins and skills | Bundled plugin market (DSH Market Pro) and curated index; install as needed | Assigned by IT; people can add their own |
+| Models & MCP | Your own DeepSeek or other model account and MCP servers | Company model gateway & MCP gateway proxy; upstream keys stay on the server while each device gets its own key |
+| Plugins, skills & MCP library | Bundled plugin market (DSH Market Pro) and curated index; install as needed | Assigned by IT or opt-in from the company library; people can add their own |
 | Data directory | `~/.dsh` or the client's own directory | A separate organisation directory; a personal `~/.dsh` is never touched |
 | Deployment | None | One configuration file, or the management server (Docker Compose) |
 
@@ -68,7 +68,7 @@ Once IT has placed the configuration, the client shows "Sign in to <company>". C
 
 **IT administrators**
 
-Start with the [enterprise deployment guide](docs/enterprise.md): try file mode on one computer first, then decide whether to run the management server.
+Read the [Console & Server README](apps/console/README.md) (in Chinese) for an illustrated feature overview, then follow the [enterprise deployment guide](docs/enterprise.md): try file mode on one computer first, or launch the management server with Docker Compose.
 
 ## The client
 
@@ -88,11 +88,11 @@ Connection modes, data directories and updates are covered in the [user guide](d
 ### Two ways to deploy
 
 - **File mode**: place one `managed.json` in a system directory; the client opens straight onto the company's model gateway, with plugin indexes, skills and tool restrictions applied. No server is needed, and the file can be signed against tampering.
-- **Server mode**: run the open-source management server (Docker Compose + PostgreSQL); employees sign in with company SSO (any OpenID Connect provider), and IT manages everything below from the console.
+- **Server mode**: run the open-source management server (Docker Compose + PostgreSQL) with Feishu (Lark), DingTalk, WeCom directory sync & sign-in or any OpenID Connect (OIDC) SSO provider; IT manages everything below from the console.
 
 ### Configuration rollout
 
-- Profiles bundle models, plugin indexes, skills and tool permissions, and are assigned to everyone, a department or a person.
+- Profiles bundle models, MCP servers, plugin indexes, skills and tool permissions, and are assigned to everyone, a department (via the org directory tree), or a person.
 - Online devices apply a changed configuration within seconds; offline, a device keeps using the last configuration within a grace period.
 - The console shows whether each device runs the current configuration, and which devices failed and why.
 - When IT allows it, employees can switch between organisation mode and personal mode. Organisation mode uses a separate data directory, so personal data is unaffected.
@@ -120,10 +120,11 @@ The console is available in Chinese and English. See the [Console & Server READM
 
 ## Status and roadmap
 
-- **Now**: 0.7.0 general release, shipping file and server enterprise modes, SSO and Feishu (Lark)/DingTalk/WeCom directory sync, self-service organisation join, a refreshed client UI aligned with official DSH design tokens, first-run onboarding, and the bundled [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro).
-- **What comes next**: more charts of configuration rollout, devices and usage; finer audit filtering and export; employees submitting the skills they write to the company skill library, for colleagues to install once reviewed.
+- **Desktop client (`v0.8.1`)**: file and server enterprise modes (protocol v3 with managed MCP & company Skill opt-in), self-service organisation join, a refreshed client UI aligned with official DSH design tokens, first-run onboarding, and the bundled [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro) `1.21.6`. See [CHANGELOG.md](CHANGELOG.md).
+- **Management console & server (`console-v1.1.0`)**: independently versioned and published (`console-v*` tags and Docker image), featuring profile rollout, org directory tree, Feishu/DingTalk/WeCom & OIDC identity sources, built-in model gateway & remote Streamable HTTP MCP gateway proxy, unified LLM/MCP call-count & cost quotas, usage analytics & CSV export, and tamper-evident audit logs. See the [Console & Server README](apps/console/README.md) and [Console CHANGELOG](apps/console/CHANGELOG.md) (in Chinese).
+- **What comes next**: finer audit filtering and export; employees submitting the skills they write to the company skill library, for colleagues to install once reviewed.
 
-The [roadmap](docs/roadmap.md) (in Chinese) lists what each step must meet; the [CHANGELOG](CHANGELOG.md) records what has shipped.
+The [roadmap](docs/roadmap.md) (in Chinese) lists what each step must meet; see [CHANGELOG](CHANGELOG.md) (client) and [Console CHANGELOG](apps/console/CHANGELOG.md) (console & server) for what has shipped.
 
 ## Documentation
 
