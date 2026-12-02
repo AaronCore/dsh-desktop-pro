@@ -79,6 +79,7 @@ export interface ConnectionStatus {
     personalAllowed?: boolean
     joinable?: boolean
     joined?: boolean
+    policy?: { models: string[]; defaultModel?: string; deniedTools: string[] }
     problems: string[]
   }
 }

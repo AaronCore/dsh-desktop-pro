@@ -1,4 +1,5 @@
 import { linuxDownloadInstructions } from '../linux-update-copy.ts'
+import { formatDeniedTools } from '../enterprise/tool-labels.ts'
 import { formatMarketInstallationStatus } from '../market-status-copy.ts'
 import { installRuntimeSelection } from '../runtime-selection.ts'
 import { installRestartAction } from '../restart-action.ts'
@@ -6,6 +7,7 @@ import { installRestartAction } from '../restart-action.ts'
 export function renderSettingsPageScript(chinese: boolean): string {
   const t = (zh: string, en: string): string => JSON.stringify(chinese ? zh : en)
   return 'const linuxDownloadInstructions=' + linuxDownloadInstructions.toString() + ';'
+    + 'const formatDeniedTools=' + formatDeniedTools.toString() + ';'
     + 'const formatMarketInstallationStatus=' + formatMarketInstallationStatus.toString() + ';'
     + 'const $ = id => document.getElementById(id);'
     + 'let currentPane="connection";let paneChosen=false;'
@@ -140,6 +142,8 @@ export function renderSettingsPageScript(chinese: boolean): string {
     + 'if(e.mode==="file")facts.push([' + t('配置文件', 'File') + ',(e.managedFile||"")+(e.signed?' + t('（已签名）', ' (signed)') + ':"")]);'
     + 'if(e.mode==="invalid")facts.push([' + t('状态', 'Status') + ',' + t('配置无效，客户端不会启动运行时', 'invalid; the runtime will not start') + ']);'
     + 'else if(e.offline)facts.push([' + t('状态', 'Status') + ',' + t('离线，正沿用上次配置', 'offline; using last configuration') + ']);'
+    + 'if(e.policy){if(e.policy.models&&e.policy.models.length){const d=e.policy.defaultModel;facts.push([' + t('可用模型', 'Models') + ',e.policy.models.map(m=>m===d?m+' + t('（默认）', ' (default)') + ':m).join(' + t('、', ', ') + ')])}'
+    + 'facts.push([' + t('工具策略', 'Tool policy') + ',e.policy.deniedTools&&e.policy.deniedTools.length?' + t('已禁用：', 'Disabled: ') + '+formatDeniedTools(e.policy.deniedTools,' + String(chinese) + '):' + t('未限制', 'No restrictions') + '])}'
     + 'const box=$("ent-facts");box.replaceChildren();box.hidden=!facts.length;for(const[k,v]of facts){const row=document.createElement("div");row.className="row";'
     + 'const a=document.createElement("div");a.className="row-label";a.textContent=k;const b=document.createElement("div");b.className="row-value";b.textContent=v;'
     + 'if(k===' + t('状态', 'Status') + ')b.classList.add("warn-text");row.append(a,b);box.append(row)}'

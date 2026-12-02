@@ -1,4 +1,5 @@
 import { choiceControlsCss } from '../choice-controls.ts'
+import { formatDeniedTools } from '../enterprise/tool-labels.ts'
 import { formatMarketInstallationStatus } from '../market-status-copy.ts'
 import { installRestartAction } from '../restart-action.ts'
 import { installRuntimeSelection } from '../runtime-selection.ts'
@@ -724,6 +725,13 @@ export function injectEnhance(panel: Element): void {
     }
     if (ent.mode === 'invalid') facts.push(['状态', '配置无效，客户端不会启动运行时'])
     else if (ent.offline === true) facts.push(['状态', '离线，正沿用上次配置'])
+    if (ent.policy !== undefined) {
+      if (ent.policy.models.length > 0) {
+        const defaultName = ent.policy.defaultModel
+        facts.push(['可用模型', ent.policy.models.map(name => name === defaultName ? name + '（默认）' : name).join('、')])
+      }
+      facts.push(['工具策略', ent.policy.deniedTools.length > 0 ? '已禁用：' + formatDeniedTools(ent.policy.deniedTools, true) : '未限制'])
+    }
     entFactsEl.replaceChildren(...facts.flatMap(([label, value]) => {
       const term = document.createElement('dt')
       term.textContent = label

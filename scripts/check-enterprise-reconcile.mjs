@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateOrganizationKey, signDocument } from '@dsh-desktop-pro/protocol'
 import { applyDesiredState, LEDGER_FILE, patchWithManagedBlock, removeManagedConfiguration } from '../src/main/enterprise/reconcile.ts'
+import { createEnterpriseController } from '../src/main/enterprise/controller.ts'
 import { loadManagedSource } from '../src/main/enterprise/managed-source.ts'
 import { planPluginSync } from '../src/main/enterprise/plugin-sync.ts'
 import { createGuard, DEFAULT_MESSAGE, maskableNames } from '../src/main/enterprise/policy-plugin.ts'
@@ -177,6 +178,39 @@ try {
     writeFileSync(join(server, 'managed.json'), JSON.stringify(state))
     assert.equal(loadManagedSource(server).kind, 'server', 'an enrollment wins over a managed file')
     console.log('✓ managed sources: personal, file, signed file, server, and fail-closed invalid files')
+  }
+  {
+    // FIX-021: status().policy exposes cached models & deniedTools, and formatDeniedTools maps tool IDs to readable Chinese/English labels.
+    const managedDir = join(work, 'policy-summary-managed')
+    const clientHome = join(work, 'policy-summary-client')
+    mkdirSync(managedDir, { recursive: true })
+    const policyState = {
+      ...base,
+      models: {
+        providers: { gw: { api: 'openai-completions', baseURL: 'https://gw.acme.example/v1', models: [{ id: 'ds-chat', name: 'DeepSeek Chat' }, { id: 'ds-r1' }] } },
+        default: { provider: 'gw', model: 'ds-chat' },
+      },
+      tools: { deny: ['bash', 'terminal_open', 'terminal_close', 'web_fetch'] },
+    }
+    writeFileSync(join(managedDir, 'managed.json'), JSON.stringify(policyState))
+    const ctrl = createEnterpriseController({
+      clientHome, managedDir, clientVersion: '1.0.0', chinese: () => true,
+      policyPluginPath: () => policy, secrets: () => ({ encrypted: false, seal: x => x, open: x => x }),
+      openBrowser: async () => {}, runPluginCommand: async () => ({ ok: true }), dshVersion: () => undefined, log: () => {},
+    })
+    assert.deepEqual(await ctrl.prepare(false), { kind: 'ready' })
+    const st = ctrl.status()
+    assert.ok(st.policy, 'enterprise status().policy exposes policy summary (FIX-021)')
+    assert.deepEqual(st.policy, {
+      models: ['DeepSeek Chat', 'ds-r1'],
+      defaultModel: 'DeepSeek Chat',
+      deniedTools: ['bash', 'terminal_open', 'terminal_close', 'web_fetch'],
+    })
+    const { formatDeniedTools } = await import('../src/main/enterprise/tool-labels.ts')
+    assert.equal(formatDeniedTools(st.policy.deniedTools, true), '运行 Bash 命令、终端会话、打开网页')
+    assert.equal(formatDeniedTools(st.policy.deniedTools, false), 'Run Bash command, Terminal sessions, Fetch web pages')
+    ctrl.stop()
+    console.log('✓ organisation policy summary exposes models, defaultModel, and Chinese/English denied tool labels (FIX-021)')
   }
 } finally {
   rmSync(work, { recursive: true, force: true })
