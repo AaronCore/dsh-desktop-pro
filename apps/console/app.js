@@ -1,7 +1,7 @@
 // Shell, routing and sign-in.
 import { lang, setLang, t, tf } from './i18n.js'
 import { api, ROLE_LABEL } from './api.js'
-import { badge, busy, button, callout, field, h, icon, initials, openDialog, toast } from './ui.js'
+import { badge, busy, button, callout, field, h, icon, initials, openDialog, orgDisplayName, toast } from './ui.js'
 import * as overview from './page-overview.js'
 import * as members from './page-members.js'
 import * as profiles from './page-profiles.js'
@@ -28,7 +28,7 @@ const NAV = [
   { group: null, items: [{ href: '#/overview', label: t('概览'), icon: 'overview' }] },
   { group: t('工作区配置'), items: [
     { href: '#/profiles', label: t('场景包'), icon: 'layers', count: () => counts.profiles },
-    { href: '#/models', match: ['#/models', '#/gateway'], label: t('模型与网关'), icon: 'cpu' },
+    { href: '#/models', label: t('模型与网关'), icon: 'cpu' },
     { href: '#/market', label: t('插件市场'), icon: 'store' },
     { href: '#/skills', label: t('Skill 库'), icon: 'book' },
     { href: '#/mcps', label: t('MCP 库'), icon: 'plug' },
@@ -44,12 +44,11 @@ const NAV = [
 const ROUTES = [
   [/^#\/overview$/, overview.render],
   [/^#\/members$/, members.renderList],
-  [/^#\/members\/([^/]+)$/, members.renderDetail],
+  [/^#\/members\/([^/]+)(?:\/([a-z-]+))?$/, members.renderDetail],
   [/^#\/departments$/, members.renderDepartments],
   [/^#\/identity$/, identity.render],
   [/^#\/profiles$/, profiles.renderList],
   [/^#\/profiles\/([^/]+)(?:\/([a-z-]+))?$/, profiles.renderDetail],
-  [/^#\/gateway$/, settings.renderGateway],
   [/^#\/models$/, models.render],
   [/^#\/usage$/, usage.render],
   [/^#\/quotas$/, quotas.render],
@@ -81,10 +80,6 @@ function consumeReturnHash() {
 
 function clearReturnHash() {
   try { sessionStorage.removeItem(RETURN_HASH_KEY) } catch { /* storage unavailable */ }
-}
-
-function orgDisplayName(name) {
-  return lang === 'zh' && name === 'My Organisation' ? '我的组织' : name
 }
 
 function editOrganizationDialog() {
@@ -209,6 +204,10 @@ const ctx = {
 }
 
 async function route() {
+  if (location.hash.split('?')[0] === '#/gateway') {
+    lastHash = '#/models?section=gateway'
+    history.replaceState(null, '', lastHash)
+  }
   const [hash, query = ''] = (location.hash || '#/overview').split('?')
   ctx.query = new URLSearchParams(query)
   for (const [pattern, handler] of ROUTES) {

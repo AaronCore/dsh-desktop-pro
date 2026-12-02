@@ -968,28 +968,52 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
   router.post('/admin/api/catalog/upstreams', async (ctx) => {
     const me = await admin(ctx)
-    const saved = await metering.saveUpstream(undefined, await readJson(ctx.req) as Record<string, unknown>)
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'catalog.upstream.created', target: saved.id, detail: { name: saved.name, baseUrl: saved.baseUrl } })
-    sendJson(ctx.res, 200, saved)
+    sendJson(ctx.res, 200, await saveProvider(me.id, undefined, await readJson(ctx.req) as Record<string, unknown>))
   })
   router.patch('/admin/api/catalog/upstreams/:id', async (ctx) => {
     const me = await admin(ctx)
-    const body = await readJson(ctx.req) as Record<string, unknown>
-    const saved = await metering.saveUpstream(ctx.params['id'], body)
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'catalog.upstream.updated', target: saved.id, detail: { name: saved.name, baseUrl: saved.baseUrl, keyChanged: typeof body['apiKey'] === 'string' && body['apiKey'] !== '' } })
-    sendJson(ctx.res, 200, saved)
+    sendJson(ctx.res, 200, await saveProvider(me.id, ctx.params['id'], await readJson(ctx.req) as Record<string, unknown>))
   })
+  async function saveProvider(actorId: string, id: string | undefined, body: Record<string, unknown>) {
+    const selected = body['models'] ?? []
+    if (!Array.isArray(selected) || selected.length > 200) throw new HttpError(400, 'invalid_models')
+    const builtIn = id === 'default' && 'models' in body && !('name' in body || 'baseUrl' in body || 'apiKey' in body)
+    const { saved, added } = await db.transaction(async (transaction) => {
+      const catalog = createMetering(transaction, store.tenantId, sealer, config)
+      const saved = builtIn ? (await catalog.upstreams()).find(item => item.id === id) : await catalog.saveUpstream(id, body)
+      if (saved === undefined) throw new HttpError(404, 'upstream_not_found')
+      return { saved, added: selected.length === 0 ? [] : await catalog.addUpstreamModels(saved.id, selected) }
+    })
+    if (!builtIn) {
+      await store.audit({ actorType: 'admin', actorId, action: id === undefined ? 'catalog.upstream.created' : 'catalog.upstream.updated', target: saved.id,
+        detail: { name: saved.name, baseUrl: saved.baseUrl, ...id !== undefined && { keyChanged: typeof body['apiKey'] === 'string' && body['apiKey'] !== '' } } })
+    }
+    for (const model of added) {
+      await store.audit({ actorType: 'admin', actorId, action: 'catalog.model.saved', target: model.id,
+        detail: { upstream: model.upstreamId, upstreamModel: model.upstreamModel, prices: model.prices, enabled: model.enabled } })
+    }
+    return { ...saved, models: saved.models + added.length }
+  }
   router.delete('/admin/api/catalog/upstreams/:id', async (ctx) => {
     const me = await admin(ctx)
     await metering.deleteUpstream(ctx.params['id'] ?? '')
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'catalog.upstream.deleted', target: ctx.params['id'] })
     sendJson(ctx.res, 200, { ok: true })
   })
-  /** Reach the upstream with its key and list what it serves. */
+  /** List models before saving a new provider or changed connection settings. */
+  router.post('/admin/api/catalog/upstreams/test', async (ctx) => {
+    await admin(ctx)
+    const body = await readJson(ctx.req) as Record<string, unknown>
+    const key = typeof body['apiKey'] === 'string' ? body['apiKey'].trim() : ''
+    await probeUpstream(ctx, { url: metering.baseUrl(body['baseUrl']), ...key && { key } })
+  })
   router.post('/admin/api/catalog/upstreams/:id/test', async (ctx) => {
     await admin(ctx)
     const target = await metering.upstreamTarget(ctx.params['id'] ?? '')
     if (target === undefined) throw new HttpError(404, 'upstream_not_found')
+    await probeUpstream(ctx, target)
+  })
+  async function probeUpstream(ctx: Context, target: { url: string; key?: string }) {
     const started = Date.now()
     try {
       const response = await fetchImpl(target.url + '/models', { headers: target.key === undefined ? {} : { authorization: 'Bearer ' + target.key }, signal: AbortSignal.timeout(10_000) })
@@ -999,10 +1023,11 @@ export async function createApp(options: AppOptions): Promise<App> {
     } catch (error) {
       sendJson(ctx.res, 200, { ok: false, ms: Date.now() - started, models: [], error: error instanceof Error ? error.message : String(error) })
     }
-  })
+  }
   router.put('/admin/api/catalog/models/:id', async (ctx) => {
     const me = await admin(ctx)
-    const saved = await metering.saveModel(ctx.params['id'] ?? '', await readJson(ctx.req) as Record<string, unknown>)
+    const body = await readJson(ctx.req) as Record<string, unknown>
+    const saved = await metering.saveModel(ctx.params['id'] ?? '', body, body['createOnly'] === true)
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'catalog.model.saved', target: saved.id, detail: { upstream: saved.upstreamId, upstreamModel: saved.upstreamModel, prices: saved.prices, enabled: saved.enabled } })
     sendJson(ctx.res, 200, saved)
   })

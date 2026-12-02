@@ -157,6 +157,31 @@ try {
   console.log('✓ requests and tokens are counted per person and day')
 
   // ---- model catalog: a second upstream, names people use, prices ----
+  const preview = await admin('POST', '/admin/api/catalog/upstreams/test', { baseUrl: vendorUrl, apiKey: 'sk-vendor' })
+  assert.deepEqual(preview.body.models, ['vendor-model', 'vendor-mini'])
+  assert.equal((await admin('GET', '/admin/api/catalog')).body.upstreams.length, 1, 'preview leaves no saved provider')
+  const invalid = await admin('POST', '/admin/api/catalog/upstreams', {
+    name: 'Rolled back', baseUrl: vendorUrl, models: [{ upstreamModel: 'rolled-back-model' }, { upstreamModel: '' }],
+  })
+  assert.equal(invalid.status, 400)
+  let catalog = (await admin('GET', '/admin/api/catalog')).body
+  assert.ok(!catalog.upstreams.some(upstream => upstream.name === 'Rolled back'))
+  assert.ok(!catalog.models.some(model => model.id === 'rolled-back-model'))
+
+  const selection = [{ upstreamModel: 'shared-model', name: 'Shared model' }]
+  const first = (await admin('POST', '/admin/api/catalog/upstreams', { name: 'First provider', baseUrl: vendorUrl, models: selection })).body
+  const second = (await admin('POST', '/admin/api/catalog/upstreams', { name: 'Second provider', baseUrl: vendorUrl, models: selection })).body
+  assert.equal(first.models, 1)
+  assert.equal(second.models, 1)
+  const repeated = await admin('PATCH', '/admin/api/catalog/upstreams/' + second.id, { models: selection })
+  assert.equal(repeated.body.models, 1)
+  const conflict = await admin('PUT', '/admin/api/catalog/models/shared-model', { upstreamId: second.id, createOnly: true })
+  assert.equal(conflict.status, 409)
+  catalog = (await admin('GET', '/admin/api/catalog')).body
+  assert.deepEqual(catalog.models.filter(model => model.upstreamModel === 'shared-model').map(model => [model.id, model.upstreamId]).sort(),
+    [['shared-model', first.id], [second.id + '/shared-model', second.id]].sort())
+  console.log('✓ model discovery leaves no saved provider, selection saves atomically, and provider conflicts preserve public model IDs')
+
   const added = (await admin('POST', '/admin/api/catalog/upstreams', { name: 'Vendor', baseUrl: vendorUrl, apiKey: 'sk-vendor' })).body
   assert.equal(added.hasKey, true)
   assert.equal(JSON.stringify((await admin('GET', '/admin/api/catalog')).body).includes('sk-vendor'), false, 'an upstream key is never sent back')

@@ -2,7 +2,8 @@
 import { t, tf } from './i18n.js'
 import { api } from './api.js'
 import { compact, duration, full, percent, shareBar, shiftDay, yuan } from './format.js'
-import { badge, button, empty, h, icon, pageHead, panel, select, table, tabs, timeCell } from './ui.js'
+import { badge, button, empty, h, icon, orgDisplayName, pageHead, panel, select, table, tabs, timeCell } from './ui.js'
+import { orgTreePopover } from './org-tree.js'
 
 const RANGES = [['1', t('今天')], ['7', t('7 天')], ['30', t('30 天')], ['90', t('90 天')]]
 const MEASURES = { cost: t('费用'), tokens: 'Token', requests: t('请求') }
@@ -26,7 +27,7 @@ export async function render(ctx) {
     ctx.render([{ label: t('用量与额度') }], [
       pageHead({ title: t('用量与额度'), description: t('统计网关请求费用并设定预算上限') }),
       usageTabs,
-      panel({ body: empty({ iconName: 'chart', title: t('用量来自内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）后，员工的每个模型请求都会记录在这里。用 LiteLLM 时，请在 LiteLLM 的管理界面查看用量。'), action: h('a', { class: 'btn', href: '#/gateway' }, t('查看网关设置')) }) }),
+      panel({ body: empty({ iconName: 'chart', title: t('用量来自内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）后，员工的每个模型请求都会记录在这里。用 LiteLLM 时，请在 LiteLLM 的管理界面查看用量。'), action: h('a', { class: 'btn', href: '#/models?section=gateway' }, t('网关接入')) }) }),
     ])
     return
   }
@@ -48,10 +49,25 @@ export async function render(ctx) {
   const breakdown = ['user', 'department', 'model', 'client'].includes(ctx.query.get('by')) ? ctx.query.get('by') : 'user'
   const filtered = ['user', 'department', 'model'].some(key => ctx.query.get(key))
 
+  const orgFilterValue = ctx.query.get('user')
+    ? { type: 'user', id: ctx.query.get('user') }
+    : ctx.query.get('department')
+      ? { type: 'department', id: ctx.query.get('department') }
+      : { type: 'tenant', id: '' }
+
   const filters = h('div', { class: 'filters' },
     h('div', { class: 'segmented', role: 'group', 'aria-label': t('时间范围') }, RANGES.map(([value, label]) => h('a', { href: here({ range: value }), class: value === range ? 'active' : null, 'aria-current': value === range ? 'true' : null }, label))),
-    select([['', t('全部部门')], ...departments.map(dep => [dep.id, dep.name])], ctx.query.get('department') ?? '', (value) => go({ department: value }), t('部门')),
-    select([['', t('全部成员')], ...users.map(user => [user.id, user.name])], ctx.query.get('user') ?? '', (value) => go({ user: value }), t('成员')),
+    orgTreePopover({
+      orgName: orgDisplayName(ctx.me.organization.name),
+      departments,
+      users,
+      value: orgFilterValue,
+      onSelect: (item) => {
+        if (item.type === 'department') go({ department: item.id, user: '' })
+        else if (item.type === 'user') go({ user: item.id, department: '' })
+        else go({ department: '', user: '' })
+      },
+    }),
     select([['', t('全部模型')], ...[...new Set([...catalog.models.map(model => model.id), ...summary.byModel.map(row => row.key)])].filter(Boolean).map(id => [id, modelName.get(id) ?? id])], ctx.query.get('model') ?? '', (value) => go({ model: value }), t('模型')),
     filtered && h('a', { class: 'btn ghost small', href: here({ user: '', department: '', model: '' }) }, icon('x'), t('清除筛选')),
     h('span', { class: 'spacer' }),

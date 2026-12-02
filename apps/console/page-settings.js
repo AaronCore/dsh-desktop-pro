@@ -1,7 +1,6 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { price } from './format.js'
-import { badge, callout, copyButton, empty, h, icon, pageHead, panel, table, tabs } from './ui.js'
+import { callout, copyButton, h, icon, pageHead, panel, tabs } from './ui.js'
 
 const PLATFORMS = {
   macos: {
@@ -132,87 +131,4 @@ export async function renderDistribution(ctx) {
     modeSwitch,
     ...(mode === 'mdm' ? mdmView : selfView),
   ])
-}
-
-export async function renderGateway(ctx) {
-  const kind = ctx.me.gateway
-  const [catalog, quotas] = kind === 'direct'
-    ? await Promise.all([api('GET', '/admin/api/catalog'), api('GET', '/admin/api/quotas')])
-    : [{ upstreams: [], models: [] }, []]
-  ctx.render([{ label: t('模型与网关'), href: '#/models' }, { label: t('网关与路由') }], [
-    pageHead({
-      title: t('模型与网关'),
-      description: t('内置主流模型服务商预设，支持粘贴配置一键接入与自动参考计费'),
-      badges: [kind === 'direct' ? badge(t('内置网关'), 'ok') : kind === 'litellm' ? badge(t('已接入 LiteLLM'), 'ok') : badge(t('未接入'), 'warn')],
-    }),
-    tabs([
-      { id: 'models', label: t('服务商与模型'), href: '#/models', count: kind === 'direct' ? catalog.models.length : undefined },
-      { id: 'gateway', label: t('网关与路由'), href: '#/gateway' },
-    ], 'gateway'),
-    kind === 'direct' ? directPanel(ctx, catalog, quotas) : kind === 'litellm' ? litellmPanel(ctx) : setupPanel(),
-  ])
-}
-
-function directPanel(ctx, catalog, quotas) {
-  const upstreamName = new Map(catalog.upstreams.map(u => [u.id, u.builtin ? t('默认服务商') : u.name]))
-  const enabledModels = catalog.models.filter(m => m.enabled)
-  const pricedCount = enabledModels.filter(m => m.prices.input !== null).length
-  const sampleModel = enabledModels[0]?.id ?? 'deepseek-chat'
-  const envSnippet = 'export OPENAI_BASE_URL=' + ctx.me.gatewayUrl + '\nexport OPENAI_API_KEY=<personal-gateway-key>'
-  const curlSnippet = 'curl ' + ctx.me.gatewayUrl + '/chat/completions \\\n  -H "Authorization: Bearer <personal-gateway-key>" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"model":"' + sampleModel + '","messages":[{"role":"user","content":"Hi"}]}\''
-  return [
-    h('div', { class: 'route-flow' },
-      h('span', { class: 'route-step' }, t('员工客户端')), h('span', { class: 'route-arrow' }, '→'),
-      h('span', { class: 'route-step' }, t('个人密钥与场景包校验')), h('span', { class: 'route-arrow' }, '→'),
-      h('span', { class: 'route-step' }, tf('额度管控（{n} 条规则）', { n: quotas.length })), h('span', { class: 'route-arrow' }, '→'),
-      h('span', { class: 'route-step' }, tf('模型路由转发（{n} 个服务商）', { n: catalog.upstreams.length })), h('span', { class: 'route-arrow' }, '→'),
-      h('span', { class: 'route-step' }, t('用量与费用计量'))),
-    panel({
-      title: t('内置网关接入'),
-      body: [
-        h('dl', { class: 'props' },
-          h('dt', {}, t('网关地址')), h('dd', {}, h('div', { class: 'title-line' }, h('code', { class: 'mono' }, ctx.me.gatewayUrl), copyButton(ctx.me.gatewayUrl))),
-          h('dt', {}, t('凭据名称')), h('dd', {}, h('span', { class: 'mono' }, ctx.me.gatewayCredential)),
-          h('dt', {}, t('默认服务商')), h('dd', {}, ctx.me.upstream ? h('span', { class: 'mono' }, ctx.me.upstream) : h('span', { class: 'faint' }, t('未通过环境变量设置'))),
-          h('dt', {}, t('已启用模型')), h('dd', {}, tf('{enabled} 个启用，其中 {priced} 个已定价', { enabled: enabledModels.length, priced: pricedCount })),
-          h('dt', {}, t('计量范围')), h('dd', {}, t('记录请求、Token、缓存命中、费用与延迟，不记录对话内容'))),
-        h('details', { class: 'details-box' },
-          h('summary', {}, t('查看 SDK / curl 接入示例')),
-          h('div', { class: 'field' }, h('div', { class: 'label' }, t('环境变量')), h('pre', { class: 'code' }, envSnippet), h('div', { class: 'inline-add' }, copyButton(envSnippet))),
-          h('div', { class: 'field' }, h('div', { class: 'label' }, 'curl'), h('pre', { class: 'code' }, curlSnippet), h('div', { class: 'inline-add' }, copyButton(curlSnippet)))),
-      ],
-    }),
-    panel({
-      title: t('模型路由与计费表'),
-      actions: [h('a', { class: 'btn small ghost', href: '#/models' }, t('管理服务商与模型'))],
-      flush: true,
-      body: table([
-        { label: t('对外模型 ID'), cell: m => h('div', {}, h('div', { class: 'cell-title mono' }, m.id), h('div', { class: 'cell-sub' }, m.name)) },
-        { label: t('路由目标'), cell: m => h('div', {}, h('div', {}, upstreamName.get(m.upstreamId) ?? m.upstreamId), m.upstreamModel !== m.id && h('div', { class: 'cell-sub mono' }, '→ ' + m.upstreamModel)) },
-        { label: t('计费（元 / 百万 Token）'), className: 'num', cell: m => m.prices.input === null ? badge(t('未定价'), 'warn') : price(m.prices.input) + ' / ' + price(m.prices.output) },
-        { label: t('状态'), cell: m => badge(m.enabled ? t('启用') : t('已停用'), m.enabled ? 'ok' : '') },
-      ], catalog.models, { emptyState: empty({ iconName: 'cpu', title: t('尚未配置模型路由'), text: t('前往「服务商与模型」添加服务商并导入模型'), action: h('a', { class: 'btn primary', href: '#/models' }, t('去添加服务商')) }) }),
-    }),
-  ]
-}
-
-function litellmPanel(ctx) {
-  return panel({
-    title: 'LiteLLM',
-    body: h('dl', { class: 'props' },
-      h('dt', {}, t('凭据名称')), h('dd', {}, h('span', { class: 'mono' }, ctx.me.gatewayCredential)),
-      h('dt', {}, t('签发与吊销')), h('dd', {}, t('首次拉取配置自动签发与续期，停用成员时调用 /key/delete 立即作废'))),
-  })
-}
-
-function setupPanel() {
-  return panel({
-    title: t('接入网关'),
-    body: [
-      h('p', { class: 'muted' }, t('直接对接一个 OpenAI 兼容接口（DeepSeek、通义千问、Kimi、智谱、内网 vLLM 等）：在服务端的 .env 里设置下面几项，然后重启服务端。')),
-      h('pre', { class: 'code' }, 'DSH_GATEWAY=direct\nDSH_UPSTREAM_URL=https://api.deepseek.com/v1\nDSH_UPSTREAM_KEY=sk-…'),
-      h('p', { class: 'muted' }, t('需要接多家模型、按人设预算时，改用 LiteLLM：DSH_GATEWAY=litellm，Docker Compose 部署可以用 --profile litellm 一起启动。')),
-      h('p', { class: 'muted' }, t('没有网关时，场景包里的模型路由可以不填凭据，由员工自己在 DSH 里保存 API Key。')),
-    ],
-  })
 }

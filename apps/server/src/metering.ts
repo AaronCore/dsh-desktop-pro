@@ -11,7 +11,7 @@
  */
 
 import type { ServerConfig } from './config.ts'
-import { newId, type Sealer } from './crypto.ts'
+import { newId, sha256, type Sealer } from './crypto.ts'
 import type { Db, Param } from './db.ts'
 import { HttpError } from './http.ts'
 
@@ -271,7 +271,7 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
     return row === undefined ? undefined : modelFromRow(row)
   }
 
-  async function saveModel(id: string, input: Record<string, unknown>): Promise<CatalogModel> {
+  async function saveModel(id: string, input: Record<string, unknown>, createOnly = false): Promise<CatalogModel> {
     if (!MODEL_ID.test(id)) throw new HttpError(400, 'invalid_model_id')
     const existing = await model(id)
     const upstreamId = typeof input['upstreamId'] === 'string' ? input['upstreamId'] : existing?.upstreamId
@@ -288,9 +288,12 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
     const now = Date.now()
     const values: Param[] = [name, upstreamId, upstreamModel, priceOf('input'), priceOf('output'), priceOf('cacheRead'), contextWindow, JSON.stringify(tags),
       flag('recommended', existing?.recommended ?? false), flag('enabled', existing?.enabled ?? true), now, tenantId, id]
-    if (existing === undefined) {
-      await db.run('INSERT INTO catalog_models (name, upstream_id, upstream_model, input_price, output_price, cache_read_price, context_window, tags, recommended, enabled, updated_at, tenant_id, id, created_at) '
-        + 'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $11)', values)
+    if (existing === undefined || createOnly) {
+      if (existing !== undefined) throw new HttpError(409, 'model_id_taken')
+      const written = await db.run('INSERT INTO catalog_models (name, upstream_id, upstream_model, input_price, output_price, cache_read_price, context_window, tags, recommended, enabled, updated_at, tenant_id, id, created_at) '
+        + 'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $11)'
+        + (createOnly ? ' ON CONFLICT (tenant_id, id) DO NOTHING' : ''), values)
+      if (written === 0) throw new HttpError(409, 'model_id_taken')
     } else {
       await db.run('UPDATE catalog_models SET name = $1, upstream_id = $2, upstream_model = $3, input_price = $4, output_price = $5, cache_read_price = $6, context_window = $7, '
         + 'tags = $8, recommended = $9, enabled = $10, updated_at = $11 WHERE tenant_id = $12 AND id = $13', values)
@@ -302,6 +305,29 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
 
   async function deleteModel(id: string): Promise<void> {
     await db.run('DELETE FROM catalog_models WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+  }
+
+  /** Keep published IDs stable, even when a second provider offers the same model name. */
+  async function addUpstreamModels(upstreamId: string, selected: unknown[]): Promise<CatalogModel[]> {
+    const catalog = await models()
+    const usedIds = new Set(catalog.map(entry => entry.id))
+    const registered = new Set(catalog.filter(entry => entry.upstreamId === upstreamId).map(entry => entry.upstreamModel))
+    const added: CatalogModel[] = []
+    for (const entry of selected) {
+      if (entry === null || typeof entry !== 'object' || !('upstreamModel' in entry) || typeof entry.upstreamModel !== 'string') {
+        throw new HttpError(400, 'invalid_model_id')
+      }
+      const upstreamModel = entry.upstreamModel.trim()
+      if (!upstreamModel) throw new HttpError(400, 'invalid_model_id')
+      if (registered.has(upstreamModel)) continue
+      const scoped = upstreamId + '/' + upstreamModel
+      const alias = MODEL_ID.test(scoped) && !usedIds.has(scoped) ? scoped : upstreamId + '/' + sha256(upstreamModel).slice(0, 20)
+      const id = MODEL_ID.test(upstreamModel) && !usedIds.has(upstreamModel) ? upstreamModel : alias
+      added.push(await saveModel(id, { ...entry, upstreamId, upstreamModel, enabled: true }, true))
+      usedIds.add(id)
+      registered.add(upstreamModel)
+    }
+    return added
   }
 
   // ---------- requests ----------
@@ -537,7 +563,7 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
   }
 
   return {
-    timeZone, upstreams, upstreamTarget, saveUpstream, deleteUpstream, models, model, saveModel, deleteModel,
+    timeZone, upstreams, upstreamTarget, baseUrl, saveUpstream, deleteUpstream, models, model, saveModel, deleteModel, addUpstreamModels,
     record, summary, requests, subtree, quotas, saveQuota, deleteQuota, quotasFor, statusFor, check, overview,
   }
 }

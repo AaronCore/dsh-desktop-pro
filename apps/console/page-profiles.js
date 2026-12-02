@@ -2,13 +2,12 @@ import { t, tf } from './i18n.js'
 import { api } from './api.js'
 import { loc } from './page-market.js'
 import { parseMcpJson } from './page-mcps.js'
-import { parsePastedConfig } from './paste.js'
-import { guessModelSpec, presetText, PROVIDER_PRESETS } from './presets.js'
 import { rolloutPanel } from './rollout.js'
 import {
-  badge, busy, button, callout, confirmAction, empty, field, h, icon, lineDiff, openDialog, stableJson, pageHead, panel, select, table,
+  badge, busy, button, callout, confirmAction, empty, field, h, icon, lineDiff, openDialog, orgDisplayName, stableJson, pageHead, panel, select, table,
   tabs, timeCell, toast,
 } from './ui.js'
+import { orgTreePicker, targetKey } from './org-tree.js'
 
 // ---------- vocabulary ----------
 
@@ -40,8 +39,6 @@ const TEMPLATES = [
   { id: 'office', label: t('通用办公'), desc: t('禁用命令行、代码执行和终端，适合非技术岗位。'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list'], message: t('公司 IT 已禁用命令行和代码执行工具。') } } },
   { id: 'readonly', label: t('只读助理'), desc: t('在通用办公的基础上，再禁用写文件和联网。'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list', 'write', 'edit', 'str_replace_editor', 'apply_patch', 'web_fetch', 'web_search'], message: t('公司 IT 只允许读取和分析，不允许修改文件或联网。') } } },
 ]
-
-const API_LABEL = { 'openai-completions': t('OpenAI 兼容（Chat Completions）'), 'openai-responses': 'OpenAI Responses', 'anthropic-messages': 'Anthropic Messages' }
 
 function contentSummary(spec) {
   const parts = []
@@ -97,22 +94,6 @@ export function effectiveProfilesForUser(user, profiles, bindings, departments) 
   return out
 }
 
-function catalogRouteKey() {
-  return 'org-gateway-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
-/** Add a model without changing the profile's default or shadowing an inherited route. */
-export function addModelToSpec(ctx, spec, model) {
-  const gatewayCredential = ctx.me.gatewayCredential ?? 'DSH_ORG_GATEWAY_KEY'
-  spec.models ??= { providers: {} }
-  const providers = spec.models.providers
-  const key = Object.keys(providers).find(name => /^org-gateway-[a-f0-9]{24}$/.test(name) && providers[name].credential === gatewayCredential) ?? catalogRouteKey()
-  const route = providers[key] ??= { displayName: t('公司模型网关'), api: 'openai-completions', baseURL: ctx.me.gatewayUrl ?? 'https://', credential: gatewayCredential, models: [] }
-  if (!route.models.some(item => item.id === model.id)) {
-    route.models.push({ id: model.id, name: model.name, ...model.contextWindow && { contextWindow: model.contextWindow } })
-  }
-}
-
 // ---------- list ----------
 
 export async function renderList(ctx) {
@@ -122,12 +103,11 @@ export async function renderList(ctx) {
   // The list response carries each profile's current spec — no per-profile round trips.
   const specs = new Map(profiles.map(profile => [profile.id, profile.spec ?? {}]))
   const writable = ctx.canWrite()
-  const hasTenantBinding = bindings.some(binding => binding.target_type === 'tenant')
   ctx.render([{ label: t('场景包') }], [
     pageHead({
       title: t('场景包'),
       description: t('按全员、部门或个人组合下发模型、插件、Skill 与工具策略'),
-      actions: writable ? [button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx, hasTenantBinding) })] : [],
+      actions: writable ? [button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) })] : [],
     }),
     panel({
       flush: true,
@@ -144,44 +124,30 @@ export async function renderList(ctx) {
           button(t('分配'), { kind: 'small ghost', onclick: () => assignDialog(ctx, profile, departments, users, bindings.filter(b => b.profile_id === profile.id)) })) },
       ], profiles, {
         onRow: profile => { location.hash = '#/profiles/' + profile.id },
-        emptyState: empty({ iconName: 'layers', title: t('暂无场景包'), text: t('创建场景包并分配给全员或部门后自动下发'), action: writable ? button(t('新建场景包'), { kind: 'primary', onclick: () => createProfileDialog(ctx, hasTenantBinding) }) : null }),
+        emptyState: empty({ iconName: 'layers', title: t('暂无场景包'), text: t('创建场景包并分配给全员或部门后自动下发'), action: writable ? button(t('新建场景包'), { kind: 'primary', onclick: () => createProfileDialog(ctx) }) : null }),
       }),
     }),
   ])
 }
 
-export async function createProfileDialog(ctx, hasTenantBinding, options = {}) {
-  const [catalog, departments] = await Promise.all([
-    ctx.me.gateway === 'direct' ? api('GET', '/admin/api/catalog').catch(() => ({ models: [] })) : Promise.resolve({ models: [] }),
+export async function createProfileDialog(ctx, options = {}) {
+  const [departments, users] = await Promise.all([
     api('GET', '/admin/api/departments').catch(() => []),
+    api('GET', '/admin/api/users').catch(() => []),
   ])
-  const enabledModels = catalog.models.filter(model => model.enabled)
+  const activeUsers = users.filter(user => user.status === 'active')
   const name = h('input', { value: options.initialName ?? '', autocomplete: 'off', placeholder: t('例如：通用办公、财务部') })
   const description = h('input', { autocomplete: 'off', placeholder: t('一句话说明给谁用') })
   let template = TEMPLATES[1]
-  let assignMode = options.initialTarget?.type ?? (!hasTenantBinding ? 'tenant' : 'none')
-  let assignDeptId = options.initialTarget?.type === 'department' ? (options.initialTarget.id ?? departments[0]?.id ?? '') : (departments[0]?.id ?? '')
-  const assignUserId = options.initialTarget?.type === 'user' ? options.initialTarget.id : ''
-  const pickedModels = new Set(
-    options.presetModels !== undefined
-      ? options.presetModels.filter(id => enabledModels.some(model => model.id === id))
-      : enabledModels.filter(model => model.recommended).map(model => model.id),
-  )
-  if (options.presetModels === undefined && pickedModels.size === 0 && enabledModels.length > 0 && enabledModels.length <= 4) {
-    for (const model of enabledModels) pickedModels.add(model.id)
-  }
+  let assignMode = options.initialTarget ? 'assign' : 'none'
+  let assignTargets = options.initialTarget
+    ? [{ type: options.initialTarget.type, id: options.initialTarget.type === 'tenant' ? '' : (options.initialTarget.id ?? '') }]
+    : []
   const choices = h('div', { class: 'checks' })
   const drawChoices = () => choices.replaceChildren(...TEMPLATES.map(item => h('label', { class: 'check' + (item === template ? ' on' : '') },
     h('input', { type: 'radio', name: 'template', checked: item === template, onchange: () => { template = item; drawChoices() } }),
     h('div', {}, h('div', { class: 'check-title' }, item.label), h('div', { class: 'check-desc' }, item.desc)))))
   drawChoices()
-  const modelChoices = enabledModels.length > 0 && h('div', { class: 'field' },
-    h('div', { class: 'label' }, t('包含模型')),
-    h('div', { class: 'checks inline' }, enabledModels.map(model => h('label', { class: 'check' + (pickedModels.has(model.id) ? ' on' : '') },
-      h('input', { type: 'checkbox', checked: pickedModels.has(model.id), onchange: (event) => {
-        if (event.target.checked) pickedModels.add(model.id); else pickedModels.delete(model.id)
-        event.target.closest('.check').classList.toggle('on', event.target.checked)
-      } }), model.name))))
   return openDialog({
     title: t('新建场景包'),
     wide: true,
@@ -189,44 +155,54 @@ export async function createProfileDialog(ctx, hasTenantBinding, options = {}) {
     build: (close) => {
       const save = button(assignMode === 'none' ? t('新建并编辑') : t('创建并分配'), { kind: 'primary', onclick: () => busy(save, async () => {
         const spec = structuredClone(template.spec)
-        if (pickedModels.size > 0) {
-          const models = enabledModels.filter(model => pickedModels.has(model.id))
-          const recommended = models.find(model => model.recommended) ?? models[0]
-          for (const model of models) addModelToSpec(ctx, spec, model)
-          if (!hasTenantBinding && assignMode === 'tenant') {
-            spec.models.default = { provider: Object.keys(spec.models.providers)[0], model: recommended.id }
-          }
-        }
         if (typeof options.applyExtra === 'function') await options.applyExtra(spec)
         const created = await api('POST', '/admin/api/profiles', { name: name.value, description: description.value, spec })
-        if (assignMode === 'tenant') {
-          await api('POST', '/admin/api/bindings', { profileId: created.id, targetType: 'tenant', targetId: '' })
-          toast(t('已创建并分配给全员'))
-        } else if (assignMode === 'department' && assignDeptId !== '') {
-          await api('POST', '/admin/api/bindings', { profileId: created.id, targetType: 'department', targetId: assignDeptId })
-          toast(t('已创建并分配给所选部门'))
-        } else if (assignMode === 'user' && assignUserId !== '') {
-          await api('POST', '/admin/api/bindings', { profileId: created.id, targetType: 'user', targetId: assignUserId })
-          toast(t('已创建并分配给该成员'))
+        if (assignMode === 'assign' && assignTargets.length > 0) {
+          for (const target of assignTargets) {
+            await api('POST', '/admin/api/bindings', {
+              profileId: created.id,
+              targetType: target.type,
+              targetId: target.type === 'tenant' ? '' : target.id,
+            })
+          }
+          toast(assignTargets.length === 1 && assignTargets[0].type === 'tenant'
+            ? t('已创建并分配给全员')
+            : tf('已创建并分配给 {n} 个对象', { n: assignTargets.length }))
         }
         close(created)
         if (options.stay) ctx.refresh()
         else location.hash = '#/profiles/' + created.id
       }) })
       const assignHost = h('div')
+      const updateSave = () => {
+        save.textContent = assignMode === 'none' ? t('新建并编辑') : t('创建并分配')
+        save.disabled = assignMode === 'assign' && assignTargets.length === 0
+      }
+      const picker = orgTreePicker({
+        orgName: orgDisplayName(ctx.me.organization.name),
+        departments,
+        users: activeUsers,
+        mode: 'multi',
+        allowTenant: true,
+        allowDepartment: true,
+        allowUser: true,
+        showSelectedPane: true,
+        showInheritance: true,
+        compact: true,
+        selected: assignTargets,
+        onChange: (items) => { assignTargets = items; updateSave() },
+      })
       const drawAssign = () => {
         const modeOptions = [
-          ['tenant', t('全员'), t('组织内所有成员自动生效')],
-          ...departments.length > 0 ? [['department', t('指定部门'), t('所选部门及下级部门自动继承')]] : [],
-          ...assignUserId !== '' ? [['user', options.initialTarget?.label || t('该成员'), t('仅对该成员个人生效')]] : [],
+          ['assign', t('立即分配'), t('按组织架构选择全员、部门或成员')],
           ['none', t('暂不分配'), t('创建后在详情页补充配置再分配')],
         ]
-        save.textContent = assignMode === 'none' ? t('新建并编辑') : t('创建并分配')
+        updateSave()
         assignHost.replaceChildren(
-          h('div', { class: 'checks' }, modeOptions.map(([value, label, desc]) => h('label', { class: 'check' + (assignMode === value ? ' on' : '') },
+          h('div', { class: 'checks two' }, modeOptions.map(([value, label, desc]) => h('label', { class: 'check' + (assignMode === value ? ' on' : '') },
             h('input', { type: 'radio', name: 'create-assign', checked: assignMode === value, onchange: () => { assignMode = value; drawAssign() } }),
             h('div', {}, h('div', { class: 'check-title' }, label), h('div', { class: 'check-desc' }, desc))))),
-          assignMode === 'department' && departments.length > 0 && field(t('目标部门'), select(departments.map(dep => [dep.id, dep.name]), assignDeptId, (value) => { assignDeptId = value }, t('目标部门'))),
+          assignMode === 'assign' && h('div', { class: 'org-picker-wrap' }, picker.element),
         )
       }
       drawAssign()
@@ -234,8 +210,7 @@ export async function createProfileDialog(ctx, hasTenantBinding, options = {}) {
         body: [
           options.extraSummary && callout('info', options.extraSummary),
           h('div', { class: 'field-row' }, field(t('名称'), name), field(t('说明'), description)),
-          h('div', { class: 'field' }, h('div', { class: 'label' }, t('权限模板')), choices),
-          modelChoices,
+          h('div', { class: 'field' }, h('div', { class: 'label' }, t('工具权限模板')), choices),
           h('div', { class: 'field' }, h('div', { class: 'label' }, t('创建后立即分配')), assignHost),
         ].filter(Boolean),
         actions: [button(t('取消'), { onclick: () => close() }), save],
@@ -244,12 +219,11 @@ export async function createProfileDialog(ctx, hasTenantBinding, options = {}) {
   })
 }
 
-/** Add one resource (model, plugin, skill or MCP) directly into existing or new profiles. */
+/** Add one resource (plugin, skill or MCP) directly into existing or new profiles. */
 export async function addResourceToProfileDialog(ctx, { title, summary, note, alreadyIn, apply, createExtra }) {
   const [profiles, bindings, departments, users] = await Promise.all([
     api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/users'),
   ])
-  const hasTenantBinding = bindings.some(binding => binding.target_type === 'tenant')
   if (profiles.length === 0) {
     return openDialog({
       title,
@@ -267,10 +241,10 @@ export async function addResourceToProfileDialog(ctx, { title, summary, note, al
           button(t('取消'), { onclick: () => close() }),
           button(t('新建场景包并加入'), { kind: 'primary', iconName: 'plus', onclick: () => {
             close()
-            void createProfileDialog(ctx, hasTenantBinding, {
-              applyExtra: createExtra?.presetModels === undefined ? apply : undefined,
+            void createProfileDialog(ctx, {
+              applyExtra: apply,
               extraSummary: createExtra?.summary ?? summary,
-              presetModels: createExtra?.presetModels,
+              initialTarget: bindings.some(binding => binding.target_type === 'tenant') ? undefined : { type: 'tenant' },
               stay: true,
             })
           } }),
@@ -328,10 +302,10 @@ export async function addResourceToProfileDialog(ctx, { title, summary, note, al
         actions: [
           button(t('新建场景包'), { kind: 'ghost', iconName: 'plus', onclick: () => {
             close()
-            void createProfileDialog(ctx, hasTenantBinding, {
-              applyExtra: createExtra?.presetModels === undefined ? apply : undefined,
+            void createProfileDialog(ctx, {
+              applyExtra: apply,
               extraSummary: createExtra?.summary ?? summary,
-              presetModels: createExtra?.presetModels,
+              initialTarget: bindings.some(binding => binding.target_type === 'tenant') ? undefined : { type: 'tenant' },
               stay: true,
             })
           } }),
@@ -349,7 +323,6 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
   const [profiles, bindings, departments] = await Promise.all([
     api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/departments'),
   ])
-  const hasTenantBinding = bindings.some(binding => binding.target_type === 'tenant')
   if (profiles.length === 0) {
     return openDialog({
       title: tf('为「{name}」分配场景包', { name: targetName }),
@@ -360,7 +333,7 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
           button(t('取消'), { onclick: () => close() }),
           button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => {
             close()
-            void createProfileDialog(ctx, hasTenantBinding, {
+            void createProfileDialog(ctx, {
               initialName: targetType === 'department' ? targetName : '',
               initialTarget: { type: targetType, id: targetId, label: targetName },
               stay: true,
@@ -440,7 +413,7 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
         actions: [
           button(t('新建场景包'), { kind: 'ghost', iconName: 'plus', onclick: () => {
             close()
-            void createProfileDialog(ctx, hasTenantBinding, {
+            void createProfileDialog(ctx, {
               initialName: targetType === 'department' ? targetName : '',
               initialTarget: { type: targetType, id: targetId, label: targetName },
               stay: true,
@@ -513,18 +486,23 @@ export async function renderDetail(ctx, id, tab = 'config') {
     return set
   }, new Set())
 
-  const normalizedTab = tab === 'config' ? 'core' : tab === 'history' || tab === 'json' ? 'advanced' : tab
+  const normalizedTab = tab === 'config' || tab === 'core' ? 'models' : tab === 'history' || tab === 'json' ? 'advanced' : tab
   const tabItems = [
-    { id: 'core', label: t('模型与工具'), href: scope + '/core', dirty: isDirty() },
+    { id: 'models', label: t('模型'), href: scope + '/models', dirty: isDirty() },
+    { id: 'tools', label: t('工具权限'), href: scope + '/tools', dirty: isDirty() },
     { id: 'extensions', label: t('插件、Skill 与 MCP'), href: scope + '/extensions', dirty: isDirty() },
     { id: 'assign', label: t('分配与生效'), href: scope + '/assign', count: mine.length },
     { id: 'advanced', label: t('高级与历史'), href: scope + '/advanced', count: profile.versions.length },
   ]
   let body
   if (normalizedTab === 'assign') body = assignTab(ctx, profile, mine, departments, users, devices, reach)
+  else if (normalizedTab === 'tools') body = toolsTab(draft, changed, writable)
   else if (normalizedTab === 'extensions') body = extensionsTab(draft, changed, writable)
   else if (normalizedTab === 'advanced') body = advancedTab(ctx, profile, users, draft, changed, writable, tab === 'json')
-  else body = coreTab(ctx, draft, changed, writable)
+  else {
+    const catalog = ctx.me.gateway === 'direct' ? await api('GET', '/admin/api/catalog') : { upstreams: [], models: [] }
+    body = modelsTab(ctx, draft, changed, writable, catalog)
+  }
 
   ctx.render([{ label: t('场景包'), href: '#/profiles' }, { label: profile.name }], [
     pageHead({
@@ -569,7 +547,7 @@ function renameDialog(draft, changed) {
   })
 }
 
-// ---------- config tab ----------
+// ---------- models and tool permissions ----------
 
 function chips(values, onRemove, writable) {
   return h('div', {}, values.map(value => h('span', { class: 'chip' }, value, writable && h('button', { type: 'button', title: tf('移除 {name}', { name: value }), onclick: () => onRemove(value) }, icon('x')))))
@@ -592,69 +570,99 @@ function addRow(placeholder, onAdd, writable, validate) {
   return h('div', {}, h('div', { class: 'inline-add' }, input, button(t('添加'), { onclick: add })), error)
 }
 
-function coreTab(ctx, draft, changed, writable) {
+function modelsTab(ctx, draft, changed, writable, catalog) {
   const spec = draft.spec
   const host = h('div')
-  const redraw = () => { changed(); host.replaceChildren(...sections()) }
   const gatewayCredential = ctx.me.gatewayCredential ?? 'DSH_ORG_GATEWAY_KEY'
+  const catalogById = new Map(catalog.models.map(model => [model.id, model]))
+  const providerNames = catalogProviderNames(catalog)
+  const redraw = () => { changed(); host.replaceChildren(content()) }
 
-  const sections = () => [
-    // models
-    panel({
+  const content = () => {
+    const rows = Object.entries(spec.models?.providers ?? {}).flatMap(([key, route]) => route.models.map(model => {
+      const entry = isCatalogRoute(ctx, route, gatewayCredential) ? catalogById.get(model.id) : undefined
+      return { key, route, model, entry }
+    }))
+    const defaultValue = spec.models?.default
+    const defaultInput = select(
+      [['', t('不指定')], ...rows.map(({ key, route, model, entry }) =>
+        [key + '\u0000' + model.id, (providerNames.get(entry?.upstreamId) ?? route.displayName ?? key) + '：' + (model.name ?? model.id)])],
+      defaultValue ? defaultValue.provider + '\u0000' + defaultValue.model : '',
+      value => {
+        if (value === '') delete spec.models.default
+        else {
+          const [provider, model] = value.split('\u0000')
+          spec.models.default = { provider, model }
+        }
+        changed()
+      }, t('默认模型'))
+    defaultInput.disabled = !writable
+    return panel({
       title: t('模型'),
-      description: t('配置可选模型与默认模型，启用后关闭个人账号入口'),
-      actions: writable ? [ctx.me.gateway === 'direct' && button(t('从模型目录选择'), { kind: 'small primary', iconName: 'cpu', onclick: () => pickFromCatalog(ctx, spec, gatewayCredential, redraw) }), button(t('添加模型路由'), { kind: 'small', iconName: 'plus', onclick: () => {
-        spec.models ??= { providers: {} }
-        let key = 'org-gateway'
-        for (let n = 2; spec.models.providers[key]; n += 1) key = 'org-gateway-' + n
-        spec.models.providers[key] = { displayName: t('公司模型网关'), api: 'openai-completions', baseURL: ctx.me.gatewayUrl ?? 'https://', credential: gatewayCredential, models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }
-        redraw()
-      } })] : [],
-      body: Object.keys(spec.models?.providers ?? {}).length === 0
-        ? h('p', { class: 'muted' }, t('未指定模型，员工需自行配置'))
-        : [
-          ...Object.entries(spec.models.providers).map(([key, route]) => routeEditor(key, route, spec, redraw, writable, gatewayCredential)),
-          field(t('新会话默认模型'), select(
-            [['', t('不指定')], ...Object.entries(spec.models.providers).flatMap(([key, route]) => route.models.map(model => [key + '\u0000' + model.id, (route.displayName ?? key) + '：' + (model.name ?? model.id)]))],
-            spec.models.default ? spec.models.default.provider + '\u0000' + spec.models.default.model : '',
-            (value) => { if (value === '') delete spec.models.default; else { const [provider, model] = value.split('\u0000'); spec.models.default = { provider, model } } changed() },
-            t('默认模型'))),
-        ],
-    }),
-    // tools
-    panel({
-      title: t('工具权限'),
-      description: t('勾选即禁止模型调用'),
+      description: t('从服务商目录选择员工可用的模型，并设置新会话默认模型。'),
+      actions: writable && ctx.me.gateway === 'direct'
+        ? [button(t('按服务商选择模型'), { kind: 'small primary', iconName: 'cpu', onclick: () => busy(null, () => pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw)) })]
+        : [],
       body: [
-        ...TOOL_GROUPS.map(group => h('div', {}, h('div', { class: 'section-title' }, group.title), h('div', { class: 'checks' }, group.tools.map(tool => {
-          const on = tool.id.every(name => spec.tools?.deny?.includes(name))
-          return h('label', { class: 'check' + (on ? ' on' : '') },
-            h('input', { type: 'checkbox', checked: on, disabled: !writable, onchange: (event) => {
-              spec.tools ??= {}
-              const deny = new Set(spec.tools.deny ?? [])
-              for (const name of tool.id) {
-                if (event.target.checked) deny.add(name)
-                else deny.delete(name)
-              }
-              spec.tools.deny = [...deny]
-              if (spec.tools.deny.length === 0) delete spec.tools.deny
-              redraw()
-            } }),
-            h('div', {}, h('div', { class: 'check-title' }, tf('禁用{space}{label}', { space: /^[A-Za-z]/.test(tool.label) ? ' ' : '', label: tool.label })), h('div', { class: 'check-desc' }, tool.desc)))
-        })))),
-        h('div', { class: 'field' }, h('div', { class: 'label' }, t('其他禁用的工具')),
-          chips((spec.tools?.deny ?? []).filter(name => !KNOWN_TOOLS.has(name)), (name) => { spec.tools.deny = spec.tools.deny.filter(item => item !== name); redraw() }, writable),
-          addRow(t('工具名，比如 job_kill'), (name) => { spec.tools ??= {}; spec.tools.deny = [...new Set([...(spec.tools.deny ?? []), name])]; redraw() }, writable,
-            value => (/^[a-z][a-z0-9_]*$/.test(value) ? undefined : t('工具名只能是小写字母、数字和下划线')))),
-        field(t('拦截提示'), h('input', { value: spec.tools?.message ?? '', disabled: !writable, placeholder: t('这个工具已被组织的策略禁用。'), oninput: (event) => {
-          spec.tools ??= {}
-          if (event.target.value === '') delete spec.tools.message; else spec.tools.message = event.target.value
-          changed()
-        } }), t('工具被拦截时返回给模型的说明')),
+        ctx.me.gateway !== 'direct' && callout('info', t('从服务商目录选模需要启用内置网关。已有模型配置仍可查看和移除。')),
+        rows.length === 0
+          ? h('p', { class: 'muted' }, t('未指定模型，员工需自行配置'))
+          : [
+            table([
+              { label: t('模型'), cell: ({ model }) => h('div', {}, model.name ?? model.id, h('div', { class: 'cell-sub mono' }, model.id)) },
+              { label: t('服务商'), cell: ({ entry, route, key }) => entry
+                ? (providerNames.get(entry.upstreamId) ?? entry.upstreamId)
+                : h('div', {}, route.displayName ?? key, h('div', { class: 'cell-sub' }, t('已有配置'))) },
+              { label: '', className: 'right', cell: ({ key, model }) => writable && button(t('移除'), { kind: 'small ghost', onclick: () => {
+                replaceRouteModels(spec, key, spec.models.providers[key].models.filter(item => item.id !== model.id))
+                redraw()
+              } }) },
+            ], rows),
+            h('div', { class: 'section-title' }, field(t('新会话默认模型'), defaultInput)),
+          ],
       ],
-    }),
-  ]
-  host.replaceChildren(...sections())
+    })
+  }
+  host.append(content())
+  return host
+}
+
+function toolsTab(draft, changed, writable) {
+  const spec = draft.spec
+  const host = h('div')
+  const redraw = () => { changed(); host.replaceChildren(content()) }
+  const content = () => panel({
+    title: t('工具权限'),
+    description: t('勾选即禁止模型调用'),
+    body: [
+      ...TOOL_GROUPS.map(group => h('div', {}, h('div', { class: 'section-title' }, group.title), h('div', { class: 'checks' }, group.tools.map(tool => {
+        const on = tool.id.every(name => spec.tools?.deny?.includes(name))
+        return h('label', { class: 'check' + (on ? ' on' : '') },
+          h('input', { type: 'checkbox', checked: on, disabled: !writable, onchange: (event) => {
+            spec.tools ??= {}
+            const deny = new Set(spec.tools.deny ?? [])
+            for (const name of tool.id) {
+              if (event.target.checked) deny.add(name)
+              else deny.delete(name)
+            }
+            spec.tools.deny = [...deny]
+            if (spec.tools.deny.length === 0) delete spec.tools.deny
+            redraw()
+          } }),
+          h('div', {}, h('div', { class: 'check-title' }, tf('禁用{space}{label}', { space: /^[A-Za-z]/.test(tool.label) ? ' ' : '', label: tool.label })), h('div', { class: 'check-desc' }, tool.desc)))
+      })))),
+      h('div', { class: 'field' }, h('div', { class: 'label' }, t('其他禁用的工具')),
+        chips((spec.tools?.deny ?? []).filter(name => !KNOWN_TOOLS.has(name)), (name) => { spec.tools.deny = spec.tools.deny.filter(item => item !== name); redraw() }, writable),
+        addRow(t('工具名，比如 job_kill'), (name) => { spec.tools ??= {}; spec.tools.deny = [...new Set([...(spec.tools.deny ?? []), name])]; redraw() }, writable,
+          value => (/^[a-z][a-z0-9_]*$/.test(value) ? undefined : t('工具名只能是小写字母、数字和下划线')))),
+      field(t('拦截提示'), h('input', { value: spec.tools?.message ?? '', disabled: !writable, placeholder: t('这个工具已被组织的策略禁用。'), oninput: (event) => {
+        spec.tools ??= {}
+        if (event.target.value === '') delete spec.tools.message; else spec.tools.message = event.target.value
+        changed()
+      } }), t('工具被拦截时返回给模型的说明')),
+    ],
+  })
+  host.append(content())
   return host
 }
 
@@ -875,10 +883,6 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
   )
 }
 
-/**
- * Choose models from the catalog for the organisation gateway route: the route
- * is created when missing and its model list replaced with the chosen ones.
- */
 /** The install target the client runs for an approved market version. */
 export function installSpec(plugin) {
   const source = plugin.version.source
@@ -928,120 +932,89 @@ async function pickFromMarket(spec, redraw) {
   redraw()
 }
 
-async function pickFromCatalog(ctx, spec, gatewayCredential, redraw) {
-  const catalog = await api('GET', '/admin/api/catalog')
+function catalogProviderNames(catalog) {
+  return new Map(catalog.upstreams.map(upstream => [upstream.id, upstream.builtin ? t('默认服务商') : upstream.name]))
+}
+
+/** Same display names from different upstreams must be distinguishable in the Agent's picker. */
+function profileCatalogModel(catalog, model) {
+  if (!catalog.models.some(other => other.name === model.name && other.upstreamId !== model.upstreamId)) return model
+  const name = catalogProviderNames(catalog).get(model.upstreamId) ?? model.upstreamId
+  return { ...model, name: model.name + ' · ' + name }
+}
+
+function catalogModelChoices(catalog, selectable, chosen) {
+  const upstreamNames = catalogProviderNames(catalog)
+  const byUpstream = new Map()
+  for (const model of selectable) {
+    if (!byUpstream.has(model.upstreamId)) byUpstream.set(model.upstreamId, [])
+    byUpstream.get(model.upstreamId).push(model)
+  }
+  const groups = [...byUpstream].map(([id, models]) => [upstreamNames.get(id) ?? id, models])
+  return groups.map(([name, models]) => h('fieldset', { class: 'provider-model-group' },
+    h('legend', { class: 'section-title' }, name),
+    h('div', { class: 'checks' }, models.map(model => {
+      return h('label', { class: 'check' + (chosen.has(model.id) ? ' on' : '') },
+        h('input', { type: 'checkbox', checked: chosen.has(model.id), onchange: (event) => {
+          if (event.target.checked) chosen.add(model.id); else chosen.delete(model.id)
+          event.target.closest('.check').classList.toggle('on', event.target.checked)
+        } }),
+        h('div', {}, h('div', { class: 'check-title' }, model.name ?? model.id, model.recommended ? ' · ' + t('推荐') : ''),
+          h('div', { class: 'check-desc mono' }, model.upstreamModel ?? model.id)))
+    }))))
+}
+
+function isCatalogRoute(ctx, route, credential) {
+  return ctx.me.gatewayUrl !== undefined
+    && route.credential === credential && route.baseURL.replace(/\/+$/, '') === ctx.me.gatewayUrl.replace(/\/+$/, '')
+}
+
+function replaceRouteModels(spec, key, models) {
+  if (models.length > 0) spec.models.providers[key].models = models
+  else spec.models.providers = Object.fromEntries(Object.entries(spec.models.providers).filter(([name]) => name !== key))
+  if (spec.models.default?.provider === key && !models.some(model => model.id === spec.models.default.model)) delete spec.models.default
+  if (Object.keys(spec.models.providers).length === 0) delete spec.models
+}
+
+async function pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw) {
+  const upstreamNames = catalogProviderNames(catalog)
+  const available = catalog.models.filter(model => model.enabled && upstreamNames.has(model.upstreamId))
   const routes = Object.entries(spec.models?.providers ?? {})
-  const existing = routes.find(([, route]) => route.credential === gatewayCredential)
-  const chosen = new Set(existing ? existing[1].models.map(model => model.id) : [])
+  const existing = routes.find(([, route]) => isCatalogRoute(ctx, route, gatewayCredential))
+  const selectedElsewhere = new Set(routes.filter(([key, route]) => key !== existing?.[0] && isCatalogRoute(ctx, route, gatewayCredential))
+    .flatMap(([, route]) => route.models.map(model => model.id)))
+  const selectable = available.filter(model => !selectedElsewhere.has(model.id))
+  const selectableIds = new Set(selectable.map(model => model.id))
+  const oldModels = existing?.[1].models ?? []
+  const chosen = new Set(oldModels.filter(model => selectableIds.has(model.id)).map(model => model.id))
   const initial = new Set(chosen)
+  const choices = catalogModelChoices(catalog, selectable, chosen)
   const picked = await openDialog({
-    title: t('从模型目录选择'),
+    title: t('按服务商选择模型'),
     wide: true,
     isDirty: () => !sameMembers(chosen, initial),
     build: (close) => ({
-      body: catalog.models.length === 0
-        ? empty({ iconName: 'cpu', title: t('模型目录是空的'), text: t('先在模型目录里登记模型和价格。'), action: h('a', { class: 'btn', href: '#/models', onclick: () => close() }, t('去模型目录')) })
-        : [
-          h('p', { class: 'muted' }, t('勾选的模型会出现在员工的模型列表里，请求经公司网关转发并按目录价格计费。')),
-          h('div', { class: 'checks' }, catalog.models.map(model => h('label', { class: 'check' + (chosen.has(model.id) ? ' on' : '') + (model.enabled ? '' : ' faint') },
-            h('input', { type: 'checkbox', checked: chosen.has(model.id), disabled: !model.enabled, onchange: (event) => {
-              if (event.target.checked) chosen.add(model.id); else chosen.delete(model.id)
-              event.target.closest('.check').classList.toggle('on', event.target.checked)
-            } }),
-            h('div', {}, h('div', { class: 'check-title' }, model.name, model.recommended ? ' · ' + t('推荐') : ''), h('div', { class: 'check-desc mono' }, model.id + (model.enabled ? '' : ' · ' + t('已停用'))))))),
-        ],
-      actions: catalog.models.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('使用这些模型'), { kind: 'primary', onclick: () => close(true) })],
+      body: choices.length === 0
+        ? empty({ iconName: 'cpu', title: t('没有可选的目录模型'), text: t('先在服务商里选择并启用可用模型。'), action: h('a', { class: 'btn', href: '#/models', onclick: () => close() }, t('去模型目录')) })
+        : [h('p', { class: 'muted' }, t('勾选的模型会出现在员工的模型列表里，请求经公司网关转发并按目录价格计费。')), choices],
+      actions: choices.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('使用这些模型'), { kind: 'primary', onclick: () => close(true) })],
     }),
   })
-  if (!picked) return
-  const models = catalog.models.filter(model => chosen.has(model.id)).map(model => ({ id: model.id, name: model.name, ...model.contextWindow && { contextWindow: model.contextWindow } }))
-  spec.models ??= { providers: {} }
-  let key = existing?.[0]
-  if (key === undefined) {
-    key = 'org-gateway'
-    for (let n = 2; spec.models.providers[key]; n += 1) key = 'org-gateway-' + n
-    spec.models.providers[key] = { displayName: t('公司模型网关'), api: 'openai-completions', baseURL: ctx.me.gatewayUrl ?? 'https://', credential: gatewayCredential, models }
+  if (!picked || sameMembers(chosen, initial)) return
+
+  const models = oldModels.filter(model => !selectableIds.has(model.id) || chosen.has(model.id))
+  for (const item of selectable) {
+    if (!chosen.has(item.id) || initial.has(item.id)) continue
+    const model = profileCatalogModel(catalog, item)
+    models.push({ id: model.id, name: model.name, ...model.contextWindow && { contextWindow: model.contextWindow } })
   }
-  if (models.length === 0) {
-    spec.models.providers = Object.fromEntries(Object.entries(spec.models.providers).filter(([name]) => name !== key))
-    if (spec.models.default?.provider === key) delete spec.models.default
-    if (Object.keys(spec.models.providers).length === 0) delete spec.models
-  } else {
-    spec.models.providers[key].models = models
-    if (spec.models.default?.provider === key && !models.some(model => model.id === spec.models.default.model)) delete spec.models.default
-    const recommended = catalog.models.find(model => model.recommended && chosen.has(model.id))
-    if (spec.models.default === undefined && recommended) spec.models.default = { provider: key, model: recommended.id }
+  if (existing) replaceRouteModels(spec, existing[0], models)
+  else {
+    const key = 'org-gateway-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
+    spec.models ??= { providers: {} }
+    spec.models.providers[key] = { displayName: t('公司模型网关'), api: 'openai-completions', baseURL: ctx.me.gatewayUrl, credential: gatewayCredential, models }
   }
   redraw()
-}
-
-function routeEditor(key, route, spec, redraw, writable, gatewayCredential) {
-  const changeKey = (event) => {
-    const next = event.target.value.trim()
-    if (next === key || next === '' || spec.models.providers[next]) return
-    spec.models.providers = Object.fromEntries(Object.entries(spec.models.providers).map(([name, value]) => [name === key ? next : name, value]))
-    if (spec.models.default?.provider === key) spec.models.default.provider = next
-    redraw()
-  }
-  const update = (mutate) => (event) => { mutate(event.target.value); redraw() }
-  const urlInput = h('input', { value: route.baseURL, class: 'mono', disabled: !writable, onchange: update(value => { route.baseURL = value }) })
-  if (writable) {
-    urlInput.addEventListener('paste', (event) => {
-      const text = event.clipboardData?.getData('text') ?? ''
-      const hit = parsePastedConfig(text)
-      if (!hit || !hit.baseUrl || (hit.source === 'text' && !/\n/.test(text) && !hit.apiKey)) return
-      event.preventDefault()
-      route.baseURL = hit.baseUrl
-      if (hit.name) route.displayName = hit.name
-      if (hit.models.length > 0) {
-        route.models = hit.models.map(id => {
-          const guessed = guessModelSpec(id)
-          return { id, name: guessed.name || id, ...guessed.contextWindow && { contextWindow: guessed.contextWindow } }
-        })
-      }
-      toast(t('已从粘贴配置自动填充路由信息'))
-      redraw()
-    })
-  }
-  const quickPresets = ['deepseek', 'qwen', 'moonshot', 'zhipu', 'openai', 'openrouter']
-    .map(id => PROVIDER_PRESETS.find(item => item.id === id))
-    .filter(Boolean)
-  return h('div', { class: 'subsection' },
-    h('div', { class: 'subsection-head' }, icon('gateway'), h('strong', {}, route.displayName ?? key),
-      writable && button(t('移除'), { kind: 'small ghost', onclick: () => {
-        spec.models.providers = Object.fromEntries(Object.entries(spec.models.providers).filter(([name]) => name !== key))
-        if (spec.models.default?.provider === key) delete spec.models.default
-        if (Object.keys(spec.models.providers).length === 0) delete spec.models
-        redraw()
-      } })),
-    writable && h('div', { class: 'suggest' },
-      h('span', { class: 'faint' }, t('快捷填入：')),
-      ...quickPresets.map(preset => button(presetText(preset.name), { kind: 'small ghost', onclick: () => {
-        route.displayName = presetText(preset.name)
-        route.baseURL = preset.baseUrl
-        if (preset.models?.length) {
-          route.models = preset.models.slice(0, 2).map(id => {
-            const guessed = guessModelSpec(id)
-            return { id, name: guessed.name || id, ...guessed.contextWindow && { contextWindow: guessed.contextWindow } }
-          })
-        }
-        redraw()
-      } }))),
-    h('div', { class: 'field-row' },
-      field(t('显示名'), h('input', { value: route.displayName ?? '', disabled: !writable, onchange: update(value => { route.displayName = value || undefined }) })),
-      field(t('标识'), h('input', { value: key, class: 'mono', disabled: !writable, onchange: changeKey }), t('小写字母和连字符')),
-      field(t('协议'), select(Object.entries(API_LABEL), route.api, (value) => { route.api = value; redraw() }, t('协议')))),
-    field(t('网关地址'), urlInput, t('支持直接粘贴 curl / .env / JSON 自动识别地址与模型')),
-    field(t('凭据'), select([[gatewayCredential, tf('服务端为每个人签发的网关 Key（{name}）', { name: gatewayCredential })], ...(route.credential && route.credential !== gatewayCredential ? [[route.credential, route.credential]] : []), ['', t('不需要凭据')]],
-      route.credential ?? '', (value) => { route.credential = value || undefined; redraw() }, t('凭据'))),
-    h('div', { class: 'label section-title' }, t('模型')),
-    table([
-      { label: t('模型 ID'), cell: model => h('input', { value: model.id, class: 'mono', disabled: !writable, 'aria-label': t('模型 ID'), onchange: (event) => { const old = model.id; model.id = event.target.value; if (spec.models.default?.provider === key && spec.models.default.model === old) spec.models.default.model = model.id; redraw() } }) },
-      { label: t('显示名'), cell: model => h('input', { value: model.name ?? '', disabled: !writable, 'aria-label': t('显示名'), onchange: (event) => { model.name = event.target.value || undefined; redraw() } }) },
-      { label: t('上下文长度'), cell: model => h('input', { type: 'number', value: model.contextWindow ?? '', placeholder: t('自动'), disabled: !writable, 'aria-label': t('上下文长度'), onchange: (event) => { model.contextWindow = event.target.value === '' ? undefined : Number(event.target.value); redraw() } }) },
-      { label: '', className: 'right', cell: model => writable && route.models.length > 1 && button('', { kind: 'ghost icon-only small', iconName: 'x', title: tf('移除 {name}', { name: model.id }), onclick: () => { route.models = route.models.filter(item => item !== model); redraw() } }) },
-    ], route.models),
-    writable && h('div', { class: 'inline-add' }, button(t('添加模型'), { kind: 'small', iconName: 'plus', onclick: () => { route.models.push({ id: 'model-' + (route.models.length + 1) }); redraw() } })))
 }
 
 // ---------- assign tab ----------
@@ -1061,7 +1034,7 @@ function assignTab(ctx, profile, mine, departments, users, devices, reach) {
     panel({
       title: t('分配给'),
       description: t('下级部门自动继承上级分配'),
-      actions: writable ? [button(t('添加分配'), { kind: 'primary small', iconName: 'plus', onclick: () => assignDialog(ctx, profile, departments, users, mine) })] : [],
+      actions: writable ? [button(mine.length > 0 ? t('调整分配') : t('添加分配'), { kind: 'primary small', iconName: 'plus', onclick: () => assignDialog(ctx, profile, departments, users, mine) })] : [],
       flush: true,
       body: table([
         { label: t('对象'), cell: binding => h('div', { class: 'title-line' }, icon(binding.target_type === 'tenant' ? 'overview' : binding.target_type === 'department' ? 'tree' : 'user'), renderTarget(binding)) },
@@ -1083,54 +1056,96 @@ function assignTab(ctx, profile, mine, departments, users, devices, reach) {
 }
 
 function assignDialog(ctx, profile, departments, users, existingBindings = []) {
-  // Everyone is the safe default unless already bound to everyone.
-  const hasTenant = existingBindings.some(binding => binding.target_type === 'tenant')
-  const boundDepts = new Set(existingBindings.filter(binding => binding.target_type === 'department').map(binding => binding.target_id))
-  const boundUsers = new Set(existingBindings.filter(binding => binding.target_type === 'user').map(binding => binding.target_id))
-  const availDepts = departments.filter(dep => !boundDepts.has(dep.id))
   const activeUsers = users.filter(user => user.status === 'active')
-  const availUsers = activeUsers.filter(user => !boundUsers.has(user.id))
-  let kind = !hasTenant ? 'tenant' : availDepts.length > 0 ? 'department' : 'user'
-  let closeDialog = () => {}
-  const target = h('div')
-  const save = button(t('分配'), { kind: 'primary', onclick: () => busy(save, async () => {
-    const chosen = target.querySelector('select')?.value ?? ''
-    await api('POST', '/admin/api/bindings', { profileId: profile.id, targetType: kind, targetId: chosen })
-    toast(t('已分配，在线设备几秒内就会用上'))
-    closeDialog(true)
-    ctx.refresh()
-  }) })
-  // Links out of the dialog close it first, or the modal stays above the page it sent you to.
-  const linkOut = (href, label) => h('a', { href, onclick: () => closeDialog() }, label)
-  const drawTarget = () => {
-    const missingTenant = kind === 'tenant' && hasTenant
-    const missingDepartment = kind === 'department' && availDepts.length === 0
-    const missingMember = kind === 'user' && availUsers.length === 0
-    save.disabled = missingTenant || missingDepartment || missingMember
-    target.replaceChildren(kind === 'tenant'
-      ? (hasTenant ? h('p', { class: 'muted' }, t('已分配给全员，无需重复分配。')) : h('p', { class: 'muted' }, t('组织里的所有人都会收到。')))
-      : kind === 'department' ? (departments.length === 0
-        ? h('p', { class: 'muted' }, t('还没有部门。'), ' ', linkOut('#/departments', t('去新建部门')))
-        : availDepts.length === 0
-          ? h('p', { class: 'muted' }, t('所有部门均已分配此场景包。'))
-          : field(t('部门'), select(availDepts.map(dep => [dep.id, dep.name]), availDepts[0].id, () => {}, t('部门')), t('下级部门也会收到。')))
-      : (activeUsers.length === 0
-        ? h('p', { class: 'muted' }, t('还没有在职成员。'), ' ', linkOut('#/members', t('去添加成员')))
-        : availUsers.length === 0
-          ? h('p', { class: 'muted' }, t('所有在职成员均已分配此场景包。'))
-          : field(t('成员'), select(availUsers.map(user => [user.id, user.name + (user.email ? '（' + user.email + '）' : '')]), availUsers[0].id, () => {}, t('成员')))))
+  const userById = new Map(users.map(user => [user.id, user]))
+  const deptById = new Map(departments.map(dep => [dep.id, dep]))
+
+  const initialItems = existingBindings.map(binding => ({
+    type: binding.target_type,
+    id: binding.target_type === 'tenant' ? '' : binding.target_id,
+  }))
+  const initialKeys = new Set(initialItems.map(targetKey))
+
+  const extraSelected = []
+  for (const binding of existingBindings) {
+    if (binding.target_type === 'department' && !deptById.has(binding.target_id)) {
+      extraSelected.push({ type: 'department', id: binding.target_id, label: t('已删除的部门'), sublabel: binding.target_id, badge: t('已删除') })
+    } else if (binding.target_type === 'user') {
+      const user = userById.get(binding.target_id)
+      if (!user) {
+        extraSelected.push({ type: 'user', id: binding.target_id, label: t('已删除的成员'), sublabel: binding.target_id, badge: t('已删除') })
+      } else if (user.status !== 'active') {
+        extraSelected.push({ type: 'user', id: user.id, label: user.name, sublabel: user.email ?? t('成员'), badge: t('已停用') })
+      }
+    }
   }
-  const kinds = h('div', { class: 'checks' })
-  const drawKinds = () => kinds.replaceChildren(...[['tenant', t('全员')], ['department', t('部门')], ['user', t('个人')]].map(([value, label]) => h('label', { class: 'check' + (kind === value ? ' on' : '') },
-    h('input', { type: 'radio', name: 'kind', checked: kind === value, onchange: () => { kind = value; drawKinds(); drawTarget() } }), h('div', { class: 'check-title' }, label))))
-  drawKinds()
-  drawTarget()
+
+  let selectedItems = [...initialItems]
+  const dirty = () => !sameMembers(new Set(selectedItems.map(targetKey)), initialKeys)
+
   return openDialog({
     title: tf('分配「{name}」', { name: profile.name }),
-    isDirty: () => false,
+    wide: true,
+    isDirty: dirty,
     build: (close) => {
-      closeDialog = close
-      return { body: [h('div', { class: 'field' }, h('div', { class: 'label' }, t('分配给')), kinds), target], actions: [button(t('取消'), { onclick: () => close() }), save] }
+      const save = button(existingBindings.length === 0 ? t('分配') : t('保存分配'), {
+        kind: 'primary',
+        disabled: true,
+        onclick: () => busy(save, async () => {
+          const desiredByKey = new Map(selectedItems.map(item => [targetKey(item), item]))
+          const existingByKey = new Map()
+          for (const binding of existingBindings) {
+            const key = targetKey({ type: binding.target_type, id: binding.target_type === 'tenant' ? '' : binding.target_id })
+            existingByKey.set(key, [...(existingByKey.get(key) ?? []), binding])
+          }
+          for (const [key, item] of desiredByKey) {
+            if (!existingByKey.has(key)) {
+              await api('POST', '/admin/api/bindings', {
+                profileId: profile.id,
+                targetType: item.type,
+                targetId: item.type === 'tenant' ? '' : item.id,
+              })
+            }
+          }
+          for (const [key, list] of existingByKey) {
+            if (desiredByKey.has(key)) continue
+            for (const binding of list) {
+              await api('DELETE', '/admin/api/bindings/' + binding.id)
+            }
+          }
+          toast(existingBindings.length === 0 ? t('已分配，在线设备几秒内就会用上') : t('已更新分配，在线设备几秒内就会用上'))
+          close(true)
+          ctx.refresh()
+        }),
+      })
+      const updateSave = () => {
+        save.disabled = !dirty() || (existingBindings.length === 0 && selectedItems.length === 0)
+      }
+      const picker = orgTreePicker({
+        orgName: orgDisplayName(ctx.me.organization.name),
+        departments,
+        users: activeUsers,
+        mode: 'multi',
+        allowTenant: true,
+        allowDepartment: true,
+        allowUser: true,
+        showSelectedPane: true,
+        showInheritance: true,
+        selected: selectedItems,
+        extraSelected,
+        onChange: (items) => {
+          selectedItems = items
+          updateSave()
+        },
+      })
+      updateSave()
+      return {
+        body: [
+          h('p', { class: 'muted' }, t('按组织架构展开并勾选要分配的全员、部门或成员；下级部门会自动继承上级配置。')),
+          picker.element,
+        ],
+        actions: [button(t('取消'), { onclick: () => close() }), save],
+      }
     },
   })
 }
@@ -1178,11 +1193,16 @@ function compareDialog(versions, version) {
 function jsonTab(draft, changed, writable) {
   const editor = h('textarea', { class: 'code', spellcheck: 'false', disabled: !writable, 'aria-label': t('场景包 JSON') })
   editor.value = JSON.stringify(draft.spec, null, 2)
-  const status = h('div', { class: 'help' }, t('支持编辑完整配置字段（如 Git 必装插件与 Skill 附带文件）'))
+  const status = h('div', { class: 'help' }, t('模型和工具权限在各自页签配置。这里可编辑其它字段。'))
   editor.addEventListener('input', () => {
     try {
       const next = JSON.parse(editor.value)
       if (next === null || typeof next !== 'object' || Array.isArray(next)) throw new Error(t('JSON 顶层必须是对象。'))
+      if (stableJson(next.models) !== stableJson(draft.spec.models) || stableJson(next.tools) !== stableJson(draft.spec.tools)) {
+        status.className = 'error'
+        status.textContent = t('请在「模型」或「工具权限」页签修改对应配置。')
+        return
+      }
       draft.spec = next
       status.className = 'help'
       status.textContent = t('JSON 格式正确。')

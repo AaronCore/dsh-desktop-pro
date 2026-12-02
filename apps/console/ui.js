@@ -1,5 +1,5 @@
 // Building blocks. Every node goes through h(): server data is never parsed as markup.
-import { t, tf } from './i18n.js'
+import { lang, t, tf } from './i18n.js'
 
 export function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag)
@@ -55,6 +55,8 @@ const PATHS = {
   store: ['M3 9l1.5-5h15L21 9', 'M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z', 'M5 13v8h14v-8', 'M10 21v-5h4v5'],
   plug: ['M12 22v-5', 'M9 8V2', 'M15 8V2', 'M18 8v5a6 6 0 0 1-12 0V8z'],
   gauge: ['M3.5 18a10 10 0 1 1 17 0', 'm12 14 4-5', 'M12 14h.01'],
+  building: ['M4 21h16', 'M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16', 'M10 9h4', 'M10 13h4', 'M10 17h4'],
+  folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
 }
 
 export function icon(name) {
@@ -71,6 +73,9 @@ export function icon(name) {
 }
 
 // ---------- small pieces ----------
+export function orgDisplayName(name) {
+  return lang === 'zh' && name === 'My Organisation' ? '我的组织' : (name || t('我的组织'))
+}
 export const badge = (text, tone = '') => h('span', { class: 'badge ' + tone }, text)
 export const initials = (name) => (name ?? '?').trim().slice(0, 1).toUpperCase()
 

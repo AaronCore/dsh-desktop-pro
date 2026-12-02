@@ -2,7 +2,8 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
 import { METRIC_LABEL, PERIOD_LABEL, meter, quotaAmount } from './format.js'
-import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, pageHead, panel, select, table, tabs, toast } from './ui.js'
+import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, orgDisplayName, pageHead, panel, select, table, tabs, toast } from './ui.js'
+import { orgTreePicker } from './org-tree.js'
 
 export const SCOPE_LABEL = { tenant: t('全公司合计'), department: t('部门合计'), member_default: t('每位成员（默认）'), user: t('指定成员') }
 
@@ -118,6 +119,8 @@ export function quotaDialog(ctx, { users, departments, catalog }, quota, preset 
       const host = h('div')
       const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
         const body = { scopeType: draft.scopeType, scopeId: draft.scopeId, period: draft.period, metric: draft.metric, amount: Number(draft.amount), action: draft.action, fallbackModel: draft.fallbackModel }
+        if (body.scopeType === 'department' && !body.scopeId) throw new Error(t('请选择部门。'))
+        if (body.scopeType === 'user' && !body.scopeId) throw new Error(t('请选择成员。'))
         if (!(body.amount > 0)) throw new Error(t('请填写大于 0 的上限。'))
         if (quota) await api('PATCH', '/admin/api/quotas/' + quota.id, body)
         else await api('POST', '/admin/api/quotas', body)
@@ -126,11 +129,34 @@ export function quotaDialog(ctx, { users, departments, catalog }, quota, preset 
         ctx.refresh()
       }) })
       const unit = () => (draft.metric === 'cost' ? t('元') : draft.metric === 'tokens' ? 'Token' : t('次'))
+      const activeUsers = users.filter(user => user.status === 'active')
       const draw = () => host.replaceChildren(...[
         field(t('适用于'), select(Object.entries(SCOPE_LABEL), draft.scopeType, (value) => { draft.scopeType = value; draft.scopeId = null; draw() }, t('适用于')),
           { tenant: t('全公司所有人的用量加在一起计算。'), department: t('这个部门（含下级部门）所有人的用量加在一起计算。'), member_default: t('每个人分别计算，适合做人均上限。'), user: t('只对这个人生效，优先于「每位成员（默认）」。') }[draft.scopeType]),
-        draft.scopeType === 'department' && field(t('部门'), select([['', t('选择部门')], ...departments.map(dep => [dep.id, dep.name])], draft.scopeId ?? '', (value) => { draft.scopeId = value || null }, t('部门'))),
-        draft.scopeType === 'user' && field(t('成员'), select([['', t('选择成员')], ...users.filter(user => user.status === 'active').map(user => [user.id, user.name + (user.email ? '（' + user.email + '）' : '')])], draft.scopeId ?? '', (value) => { draft.scopeId = value || null }, t('成员'))),
+        draft.scopeType === 'department' && field(t('部门'), orgTreePicker({
+          orgName: orgDisplayName(ctx.me.organization.name),
+          departments,
+          users: [],
+          mode: 'single',
+          allowTenant: false,
+          allowDepartment: true,
+          allowUser: false,
+          compact: true,
+          selected: draft.scopeId ? [{ type: 'department', id: draft.scopeId }] : [],
+          onChange: (items) => { draft.scopeId = items[0]?.id || null },
+        }).element),
+        draft.scopeType === 'user' && field(t('成员'), orgTreePicker({
+          orgName: orgDisplayName(ctx.me.organization.name),
+          departments,
+          users: activeUsers,
+          mode: 'single',
+          allowTenant: false,
+          allowDepartment: false,
+          allowUser: true,
+          compact: true,
+          selected: draft.scopeId ? [{ type: 'user', id: draft.scopeId }] : [],
+          onChange: (items) => { draft.scopeId = items[0]?.id || null },
+        }).element),
         h('div', { class: 'field-row' },
           field(t('统计'), select(Object.entries(METRIC_LABEL), draft.metric, (value) => { draft.metric = value; draw() }, t('统计'))),
           field(t('周期'), select(Object.entries(PERIOD_LABEL), draft.period, (value) => { draft.period = value }, t('周期')))),
