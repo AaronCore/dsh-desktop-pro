@@ -68,21 +68,25 @@ function eventIcon(action) {
   return 'edit'
 }
 
-function eventTargetText(event, lookup) {
+export function eventTargetText(event, lookup) {
   const detail = event.detail && typeof event.detail === 'object' ? event.detail : null
   const target = event.target ?? ''
-  if (event.action.startsWith('profile.')) return lookup.profiles.get(target) ?? detail?.name ?? target
+  if (event.action.startsWith('profile.')) return lookup.profiles?.get(target) ?? detail?.name ?? target
   if (event.action === 'binding.created' || event.action === 'binding.deleted') {
-    const profileId = detail?.profileId ?? detail?.profile_id ?? lookup.bindingProfile.get(target)
-    const profileName = profileId ? lookup.profiles.get(profileId) : ''
+    const profileId = detail?.profile ?? detail?.profileId ?? detail?.profile_id ?? lookup.bindingProfile?.get(target)
+    const profileName = profileId ? lookup.profiles?.get(profileId) : ''
     return profileName || ''
   }
-  if (event.action.startsWith('catalog.model.')) return lookup.models.get(target) ?? detail?.name ?? target
-  if (event.action.startsWith('catalog.upstream.')) return lookup.upstreams.get(target) ?? detail?.name ?? target
-  if (event.action.startsWith('user.')) return lookup.users.get(target) ?? detail?.name ?? target
-  if (event.action.startsWith('department.')) return lookup.departments.get(target) ?? detail?.name ?? target
-  if (event.action.startsWith('skill.')) return lookup.skills.get(target) ?? target
-  if (event.action.startsWith('mcp.')) return lookup.mcps.get(target) ?? target
+  if (event.action === 'users.imported' && detail !== null) {
+    return tf('新增 {c} 人，更新 {u} 人', { c: detail.created ?? 0, u: detail.updated ?? 0 })
+  }
+  if (event.action.startsWith('catalog.model.')) return lookup.models?.get(target) ?? detail?.name ?? target
+  if (event.action.startsWith('catalog.upstream.')) return lookup.upstreams?.get(target) ?? detail?.name ?? target
+  if (event.action.startsWith('user.') || event.action.startsWith('directory.user.')) return lookup.users?.get(target) ?? detail?.name ?? target
+  if (event.action.startsWith('department.') || event.action.startsWith('directory.department.')) return lookup.departments?.get(target) ?? detail?.name ?? target
+  if (event.action.startsWith('skill.')) return lookup.skills?.get(target) ?? detail?.title ?? target
+  if (event.action.startsWith('mcp.')) return lookup.mcps?.get(target) ?? detail?.title ?? target
+  if (event.action.startsWith('market.source.')) return lookup.sources?.get(target) ?? detail?.name ?? detail?.url ?? target
   if (event.action.startsWith('market.plugin.')) return target
   if (event.action === 'organization.updated') return detail?.name ?? ''
   return target
@@ -203,6 +207,7 @@ export async function render(ctx) {
     upstreams: new Map((catalog.upstreams ?? []).map(up => [up.id, up.builtin ? t('默认服务商') : up.name])),
     skills: new Map((skills ?? []).map(skill => [skill.id, skill.title])),
     mcps: new Map((mcps ?? []).map(item => [item.id, item.title])),
+    sources: new Map((market.sources ?? []).map(source => [source.id, source.name || source.url])),
   }
 
   const bootstrapBanner = ctx.me.role === 'bootstrap' && (activeAdmins.length === 0

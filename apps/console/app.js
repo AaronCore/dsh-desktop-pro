@@ -1,7 +1,7 @@
 // Shell, routing and sign-in.
 import { lang, setLang, t, tf } from './i18n.js'
-import { api, ROLE_LABEL } from './api.js'
-import { badge, busy, button, callout, confirmAction, field, h, icon, initials, openDialog, orgDisplayName, setFieldError, toast } from './ui.js'
+import { api, ROLE_LABEL, setUnauthorizedHandler } from './api.js'
+import { badge, busy, button, callout, closeAllDialogs, confirmAction, field, h, icon, initials, openDialog, orgDisplayName, setFieldError, toast } from './ui.js'
 import * as overview from './page-overview.js'
 import * as members from './page-members.js'
 import * as profiles from './page-profiles.js'
@@ -272,6 +272,7 @@ window.addEventListener('hashchange', () => {
   const nextHash = location.hash
   const staying = dirtyScope !== '' && nextHash.startsWith(dirtyScope)
   const proceed = () => {
+    closeAllDialogs()
     const samePage = nextHash.split('/').slice(0, 3).join('/') === lastHash.split('/').slice(0, 3).join('/')
     if (!staying) { dirty = false; dirtyScope = '' }
     lastHash = nextHash
@@ -279,7 +280,7 @@ window.addEventListener('hashchange', () => {
   }
   if (dirty && !staying) {
     history.replaceState(null, '', lastHash)
-    void confirmAction({ title: t('离开当前页面？'), text: t('未保存的修改将会丢失'), confirmLabel: t('离开') }).then((confirmed) => {
+    void confirmAction({ title: t('离开当前页面？'), text: t('未保存的修改将会丢失'), confirmLabel: t('离开'), keepOnRoute: true }).then((confirmed) => {
       if (!confirmed) return
       history.replaceState(null, '', nextHash)
       proceed()
@@ -291,6 +292,7 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('beforeunload', (event) => { if (dirty) event.preventDefault() })
 
 async function login() {
+  closeAllDialogs({ includeLeaveGuard: true })
   rememberReturnHash()
   // Ask the server for first-run setup state and configured sign-in methods
   // (never the token). An older server without the endpoint answers 404.
@@ -416,6 +418,12 @@ async function login() {
 }
 
 document.title = t('DSH Desktop Pro 控制台')
+setUnauthorizedHandler(() => {
+  if (me === null) return
+  me = null
+  toast(t('登录已过期，请重新登录。'), 'bad')
+  void login()
+})
 try {
   me = await api('GET', '/admin/api/me')
   const savedHash = consumeReturnHash()

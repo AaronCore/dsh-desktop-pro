@@ -1,6 +1,11 @@
 // Server access and the vocabulary shared by every page.
 import { lang, t, tf } from './i18n.js'
 
+let unauthorizedHandler = null
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = typeof handler === 'function' ? handler : null
+}
+
 export async function api(method, path, body) {
   const response = await fetch(path, {
     method,
@@ -12,6 +17,7 @@ export async function api(method, path, body) {
   let data = null
   try { data = text === '' ? null : JSON.parse(text) } catch { data = null }
   if (!response.ok) {
+    if (response.status === 401 && unauthorizedHandler) unauthorizedHandler(path)
     const known = data?.error ? KNOWN_ERRORS[data.error] : undefined
     const error = new Error(known ?? (data?.message && data.message !== data.error ? data.message : describeError(data?.error, response.status)))
     error.status = response.status
@@ -109,8 +115,11 @@ export const DEVICE_STATE = {
 const ACTIONS = {
   'login.succeeded': t('登录了 DSH Desktop Pro'),
   'login.refused': t('登录被拒绝'),
+  'login.email_unverified': t('登录被拒（邮箱未验证）'),
   'logout': t('退出了登录'),
+  'session.refresh_reused': t('检测到刷新令牌重用，已结束会话'),
   'console.login': t('登录了控制台'),
+  'bootstrap.closed': t('关闭了初始管理员令牌'),
   'device.enrolled': t('注册了一台设备'),
   'device.joined': t('从客户端设置加入了组织'),
   'device.revoked': t('吊销了设备'),
@@ -166,6 +175,11 @@ const ACTIONS = {
   'directory.sync.applied': t('完成了通讯录同步'),
   'directory.sync.blocked': t('通讯录同步被拦截'),
   'directory.sync.failed': t('通讯录同步失败'),
+  'directory.user.created': t('通讯录同步新增了成员'),
+  'directory.user.adopted': t('通讯录同步认领了成员'),
+  'directory.user.disabled': t('通讯录同步停用了成员'),
+  'directory.user.enabled': t('通讯录同步恢复了成员'),
+  'directory.department.removed': t('通讯录同步移除了部门'),
 }
 
 export function actionLabel(action) {

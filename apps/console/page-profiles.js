@@ -33,6 +33,19 @@ const TOOL_GROUPS = [
   ] },
 ]
 const KNOWN_TOOLS = new Set(TOOL_GROUPS.flatMap(group => group.tools.flatMap(tool => tool.id)))
+const TOOL_LABEL = new Map(TOOL_GROUPS.flatMap(group => group.tools.flatMap(tool => tool.id.map(id => [id, tool.label]))))
+
+export function toolLabel(id) {
+  return TOOL_LABEL.get(id) ?? id
+}
+
+function formatVersionNote(note) {
+  if (!note) return null
+  if (note === 'created') return t('初始创建')
+  const rollback = /^rollback to v(\d+)$/i.exec(note)
+  if (rollback) return tf('回滚至 v{n}', { n: rollback[1] })
+  return note
+}
 
 const TEMPLATES = [
   { id: 'blank', label: t('空白'), desc: t('从零开始配置'), spec: {} },
@@ -435,8 +448,29 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
 
 // ---------- detail ----------
 
-/** Unsaved drafts per profile, kept while switching tabs. */
+/** Unsaved drafts per profile, kept while switching tabs or across 401 re-login. */
 const drafts = new Map()
+const DRAFT_STORAGE_PREFIX = 'dsh-profile-draft:'
+
+function loadStoredDraft(id) {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_STORAGE_PREFIX + id)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && typeof parsed.base === 'number' && parsed.spec && typeof parsed.spec === 'object') {
+      return parsed
+    }
+  } catch { /* storage unavailable or malformed */ }
+  return undefined
+}
+
+function saveStoredDraft(id, draft) {
+  try { sessionStorage.setItem(DRAFT_STORAGE_PREFIX + id, JSON.stringify(draft)) } catch { /* ignore */ }
+}
+
+function clearStoredDraft(id) {
+  try { sessionStorage.removeItem(DRAFT_STORAGE_PREFIX + id) } catch { /* ignore */ }
+}
 
 export async function renderDetail(ctx, id, tab = 'config') {
   const [profile, bindings, departments, users, devices] = await Promise.all([
@@ -445,7 +479,10 @@ export async function renderDetail(ctx, id, tab = 'config') {
   const saved = profile.versions[0]?.spec ?? {}
   let draft = drafts.get(id)
   if (draft === undefined || draft.base !== profile.current_version) {
-    draft = { base: profile.current_version, spec: structuredClone(saved), name: profile.name, description: profile.description ?? '' }
+    const stored = loadStoredDraft(id)
+    draft = stored !== undefined && stored.base === profile.current_version
+      ? stored
+      : { base: profile.current_version, spec: structuredClone(saved), name: profile.name, description: profile.description ?? '' }
     drafts.set(id, draft)
   }
   const writable = ctx.canWrite()
@@ -464,10 +501,11 @@ export async function renderDetail(ctx, id, tab = 'config') {
   let validateTimer
   const savebar = h('div', { class: 'savebar hidden', role: 'region', 'aria-label': t('未保存的修改') },
     h('span', { class: 'savebar-dot', 'aria-hidden': 'true' }), h('span', {}, t('有未保存的修改')), validity, h('span', { class: 'spacer' }), saveNote,
-    button(t('放弃修改'), { onclick: () => { drafts.delete(id); ctx.setDirty(false); ctx.refresh() } }),
+    button(t('放弃修改'), { onclick: () => { drafts.delete(id); clearStoredDraft(id); ctx.setDirty(false); ctx.refresh() } }),
     button(tf('保存为 v{n}', { n: profile.current_version + 1 }), { kind: 'primary', onclick: (event) => busy(event.currentTarget, async () => {
       await api('PUT', '/admin/api/profiles/' + id, { spec: draft.spec, note: saveNote.value, name: draft.name, description: draft.description })
       drafts.delete(id)
+      clearStoredDraft(id)
       ctx.setDirty(false)
       toast(
         mine.length === 0
@@ -492,14 +530,24 @@ export async function renderDetail(ctx, id, tab = 'config') {
   }
   const changed = () => {
     const value = isDirty()
+    if (value) saveStoredDraft(id, draft)
+    else clearStoredDraft(id)
     savebar.classList.toggle('hidden', !value || !writable)
     ctx.setDirty(value, scope)
     drawTabs()
     clearTimeout(validateTimer)
     validateTimer = setTimeout(async () => {
-      const result = await api('POST', '/admin/api/profiles/validate', draft.spec).catch(error => ({ ok: false, path: '', reason: error.message }))
-      validity.textContent = result.ok ? '' : tf('有问题：{path} {reason}', { path: result.path, reason: result.reason })
-      validity.className = result.ok ? 'muted' : 'error'
+      if (!savebar.isConnected) return
+      try {
+        const result = await api('POST', '/admin/api/profiles/validate', draft.spec)
+        if (!savebar.isConnected) return
+        validity.textContent = result.ok ? '' : tf('有问题：{path} {reason}', { path: result.path, reason: result.reason })
+        validity.className = result.ok ? 'muted' : 'error'
+      } catch (error) {
+        if (!savebar.isConnected || error?.status === 401) return
+        validity.textContent = tf('有问题：{path} {reason}', { path: '', reason: error.message })
+        validity.className = 'error'
+      }
     }, 300)
   }
 
@@ -1216,7 +1264,7 @@ function historyTab(ctx, profile, users) {
     flush: true,
     body: table([
       { label: t('版本'), cell: version => h('div', { class: 'title-line' }, h('span', { class: 'num cell-title' }, 'v' + version.version), version.version === profile.current_version && badge(t('当前'), 'ok')) },
-      { label: t('说明'), className: 'wrap', cell: version => version.note || h('span', { class: 'faint' }, '—') },
+      { label: t('说明'), className: 'wrap', cell: version => formatVersionNote(version.note) || h('span', { class: 'faint' }, '—') },
       { label: t('保存人'), cell: version => (version.created_by === 'bootstrap' ? t('初始管理员') : names.get(version.created_by) ?? version.created_by ?? '—') },
       { label: t('时间'), cell: version => timeCell(version.created_at) },
       { label: '', className: 'right', cell: version => h('div', { class: 'row-actions' },

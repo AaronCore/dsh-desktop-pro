@@ -239,18 +239,31 @@ function raiseToasts() {
  * is never dropped silently. Pages opt in per dialog; explicit footer buttons
  * (cancel/save) keep their own semantics and are not guarded.
  */
-export function openDialog({ title, compact = false, wide = false, drawer = false, isDirty, build }) {
+const openDialogs = new Set()
+
+export function closeAllDialogs({ includeLeaveGuard = false } = {}) {
+  for (const entry of [...openDialogs]) {
+    if (!includeLeaveGuard && entry.keepOnRoute) continue
+    entry.close(undefined)
+  }
+}
+
+export function openDialog({ title, compact = false, wide = false, drawer = false, keepOnRoute = false, isDirty, build }) {
   return new Promise((resolve) => {
     const classes = [compact ? 'compact' : '', wide ? 'wide' : '', drawer ? 'drawer' : ''].filter(Boolean).join(' ')
     const dialog = h('dialog', { class: classes || null, 'aria-label': title })
     let settled = false
+    const entry = { keepOnRoute, close: null }
     const close = (value) => {
       if (settled) return
       settled = true
+      openDialogs.delete(entry)
       dialog.close()
       dialog.remove()
       resolve(value)
     }
+    entry.close = close
+    openDialogs.add(entry)
     const dismiss = () => {
       if (settled) return
       let dirty = false
@@ -279,10 +292,11 @@ export function openDialog({ title, compact = false, wide = false, drawer = fals
 }
 
 /** Confirm a destructive action; with `typeToConfirm`, the person types it first. */
-export function confirmAction({ title, text, confirmLabel, typeToConfirm, danger = true }) {
+export function confirmAction({ title, text, confirmLabel, typeToConfirm, danger = true, keepOnRoute = false }) {
   return openDialog({
     title,
     compact: true,
+    keepOnRoute,
     build: (close) => {
       const confirmButton = button(confirmLabel, { kind: danger ? 'danger-outline' : 'primary', disabled: typeToConfirm !== undefined, onclick: () => close(true) })
       const input = typeToConfirm === undefined ? null : h('input', {

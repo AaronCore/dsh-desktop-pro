@@ -392,7 +392,13 @@ function upstreamModelPicker(initialModels, registered, selected, load) {
     status.replaceChildren(h('p', { class: 'help' }, t('正在拉取服务商可用模型列表…')))
     try {
       const result = await load()
-      if (!result.ok) throw new Error(result.error ?? 'HTTP ' + result.status)
+      if (!result.ok) {
+        if (result.status === 401 || result.status === 403) {
+          status.replaceChildren(callout('bad', tf('API Key 无效或无权限（HTTP {status}），请检查服务商 Key 后重试', { status: result.status })))
+          return
+        }
+        throw new Error(result.error ?? 'HTTP ' + result.status)
+      }
       for (const id of result.models) if (id.trim()) available.add(id.trim())
       status.replaceChildren(h('p', { class: 'help' }, result.models.length > 0
         ? tf('已拉取 {n} 个模型', { n: result.models.length })

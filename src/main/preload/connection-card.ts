@@ -732,7 +732,29 @@ export function injectEnhance(panel: Element): void {
       return [term, detail]
     }))
     entNoteEl.classList.toggle('is-error', ent.problems.length > 0)
-    entNoteEl.textContent = ent.problems.length > 0 ? ent.problems.join('；') : lockedNote
+    if (ent.problems.length > 0) {
+      const nodes: Node[] = []
+      for (const problem of ent.problems) {
+        const match = /^([\s\S]+?)\s*\(([^()]{4,})\)$/.exec(problem)
+        const item = document.createElement('div')
+        const mainText = document.createElement('span')
+        mainText.textContent = match?.[1] ?? problem
+        item.append(mainText)
+        if (match && match[2] !== undefined) {
+          const details = document.createElement('details')
+          const summary = document.createElement('summary')
+          summary.textContent = '技术详情'
+          const pre = document.createElement('div')
+          pre.textContent = match[2]
+          details.append(summary, pre)
+          item.append(details)
+        }
+        nodes.push(item)
+      }
+      entNoteEl.replaceChildren(...nodes)
+    } else {
+      entNoteEl.textContent = lockedNote
+    }
     ;(block.querySelector('#dsh-enhance-managed') as HTMLElement).textContent = '由组织托管 · 内置 DSH ' + (status.dshVersion ?? '')
     dataNoteEl.textContent = '组织数据独立存放，退出时清除托管配置并保留对话'
   }
