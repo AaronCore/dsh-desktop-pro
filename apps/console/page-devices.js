@@ -6,11 +6,13 @@ import { absolute, badge, busy, button, callout, confirmAction, empty, h, icon, 
 const OS = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
 
 export async function render(ctx) {
-  const devices = await api('GET', '/admin/api/devices')
+  const [devices, users] = await Promise.all([api('GET', '/admin/api/devices'), api('GET', '/admin/api/users').catch(() => [])])
+  const userName = new Map(users.map(user => [user.id, user.name]))
   const revision = ctx.me.organization.revision
   const filters = { text: '', state: ctx.query.get('state') ?? '', user: ctx.query.get('user') ?? '' }
   const tableHost = h('div')
   const result = h('span', { class: 'result' })
+  const userFilterHost = h('span')
   const draw = () => {
     const text = filters.text.trim().toLowerCase()
     const rows = devices.filter(device =>
@@ -18,11 +20,15 @@ export async function render(ctx) {
       && (filters.user === '' || device.user_id === filters.user)
       && (text === '' || (device.hostname ?? '').toLowerCase().includes(text) || (device.user_name ?? '').toLowerCase().includes(text)))
     result.textContent = tf('{n} 台', { n: rows.length })
+    const filteredPerson = filters.user ? (userName.get(filters.user) ?? devices.find(d => d.user_id === filters.user)?.user_name ?? filters.user) : ''
+    userFilterHost.replaceChildren(...(filters.user
+      ? [button(tf('成员：{name}', { name: filteredPerson }), { kind: 'small', iconName: 'x', onclick: () => { filters.user = ''; draw() } })]
+      : []))
     tableHost.replaceChildren(table([
       { label: t('设备'), cell: device => h('div', {}, h('div', { class: 'cell-title' }, device.hostname || t('未命名设备')), h('div', { class: 'cell-sub' }, (OS[device.platform] ?? device.platform) + ' ' + device.arch)) },
       { label: t('成员'), cell: device => h('a', { href: '#/members/' + device.user_id }, device.user_name ?? device.user_id) },
       { label: t('配置'), cell: device => { const state = DEVICE_STATE[deviceState(device)]; return badge(state.label, state.tone) } },
-      { label: t('已用版本'), cell: device => h('span', { class: 'num' }, device.applied_revision === null ? '—' : 'r' + device.applied_revision) },
+      { label: t('已用版本'), cell: device => h('span', { class: 'num', title: device.applied_revision === null ? '' : 'r' + device.applied_revision }, device.applied_revision === null ? '—' : tf('版本 {n}', { n: device.applied_revision })) },
       { label: t('客户端'), cell: device => h('span', { class: 'num' }, device.client_version || '—') },
       { label: t('最后在线'), cell: device => timeCell(device.last_seen_at) },
     ], rows, {
@@ -38,8 +44,7 @@ export async function render(ctx) {
   ctx.render([{ label: t('设备与接入') }], [
     pageHead({
       title: t('设备与接入'),
-      description: t('管理已注册设备同步状态与员工接入部署'),
-      actions: [h('a', { class: 'btn primary', href: '#/distribution' }, icon('download'), t('接入新设备'))],
+      actions: devices.length > 0 ? [h('a', { class: 'btn primary', href: '#/distribution' }, icon('download'), t('接入新设备'))] : [],
     }),
     tabs([
       { id: 'devices', label: t('已注册设备'), href: '#/devices', count: active.length },
@@ -52,7 +57,7 @@ export async function render(ctx) {
         h('div', { class: 'toolbar' },
           searchBox(t('按设备名或成员搜索'), value => { filters.text = value; draw() }),
           select([['', t('全部在用设备')], ...Object.entries(DEVICE_STATE).map(([key, state]) => [key, state.label])], filters.state, value => { filters.state = value; draw() }, t('配置状态')),
-          filters.user && button(t('只看这个成员'), { kind: 'small', iconName: 'x', onclick: () => { filters.user = ''; draw() } }),
+          userFilterHost,
           h('span', { class: 'spacer' }), result),
         tableHost,
       ],
@@ -69,8 +74,7 @@ function deviceDrawer(ctx, device, revision) {
     build: (close) => {
       const revoke = device.status === 'active' && ctx.canWrite()
         ? button(t('吊销设备'), { kind: 'danger-outline', onclick: async () => {
-          const name = device.hostname || device.id
-          if (!await confirmAction({ title: t('吊销设备'), text: t('这台设备会在下次联网检查时删除组织下发的凭据、插件配置和 Skill，并退出企业账号。员工可以重新登录，登录后会作为一台新设备注册。'), confirmLabel: t('吊销'), typeToConfirm: name })) return
+          if (!await confirmAction({ title: tf('吊销 {name}', { name: device.hostname || t('该设备') }), text: t('设备将在下次联网时清除组织凭据与配置并退出企业账号；员工重新登录后会作为新设备注册'), confirmLabel: t('吊销') })) return
           await busy(revoke, async () => { await api('POST', '/admin/api/devices/' + device.id + '/revoke'); toast(t('已吊销')); close(true); ctx.refresh() })
         } })
         : null
@@ -79,8 +83,8 @@ function deviceDrawer(ctx, device, revision) {
           device.applied_problems?.length > 0 && callout('bad', device.applied_problems.join('；')),
           h('dl', { class: 'props' },
             h('dt', {}, t('配置')), h('dd', {}, badge(state.label, state.tone)),
-            h('dt', {}, t('已用版本')), h('dd', { class: 'num' }, device.applied_revision === null ? t('尚未上报') : tf('r{applied}（当前 r{current}）', { applied: device.applied_revision, current: revision })),
-            h('dt', {}, t('最近拉取')), h('dd', { class: 'num' }, device.served_revision === null ? '—' : 'r' + device.served_revision),
+            h('dt', {}, t('已用版本')), h('dd', { class: 'num' }, device.applied_revision === null ? t('尚未上报') : tf('版本 {applied}（最新 {current}）', { applied: device.applied_revision, current: revision })),
+            h('dt', {}, t('最近拉取')), h('dd', { class: 'num' }, device.served_revision === null ? '—' : tf('版本 {n}', { n: device.served_revision })),
             h('dt', {}, t('上报时间')), h('dd', {}, absolute(device.applied_at)),
             h('dt', {}, t('成员')), h('dd', {}, h('a', { href: '#/members/' + device.user_id, onclick: () => close() }, device.user_name ?? device.user_id)),
             h('dt', {}, t('系统')), h('dd', {}, (OS[device.platform] ?? device.platform) + ' ' + device.arch),

@@ -121,8 +121,6 @@ export async function renderDistribution(ctx) {
   ctx.render([{ label: t('设备与接入'), href: '#/devices' }, { label: t('员工接入') }], [
     pageHead({
       title: t('设备与接入'),
-      description: t('管理已注册设备同步状态与员工接入部署'),
-      actions: [h('a', { class: 'btn', href: '/admin/api/enrollment' + (personal ? '?personal=1' : ''), download: 'enrollment.json' }, icon('download'), t('下载 enrollment.json'))],
     }),
     tabs([
       { id: 'devices', label: t('已注册设备'), href: '#/devices' },

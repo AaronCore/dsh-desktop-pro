@@ -2,7 +2,8 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
 import { addResourceToProfileDialog } from './page-profiles.js'
-import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, select, timeCell, toast } from './ui.js'
+import { full } from './format.js'
+import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, select, setFieldError, timeCell, toast } from './ui.js'
 
 const MCP_ID = /^[A-Za-z0-9_-]{1,32}$/
 
@@ -200,9 +201,9 @@ export async function render(ctx) {
   const remove = (item) => busy(null, async () => {
     const copies = (await api('GET', '/admin/api/profiles')).filter(profile => (profile.spec?.mcp ?? []).some(server => server.name === item.id))
     const text = copies.length > 0
-      ? tf('删除库资源后，以下场景包中的内嵌配置可能继续下发，请按需单独移除：{profiles}。', { profiles: copies.map(profile => profile.name).join('、') })
-      : t('删除后，员工客户端将在下次同步时卸载该 MCP 服务。')
-    if (!await confirmAction({ title: tf('删除 MCP {name}', { name: item.title }), text, confirmLabel: t('删除'), typeToConfirm: item.id })) return
+      ? tf('删除后，以下场景包中的内嵌配置仍会继续下发，请按需单独移除：{profiles}', { profiles: copies.map(profile => profile.name).join('、') })
+      : t('删除后，员工客户端将在下次同步时卸载该 MCP 服务')
+    if (!await confirmAction({ title: tf('删除 MCP {name}', { name: item.title }), text, confirmLabel: t('删除') })) return
     await api('DELETE', '/admin/api/mcps/' + encodeURIComponent(item.id))
     toast(t('已删除 MCP 服务'))
     ctx.refresh()
@@ -211,8 +212,7 @@ export async function render(ctx) {
   ctx.render([{ label: t('MCP 库') }], [
     pageHead({
       title: t('MCP 库'),
-      description: t('统一管理企业 MCP 服务，支持全员/自选下发，也可加入场景包按部门挂载'),
-      actions: writable ? [
+      actions: writable && list.length > 0 ? [
         button(t('粘贴 JSON 导入'), { iconName: 'copy', onclick: () => pasteImportDialog(ctx, existingIds) }),
         button(t('添加 MCP'), { kind: 'primary', iconName: 'plus', onclick: () => mcpPickerDialog(ctx, existingIds) }),
       ] : [],
@@ -226,16 +226,16 @@ export async function render(ctx) {
         description: item.description,
         meta: [
           { label: t('接入配置'), value: endpointSummary(item.config), wide: true, mono: true },
-          { label: t('下发方式'), value: badge(DISTRIBUTION[item.distribution].label, item.distribution === 'everyone' ? 'accent' : 'plain') },
-          { label: t('已安装'), value: item.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: item.subscribers }) },
+          { label: t('下发方式'), value: badge(DISTRIBUTION[item.distribution].label, 'plain') },
+          { label: t('已安装'), value: item.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: full(item.subscribers) }) },
           { label: t('场景包'), value: (usedIn.get(item.id)?.length ?? 0) === 0
             ? '—'
             : usedIn.get(item.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
-          { label: t('版本'), value: ['v' + String(item.version), ' / ', timeCell(item.updatedAt)] },
+          { label: t('更新'), value: [h('span', { class: 'num' }, 'v' + String(item.version)), lang === 'en' ? ', ' : '，', timeCell(item.updatedAt)] },
         ],
         actions: writable ? [
           button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushMcpToProfile(item) }),
-          button(t('修改'), { kind: 'small ghost', onclick: () => mcpDialog(ctx, { item }) }),
+          button(t('编辑'), { kind: 'small ghost', onclick: () => mcpDialog(ctx, { item }) }),
           button(t('删除'), { kind: 'small ghost', onclick: () => remove(item) }),
         ] : [],
         onclick: writable ? () => mcpDialog(ctx, { item }) : undefined,
@@ -243,7 +243,7 @@ export async function render(ctx) {
         emptyState: empty({
           iconName: 'plug',
           title: t('暂无 MCP 服务'),
-          text: t('选择内置官方 MCP 预设，或直接粘贴 Claude / Cursor 风格的 mcpServers JSON 一键导入'),
+          text: t('选择内置官方 MCP 预设，或粘贴 mcpServers JSON 一键导入'),
           action: writable && h('div', { class: 'title-line' },
             button(t('粘贴 JSON 导入'), { iconName: 'copy', onclick: () => pasteImportDialog(ctx, existingIds) }),
             button(t('添加 MCP'), { kind: 'primary', iconName: 'plus', onclick: () => mcpPickerDialog(ctx, existingIds) })),
@@ -305,6 +305,7 @@ function pasteImportDialog(ctx, existingIds) {
   return openDialog({
     title: t('粘贴 mcpServers JSON 导入'),
     wide: true,
+    isDirty: () => input.value.trim() !== '',
     build: (close) => {
       const next = button(t('识别并导入'), { kind: 'primary', disabled: true, onclick: () => {
         if (!parsed) return
@@ -334,9 +335,11 @@ function batchPasteSaveDialog(ctx, entries, existingIds) {
   let distribution = 'everyone'
   const conflicts = new Set(entries.filter(entry => existingIds.has(entry.name)).map(entry => entry.name))
   const selected = new Set(entries.filter(entry => !conflicts.has(entry.name)).map(entry => entry.name))
+  const initialCount = selected.size
   return openDialog({
     title: tf('批量导入 {n} 个 MCP 服务', { n: entries.length }),
     wide: true,
+    isDirty: () => selected.size !== initialCount,
     build: (close) => {
       const distHost = h('div')
       const drawDist = () => distHost.replaceChildren(h('div', { class: 'checks two' }, Object.entries(DISTRIBUTION).map(([value, info]) => h('label', { class: 'check' + (distribution === value ? ' on' : '') },
@@ -345,12 +348,6 @@ function batchPasteSaveDialog(ctx, entries, existingIds) {
       drawDist()
       const save = button(tf('导入 {n} 个 MCP', { n: selected.size }), { kind: 'primary', disabled: selected.size === 0, onclick: () => busy(save, async () => {
         const chosen = entries.filter(e => selected.has(e.name))
-        const overwriting = chosen.filter(entry => conflicts.has(entry.name))
-        if (overwriting.length > 0 && !await confirmAction({
-          title: tf('覆盖 {n} 个已有 MCP？', { n: overwriting.length }),
-          text: tf('以下 MCP ID 已存在：{names}。继续会用粘贴内容替换现有配置，可能同时替换或中断现有密钥配置。', { names: overwriting.map(entry => entry.name).join('、') }),
-          confirmLabel: t('覆盖并导入'),
-        })) return
         for (const entry of chosen) {
           await api('PUT', '/admin/api/mcps/' + encodeURIComponent(entry.name), {
             title: entry.title, description: entry.description, distribution, config: entry.config,
@@ -401,20 +398,37 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
   const pristine = JSON.stringify(draft)
 
   return openDialog({
-    title: creating ? (preset ? tf('添加 {name}', { name: preset.title }) : t('添加 MCP 服务')) : tf('修改 MCP / {name}', { name: item.title }),
+    title: creating ? (preset ? tf('添加 {name}', { name: preset.title }) : t('添加 MCP 服务')) : tf('编辑 MCP / {name}', { name: item.title }),
     wide: true,
     isDirty: () => JSON.stringify(draft) !== pristine,
     build: (close) => {
       const host = h('div')
-      const save = button(creating ? t('创建') : t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
+      const idError = h('div', { class: 'error', role: 'alert' })
+      const urlError = h('div', { class: 'error', role: 'alert' })
+      const cmdError = h('div', { class: 'error', role: 'alert' })
+      let idInput = null
+      let urlInput = null
+      let cmdInput = null
+      const save = button(creating ? t('添加') : t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
         const id = draft.id.trim()
-        if (!MCP_ID.test(id)) throw new Error(t('MCP ID 仅支持字母、数字、下划线和连字符（1–32 位）'))
+        let firstInvalid = null
+        if (setFieldError(idInput, idError, !MCP_ID.test(id) ? t('MCP ID 仅支持字母、数字、下划线和连字符（1–32 位）') : '')) firstInvalid ??= idInput
+        if (draft.transport === 'streamable-http') {
+          if (setFieldError(urlInput, urlError, !/^https?:\/\/[^\s#]+$/i.test(draft.url.trim()) ? t('请填写以 http:// 或 https:// 开头的服务地址') : '')) firstInvalid ??= urlInput
+        } else if (setFieldError(cmdInput, cmdError, draft.command.trim() === '' ? t('请填写启动命令') : '')) {
+          firstInvalid ??= cmdInput
+        }
+        if (firstInvalid) { firstInvalid.focus(); return }
         if (creating) {
           const existing = await api('GET', '/admin/api/mcps/' + encodeURIComponent(id)).catch((error) => {
             if (error.status === 404) return null
             throw error
           })
-          if (existing !== null) throw new Error(tf('MCP ID「{id}」已存在。请换一个 ID，或返回列表编辑现有 MCP。', { id }))
+          if (existing !== null) {
+            setFieldError(idInput, idError, tf('MCP ID「{id}」已存在，请换一个 ID 或在列表编辑', { id }))
+            idInput?.focus()
+            return
+          }
         }
         const headers = textToKv(draft.headersText)
         const env = textToKv(draft.envText)
@@ -429,34 +443,39 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
           config,
         })
         toast(creating
-          ? (draft.distribution === 'everyone' ? t('已创建 MCP，在线员工端几秒内自动同步') : t('已创建 MCP 服务'))
+          ? (draft.distribution === 'everyone' ? t('已添加 MCP，在线员工端几秒内自动同步') : t('已添加 MCP 服务'))
           : t('已保存 MCP 服务'))
         close(true)
         ctx.refresh()
       }) })
 
-      const draw = () => host.replaceChildren(...[
-        h('div', { class: 'field-row' },
-          field(t('名称'), h('input', { value: draft.title, placeholder: 'Context7', oninput: (e) => { draft.title = e.target.value } })),
-          field('MCP ID', h('input', { value: draft.id, class: 'mono', disabled: !creating, placeholder: 'context7', oninput: (e) => { draft.id = e.target.value } }), creating ? t('字母、数字、下划线或连字符，创建后不可修改') : null)),
-        field(t('简介'), h('input', { value: draft.description, placeholder: t('一句话说明用途'), oninput: (e) => { draft.description = e.target.value } })),
-        field(t('传输协议'), select([['streamable-http', t('Streamable HTTP（远程服务）')], ['stdio', t('Stdio（本地命令）')]], draft.transport, (v) => { draft.transport = v; draw() }, t('传输协议'))),
-        draft.transport === 'streamable-http' && [
-          field(t('服务地址'), h('input', { value: draft.url, class: 'mono', placeholder: 'https://mcp.example.com/mcp', oninput: (e) => { draft.url = e.target.value } })),
-          field(t('请求头（可选）'), h('textarea', { rows: 2, class: 'mono', value: draft.headersText, placeholder: 'Authorization=Bearer sk-…', oninput: (e) => { draft.headersText = e.target.value } }), t('每行一条，格式为 Header=Value；密钥保存后只显示掩码，留作掩码表示不修改')),
-        ],
-        draft.transport === 'stdio' && [
+      const draw = () => {
+        idInput = h('input', { value: draft.id, class: 'mono', disabled: !creating, placeholder: 'context7', oninput: (e) => { draft.id = e.target.value; setFieldError(idInput, idError, '') } })
+        urlInput = h('input', { value: draft.url, class: 'mono', placeholder: 'https://mcp.example.com/mcp', oninput: (e) => { draft.url = e.target.value; setFieldError(urlInput, urlError, '') } })
+        cmdInput = h('input', { value: draft.command, class: 'mono', placeholder: 'npx', oninput: (e) => { draft.command = e.target.value; setFieldError(cmdInput, cmdError, '') } })
+        host.replaceChildren(...[
           h('div', { class: 'field-row' },
-            field(t('启动命令'), h('input', { value: draft.command, class: 'mono', placeholder: 'npx', oninput: (e) => { draft.command = e.target.value } })),
-            field(t('工作目录（可选）'), h('input', { value: draft.cwd, class: 'mono', placeholder: t('默认工作区'), oninput: (e) => { draft.cwd = e.target.value } }))),
-          field(t('启动参数（每行一个）'), h('textarea', { rows: 3, class: 'mono', value: draft.argsText, placeholder: '-y\n@playwright/mcp@0.0.86', oninput: (e) => { draft.argsText = e.target.value } })),
-          field(t('环境变量（可选）'), h('textarea', { rows: 2, class: 'mono', value: draft.envText, placeholder: 'API_KEY=…', oninput: (e) => { draft.envText = e.target.value } }), t('每行一条，格式为 KEY=VALUE；密钥保存后只显示掩码，留作掩码表示不修改')),
-        ],
-        field(t('运行状态'), select([['true', t('启用')], ['false', t('禁用（保留配置）')]], String(draft.enabled), (v) => { draft.enabled = v === 'true' }, t('运行状态')), t('禁用可用于暂时下线，或覆盖同名上游配置')),
-        field(t('下发方式'), h('div', { class: 'checks two' }, Object.entries(DISTRIBUTION).map(([value, info]) => h('label', { class: 'check' + (draft.distribution === value ? ' on' : '') },
-          h('input', { type: 'radio', name: 'mcp-dist', checked: draft.distribution === value, onchange: () => { draft.distribution = value; draw() } }),
-          h('div', {}, h('div', { class: 'check-title' }, info.label), h('div', { class: 'check-desc' }, info.help)))))),
-      ].flat().filter(Boolean))
+            field(t('名称'), h('input', { value: draft.title, placeholder: 'Context7', oninput: (e) => { draft.title = e.target.value } })),
+            field('MCP ID', idInput, creating ? t('字母、数字、下划线或连字符，创建后不可修改') : null, idError)),
+          field(t('简介'), h('input', { value: draft.description, placeholder: t('一句话说明用途'), oninput: (e) => { draft.description = e.target.value } })),
+          field(t('传输协议'), select([['streamable-http', t('Streamable HTTP（远程服务）')], ['stdio', t('Stdio（本地命令）')]], draft.transport, (v) => { draft.transport = v; draw() }, t('传输协议'))),
+          draft.transport === 'streamable-http' && [
+            field(t('服务地址'), urlInput, null, urlError),
+            field(t('请求头（可选）'), h('textarea', { rows: 2, class: 'mono', value: draft.headersText, placeholder: 'Authorization=Bearer sk-…', oninput: (e) => { draft.headersText = e.target.value } }), t('每行一条，格式为 Header=Value；密钥保存后只显示掩码，留作掩码表示不修改')),
+          ],
+          draft.transport === 'stdio' && [
+            h('div', { class: 'field-row' },
+              field(t('启动命令'), cmdInput, null, cmdError),
+              field(t('工作目录（可选）'), h('input', { value: draft.cwd, class: 'mono', placeholder: t('默认工作区'), oninput: (e) => { draft.cwd = e.target.value } }))),
+            field(t('启动参数（每行一个）'), h('textarea', { rows: 3, class: 'mono', value: draft.argsText, placeholder: '-y\n@playwright/mcp@0.0.86', oninput: (e) => { draft.argsText = e.target.value } })),
+            field(t('环境变量（可选）'), h('textarea', { rows: 2, class: 'mono', value: draft.envText, placeholder: 'API_KEY=…', oninput: (e) => { draft.envText = e.target.value } }), t('每行一条，格式为 KEY=VALUE；密钥保存后只显示掩码，留作掩码表示不修改')),
+          ],
+          field(t('运行状态'), select([['true', t('启用')], ['false', t('禁用（保留配置）')]], String(draft.enabled), (v) => { draft.enabled = v === 'true' }, t('运行状态')), t('禁用可用于暂时下线，或覆盖同名上游配置')),
+          field(t('下发方式'), h('div', { class: 'checks two' }, Object.entries(DISTRIBUTION).map(([value, info]) => h('label', { class: 'check' + (draft.distribution === value ? ' on' : '') },
+            h('input', { type: 'radio', name: 'mcp-dist', checked: draft.distribution === value, onchange: () => { draft.distribution = value; draw() } }),
+            h('div', {}, h('div', { class: 'check-title' }, info.label), h('div', { class: 'check-desc' }, info.help)))))),
+        ].flat().filter(Boolean))
+      }
       draw()
       return { body: host, actions: [button(t('取消'), { onclick: () => close() }), save] }
     },

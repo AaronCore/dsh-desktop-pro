@@ -2,50 +2,80 @@
 import { lang, t } from './i18n.js'
 import { h } from './ui.js'
 
+const numberLocale = () => (lang === 'en' ? 'en-US' : 'zh-CN')
+const finite = (value) => (value === null || value === undefined || value === '' ? null : Number.isFinite(Number(value)) ? Number(value) : null)
+
 /** 12,345 → 1.2万 / 12.3K; small numbers in full. */
 export function compact(value) {
-  if (value === null || value === undefined) return '—'
-  const n = Number(value)
+  const n = finite(value)
+  if (n === null) return '—'
+  const sign = n < 0 ? '-' : ''
+  const abs = Math.abs(n)
   const fixed = (x) => (x >= 100 ? x.toFixed(0) : x.toFixed(1).replace(/\.0$/, ''))
   if (lang === 'zh') {
-    if (n >= 1e8) return fixed(n / 1e8) + '亿'
-    if (n >= 1e4) return fixed(n / 1e4) + '万'
-    return n.toLocaleString()
+    if (abs >= 1e8) return sign + fixed(abs / 1e8) + '亿'
+    if (abs >= 1e4) return sign + fixed(abs / 1e4) + '万'
+    return n.toLocaleString(numberLocale())
   }
-  if (n >= 1e9) return fixed(n / 1e9) + 'B'
-  if (n >= 1e6) return fixed(n / 1e6) + 'M'
-  if (n >= 1e4) return fixed(n / 1e3) + 'K'
-  return n.toLocaleString()
+  if (abs >= 1e9) return sign + fixed(abs / 1e9) + 'B'
+  if (abs >= 1e6) return sign + fixed(abs / 1e6) + 'M'
+  if (abs >= 1e4) return sign + fixed(abs / 1e3) + 'K'
+  return n.toLocaleString(numberLocale())
 }
 
-export const full = (value) => (value === null || value === undefined ? '—' : Number(value).toLocaleString())
+export const full = (value) => {
+  const n = finite(value)
+  return n === null ? '—' : n.toLocaleString(numberLocale())
+}
+
+/** Context window in standard K/M Token notation (e.g. 128000 → 128K Token). */
+export function contextTokens(value) {
+  const n = finite(value)
+  if (n === null || n <= 0) return '—'
+  const fmt = (x) => (Number.isInteger(x) ? String(x) : x.toFixed(1).replace(/\.0$/, ''))
+  if (n >= 1e6) return fmt(n / 1e6) + 'M Token'
+  if (n >= 1e3) return fmt(n / 1e3) + 'K Token'
+  return full(n) + ' Token'
+}
 
 /** Micro-yuan → ¥12.34; amounts under a fen keep four decimals so small tests still show. */
 export function yuan(micros) {
-  if (micros === null || micros === undefined) return '—'
-  const value = Number(micros) / 1e6
-  const digits = value === 0 || value >= 0.01 ? 2 : 4
-  return '¥' + value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })
+  const raw = finite(micros)
+  if (raw === null) return '—'
+  const value = raw / 1e6
+  const abs = Math.abs(value)
+  const digits = abs === 0 || abs >= 0.01 ? 2 : 4
+  return (value < 0 ? '-¥' : '¥') + abs.toLocaleString(numberLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 
 /** Yuan per million tokens, as entered in the catalog. */
-export const price = (value) => (value === null || value === undefined ? '—' : '¥' + Number(value).toLocaleString(undefined, { maximumFractionDigits: 4 }))
+export const price = (value) => {
+  const n = finite(value)
+  if (n === null) return '—'
+  return (n < 0 ? '-¥' : '¥') + Math.abs(n).toLocaleString(numberLocale(), { maximumFractionDigits: 4 })
+}
 
 export function percent(part, whole) {
-  if (!whole) return '—'
-  const value = part / whole * 100
+  const p = finite(part)
+  const w = finite(whole)
+  if (p === null || w === null || w <= 0) return '—'
+  const value = p / w * 100
+  if (value > 0 && value < 0.1) return '<0.1%'
   return (value >= 10 || value === 0 ? value.toFixed(0) : value.toFixed(1)) + '%'
 }
 
 export function duration(ms) {
-  if (ms === null || ms === undefined) return '—'
-  return ms >= 1000 ? (ms / 1000).toFixed(ms >= 10_000 ? 0 : 1) + ' s' : Math.round(ms) + ' ms'
+  const n = finite(ms)
+  if (n === null) return '—'
+  return n >= 1000 ? (n / 1000).toFixed(n >= 10_000 ? 0 : 1) + ' s' : Math.round(n) + ' ms'
 }
 
 /** A thin horizontal bar; widths go through the CSSOM because inline style attributes are blocked by the CSP. */
 export function shareBar(part, whole, label) {
   const fill = h('span', { class: 'share-fill' })
-  fill.style.width = (whole > 0 ? Math.max(1, Math.min(100, part / whole * 100)) : 0) + '%'
+  const p = finite(part) ?? 0
+  const w = finite(whole) ?? 0
+  fill.style.width = (w > 0 && p > 0 ? Math.max(1, Math.min(100, p / w * 100)) : 0) + '%'
   return h('div', { class: 'share' }, h('div', { class: 'share-track' }, fill), label !== undefined && h('span', { class: 'share-label' }, label))
 }
 

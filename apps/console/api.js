@@ -93,11 +93,11 @@ export function deviceState(device) {
 
 export const DEVICE_STATE = {
   current: { label: t('已生效'), tone: 'ok', segment: 'seg-ok' },
-  pending: { label: t('等待同步'), tone: 'accent', segment: 'seg-wait' },
+  pending: { label: t('等待同步'), tone: '', segment: 'seg-wait' },
   attention: { label: t('需要处理'), tone: 'bad', segment: 'seg-bad' },
   offline: { label: t('超过 3 天未上线'), tone: '', segment: 'seg-idle' },
   revoked: { label: t('已吊销'), tone: '', segment: '' },
-  personal: { label: t('员工改用了个人模式'), tone: '', segment: 'seg-idle' },
+  personal: { label: t('个人模式'), tone: '', segment: 'seg-idle' },
 }
 
 const ACTIONS = {

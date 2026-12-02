@@ -112,11 +112,22 @@ export function field(label, control, help, error) {
     if (control.id === '') control.id = 'field-' + String(fieldSerial += 1)
     target = control.id
   }
-  return h('div', { class: 'field' }, h('label', { for: target }, label), control, help && h('div', { class: 'help' }, help), error && h('div', { class: 'error' }, error))
+  const labelNode = target !== null ? h('label', { for: target }, label) : h('div', { class: 'label' }, label)
+  const errorNode = error instanceof Node ? error : error ? h('div', { class: 'error', role: 'alert' }, error) : null
+  return h('div', { class: 'field' }, labelNode, control, help && h('div', { class: 'help' }, help), errorNode)
+}
+
+export function setFieldError(control, errorNode, message) {
+  if (errorNode) errorNode.textContent = message || ''
+  if (control instanceof HTMLElement) {
+    if (message) control.setAttribute('aria-invalid', 'true')
+    else control.removeAttribute('aria-invalid')
+  }
+  return Boolean(message)
 }
 
 export function tabs(items, active) {
-  return h('nav', { class: 'tabs', 'aria-label': 'Sections' },
+  return h('nav', { class: 'tabs', 'aria-label': t('分栏导航') },
     items.map(item => h('a', { href: item.href, class: item.id === active ? 'active' : null, 'aria-current': item.id === active ? 'page' : null },
       item.label, item.count !== undefined && h('span', { class: 'count' }, item.count), item.dirty && h('span', { class: 'dot', title: t('有未保存的修改') }))))
 }
@@ -173,6 +184,7 @@ export function select(options, value, onchange, label) {
 }
 
 // ---------- time ----------
+const dateLocale = () => (lang === 'en' ? 'en-US' : 'zh-CN')
 export function relative(ms) {
   if (!ms) return t('从未')
   const seconds = Math.round((Date.now() - ms) / 1000)
@@ -180,22 +192,30 @@ export function relative(ms) {
   if (seconds < 3600) return tf('{n} 分钟前', { n: Math.floor(seconds / 60) })
   if (seconds < 86_400) return tf('{n} 小时前', { n: Math.floor(seconds / 3600) })
   if (seconds < 86_400 * 30) return tf('{n} 天前', { n: Math.floor(seconds / 86_400) })
-  return new Date(ms).toLocaleDateString()
+  return new Date(ms).toLocaleDateString(dateLocale())
 }
-export const absolute = (ms) => (ms ? new Date(ms).toLocaleString() : '—')
+export const absolute = (ms) => (ms ? new Date(ms).toLocaleString(dateLocale()) : '—')
 export const timeCell = (ms) => h('span', { title: absolute(ms) }, relative(ms))
 
 // ---------- toast ----------
 let toastHost
-export function toast(message, tone = '') {
+export function toast(message, tone = '', action = null) {
   toastHost ??= document.body.appendChild(h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite', popover: 'manual' }))
-  const node = h('div', { class: 'toast ' + tone }, icon(tone === 'bad' ? 'alert' : 'check'), h('div', {}, message))
-  toastHost.append(node)
-  raiseToasts()
-  setTimeout(() => {
+  let node
+  const dismiss = () => {
+    if (!node) return
     node.remove()
     if (toastHost.childElementCount === 0 && toastHost.matches?.(':popover-open')) toastHost.hidePopover()
-  }, tone === 'bad' ? 8000 : 4000)
+  }
+  const actionNode = action
+    ? (action.href
+      ? h('a', { class: 'toast-action', href: action.href, onclick: dismiss }, action.label)
+      : h('button', { type: 'button', class: 'toast-action', onclick: () => { dismiss(); action.onclick?.() } }, action.label))
+    : null
+  node = h('div', { class: 'toast ' + tone }, icon(tone === 'bad' ? 'alert' : 'check'), h('div', { class: 'toast-msg' }, message), actionNode)
+  toastHost.append(node)
+  raiseToasts()
+  setTimeout(dismiss, tone === 'bad' ? 7000 : action ? 6000 : 4000)
 }
 
 /**
@@ -264,10 +284,11 @@ export function confirmAction({ title, text, confirmLabel, typeToConfirm, danger
     title,
     compact: true,
     build: (close) => {
-      const confirmButton = button(confirmLabel, { kind: danger ? 'danger' : 'primary', disabled: typeToConfirm !== undefined, onclick: () => close(true) })
+      const confirmButton = button(confirmLabel, { kind: danger ? 'danger-outline' : 'primary', disabled: typeToConfirm !== undefined, onclick: () => close(true) })
       const input = typeToConfirm === undefined ? null : h('input', {
         autocomplete: 'off', 'aria-label': tf('输入 {text} 确认', { text: typeToConfirm }),
         oninput: (event) => { confirmButton.disabled = event.target.value.trim() !== typeToConfirm },
+        onkeydown: (event) => { if (event.key === 'Enter' && !confirmButton.disabled) { event.preventDefault(); close(true) } },
       })
       return {
         body: [h('p', { class: 'muted' }, text), input && field(tf('输入「{text}」确认', { text: typeToConfirm }), input)],

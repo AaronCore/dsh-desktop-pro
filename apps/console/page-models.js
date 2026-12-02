@@ -1,12 +1,14 @@
 // Providers and model catalog: official presets, smart paste import, batch model import and reference pricing.
 import { t, tf } from './i18n.js'
 import { api } from './api.js'
-import { compact, price } from './format.js'
+import { contextTokens, price } from './format.js'
 import { parsePastedConfig } from './paste.js'
 import { findPresetByUrl, guessModelSpec, PRESET_GROUPS, presetText, PROVIDER_PRESETS } from './presets.js'
-import { badge, busy, button, callout, confirmAction, copyButton, empty, field, h, openDialog, pageHead, panel, searchBox, select, table, toast } from './ui.js'
+import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, pageHead, panel, searchBox, select, setFieldError, table, toast } from './ui.js'
 
 const TAGS = [['reasoning', t('推理')], ['vision', t('看图')], ['code', t('编程')], ['fast', t('快速')], ['long', t('长上下文')]]
+const HTTP_URL_RE = /^https?:\/\/[^\s#]+$/i
+const MODEL_ID_RE = /^[A-Za-z0-9._:/@-]+$/
 
 export async function render(ctx) {
   const [catalog, profileList] = await Promise.all([api('GET', '/admin/api/catalog'), api('GET', '/admin/api/profiles')])
@@ -43,88 +45,70 @@ export async function render(ctx) {
     ctx.refresh()
   })
 
-  const enabledModels = catalog.models.filter(model => model.enabled)
+  const hasProviders = catalog.upstreams.length > 0
   ctx.render([{ label: t('模型与网关') }], [
     pageHead({
       title: t('模型与网关'),
-      description: t('内置主流模型服务商预设，支持粘贴配置一键接入与自动参考计费'),
-      actions: writable ? [button(t('添加服务商'), { kind: 'primary', iconName: 'plus', onclick: () => providerPickerDialog(ctx, catalog) })] : [],
+      actions: writable && hasProviders ? [button(t('添加服务商'), { kind: 'primary', iconName: 'plus', onclick: () => providerPickerDialog(ctx, catalog) })] : [],
     }),
     ctx.me.gateway !== 'direct' && callout('warn', t('模型目录仅对内置网关生效（DSH_GATEWAY=direct）')),
-    gatewayAccess(ctx, enabledModels[0]?.id),
-    catalog.upstreams.length === 0 && panel({ body: empty({ iconName: 'gateway', title: t('暂无服务商'), text: t('选择 DeepSeek、百炼、Kimi、智谱等官方预设，或直接粘贴 curl / .env / JSON 自动识别') }) }),
-    h('section', { class: 'provider-catalog' }, providers.map(upstream => panel({
+    !hasProviders && panel({ body: empty({
+      iconName: 'gateway',
+      title: t('暂无服务商'),
+      text: t('选择 DeepSeek、百炼、Kimi、智谱等预设，或粘贴配置自动识别'),
+      action: writable ? button(t('添加服务商'), { kind: 'primary', iconName: 'plus', onclick: () => providerPickerDialog(ctx, catalog) }) : null,
+    }) }),
+    providers.length > 0 && h('section', { class: 'provider-catalog' }, providers.map(upstream => panel({
       title: upstream.builtin ? t('默认服务商') : upstream.name,
       description: upstream.baseUrl,
       actions: [
         upstream.unavailable
           ? badge(t('服务商未配置'), 'warn')
           : badge(upstream.hasKey ? t('已设置 API Key') : t('未设置 API Key'), upstream.hasKey ? 'ok' : 'plain'),
-        writable && !upstream.unavailable && button(t('管理服务商'), { kind: 'small', onclick: () => upstreamDialog(ctx, { upstream, catalog }) }),
-        writable && !upstream.unavailable && button(t('添加自定义映射'), { kind: 'small ghost', onclick: () => modelDialog(ctx, catalog, undefined, upstream.id) }),
+        writable && !upstream.unavailable && button(t('编辑与选模'), { kind: 'small', onclick: () => upstreamDialog(ctx, { upstream, catalog }) }),
+        writable && !upstream.unavailable && button(t('自定义模型'), { kind: 'small ghost', onclick: () => modelDialog(ctx, catalog, undefined, upstream.id) }),
         writable && !upstream.unavailable && button(t('测试连接'), { kind: 'small ghost', onclick: (event) => test(upstream, event.currentTarget) }),
         writable && !upstream.unavailable && !upstream.builtin && button(t('删除'), { kind: 'small ghost', onclick: () => removeUpstream(upstream) }),
       ].filter(Boolean),
       flush: true,
       body: table([
         { label: t('模型'), cell: model => h('div', {},
-          h('div', { class: 'title-line' }, h('span', { class: 'cell-title' }, model.name), model.recommended && badge(t('推荐'), 'accent')),
+          h('div', { class: 'title-line' }, h('span', { class: 'cell-title' }, model.name), model.recommended && badge(t('推荐'), 'plain')),
           h('div', { class: 'cell-sub mono' }, model.id, model.upstreamModel !== model.id && ' → ' + model.upstreamModel)) },
         { label: t('场景包'), className: 'wrap', cell: model => {
           const used = referencedBy.get(model.id) ?? []
           return used.length === 0 ? h('span', { class: 'faint' }, '—') : used.map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)])
         } },
-        { label: t('输入 / 输出（每百万 Token）'), className: 'num', cell: model => model.prices.input === null
+        { label: t('输入 / 输出（元 / 百万 Token）'), className: 'num', cell: model => model.prices.input === null
           ? (writable
-            ? h('button', { type: 'button', class: 'badge-btn', onclick: () => modelDialog(ctx, catalog, model) }, badge(t('未定价 / 去设置'), 'warn'))
+            ? h('div', { class: 'title-line' }, badge(t('未定价'), 'warn'), button(t('设置单价'), { kind: 'small ghost', onclick: () => modelDialog(ctx, catalog, model) }))
             : badge(t('未定价'), 'warn'))
           : h('div', {}, price(model.prices.input) + ' / ' + price(model.prices.output), model.prices.cacheRead !== null && h('div', { class: 'cell-sub' }, tf('缓存命中 {p}', { p: price(model.prices.cacheRead) }))) },
-        { label: t('上下文'), className: 'num', cell: model => (model.contextWindow ? compact(model.contextWindow) : '—') },
+        { label: t('上下文'), className: 'num', cell: model => (model.contextWindow ? contextTokens(model.contextWindow) : '—') },
         { label: t('状态'), cell: model => badge(model.enabled ? t('启用') : t('已停用'), model.enabled ? 'ok' : '') },
         { label: '', className: 'right', cell: model => writable && h('div', { class: 'row-actions' },
-          button(t('修改'), { kind: 'small ghost', onclick: () => modelDialog(ctx, catalog, model) }),
+          button(t('编辑'), { kind: 'small ghost', onclick: () => modelDialog(ctx, catalog, model) }),
           button(model.enabled ? t('停用') : t('启用'), { kind: 'small ghost', onclick: (event) => toggle(model, event.currentTarget) }),
           button(t('删除'), { kind: 'small ghost', onclick: () => removeModel(model) })) },
       ], catalog.models.filter(model => model.upstreamId === upstream.id),
-      { emptyState: h('div', { class: 'panel-body muted' }, t('尚未为这个服务商选择模型。')) }),
+      { emptyState: h('div', { class: 'panel-body muted' }, t('尚未为这个服务商选择模型')) }),
     }))),
-  ])
+    ctx.me.gateway !== 'direct' && gatewayAccess(ctx),
+  ].filter(Boolean))
 }
 
-/** Preset picker + instant smart-paste entry point (inspired by magpie's Add Provider sheet). */
-function gatewayAccess(ctx, sampleModel = '<model-id>') {
-  const { gateway, gatewayUrl, gatewayCredential } = ctx.me
-  const credentialName = [h('dt', {}, t('凭据名称')), h('dd', {}, h('code', { class: 'mono' }, gatewayCredential))]
-  let body
-  if (gateway === 'direct') {
-    const env = 'export OPENAI_BASE_URL=' + gatewayUrl + '\nexport OPENAI_API_KEY=<personal-gateway-key>'
-    const payload = JSON.stringify({ model: sampleModel, messages: [{ role: 'user', content: 'Hi' }] })
-    const curl = [
-      'curl ' + gatewayUrl + '/chat/completions',
-      '  -H "Authorization: Bearer <personal-gateway-key>"',
-      '  -H "Content-Type: application/json"',
-      "  -d '" + payload + "'",
-    ].join(' \\' + '\n')
-    body = [
-      h('dl', { class: 'props' },
-        h('dt', {}, t('网关地址')), h('dd', {}, h('div', { class: 'title-line' }, h('code', { class: 'mono' }, gatewayUrl), copyButton(gatewayUrl))),
-        credentialName),
-      h('div', { class: 'section-title' }, t('SDK 环境变量')),
-      h('pre', { class: 'code' }, env), h('div', { class: 'inline-add' }, copyButton(env)),
-      h('div', { class: 'section-title' }, t('curl 示例')),
-      h('pre', { class: 'code' }, curl), h('div', { class: 'inline-add' }, copyButton(curl)),
-    ]
-  } else if (gateway === 'litellm') {
-    body = h('dl', { class: 'props' },
-      credentialName,
+/** Setup note shown only when the built-in gateway is not active. */
+function gatewayAccess(ctx) {
+  const { gateway, gatewayCredential } = ctx.me
+  const body = gateway === 'litellm'
+    ? h('dl', { class: 'props' },
+      h('dt', {}, t('凭据名称')), h('dd', {}, h('code', { class: 'mono' }, gatewayCredential)),
       h('dt', {}, t('签发与吊销')), h('dd', {}, t('首次拉取配置自动签发与续期，停用成员时调用 /key/delete 立即作废')))
-  } else {
-    body = [
+    : [
       h('p', { class: 'muted' }, t('在服务端的 .env 中设置 DSH_GATEWAY=direct 并重启，然后在本页添加模型服务商。')),
       h('p', { class: 'muted' }, t('选择 LiteLLM 时，在服务端设置 DSH_GATEWAY=litellm，并配置 LITELLM_URL 和 LITELLM_MASTER_KEY。')),
       h('p', { class: 'muted' }, t('没有网关时，场景包里的模型路由可以不填凭据，由员工自己在 DSH 里保存 API Key。')),
     ]
-  }
   return h('details', { class: 'panel gateway-access', open: ctx.query.get('section') === 'gateway' },
     h('summary', { class: 'panel-head' }, h('h2', {}, t('网关接入'))),
     h('div', { class: 'panel-body' }, body))
@@ -199,6 +183,7 @@ function pasteConfigDialog(ctx, catalog, closeParent) {
   let parsed = null
   return openDialog({
     title: t('粘贴配置自动识别'),
+    isDirty: () => input.value.trim() !== '',
     build: (close) => {
       const next = button(t('识别并继续'), { kind: 'primary', disabled: true, onclick: () => {
         if (!parsed) return
@@ -249,13 +234,16 @@ function upstreamDialog(ctx, { upstream, preset, pasted, catalog } = {}) {
   const pristine = JSON.stringify(draft)
 
   return openDialog({
-    title: upstream ? tf('管理服务商 / {name}', { name: upstream.builtin ? t('默认服务商') : upstream.name }) : (activePreset ? tf('添加 {name}', { name: presetText(activePreset.name) }) : t('添加自定义服务商')),
+    title: upstream ? tf('编辑服务商 / {name}', { name: upstream.builtin ? t('默认服务商') : upstream.name }) : (activePreset ? tf('添加 {name}', { name: presetText(activePreset.name) }) : t('添加自定义服务商')),
     wide: true,
     isDirty: () => JSON.stringify(draft) !== pristine || selected.size > 0,
     build: (close) => {
-      const nameInput = h('input', { value: draft.name, placeholder: t('例如：DeepSeek 官方'), oninput: (event) => { draft.name = event.target.value } })
-      const urlInput = h('input', { value: draft.baseUrl, class: 'mono', placeholder: 'https://api.deepseek.com/v1', oninput: (event) => { draft.baseUrl = event.target.value } })
-      const keyInput = h('input', { type: 'password', 'aria-label': 'API Key', autocomplete: 'off', value: draft.apiKey, placeholder: upstream?.hasKey ? t('已设置，留空则不修改') : (activePreset?.noKey ? t('本地服务可留空') : 'sk-…'), oninput: (event) => { draft.apiKey = event.target.value } })
+      const nameError = h('div', { class: 'error', role: 'alert' })
+      const urlError = h('div', { class: 'error', role: 'alert' })
+      const nameInput = h('input', { value: draft.name, placeholder: t('例如：DeepSeek 官方'), oninput: (event) => { draft.name = event.target.value; setFieldError(nameInput, nameError, '') } })
+      const urlInput = h('input', { value: draft.baseUrl, class: 'mono', placeholder: 'https://api.deepseek.com/v1', oninput: (event) => { draft.baseUrl = event.target.value; setFieldError(urlInput, urlError, '') } })
+      const keyInputId = 'upstream-api-key-' + String(Math.random()).slice(2, 8)
+      const keyInput = h('input', { id: keyInputId, type: 'password', autocomplete: 'off', value: draft.apiKey, placeholder: upstream?.hasKey ? t('已设置，留空则不修改') : (activePreset?.noKey ? t('本地服务可留空') : 'sk-…'), oninput: (event) => { draft.apiKey = event.target.value } })
       const noticeHost = h('div')
       const regionHost = h('div')
       const keysLinkHost = h('span')
@@ -319,12 +307,18 @@ function upstreamDialog(ctx, { upstream, preset, pasted, catalog } = {}) {
       })
 
       const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
+        if (!upstream?.builtin) {
+          let firstInvalid = null
+          if (setFieldError(nameInput, nameError, draft.name.trim() === '' ? t('请填写服务商名称') : '')) firstInvalid ??= nameInput
+          if (setFieldError(urlInput, urlError, !HTTP_URL_RE.test(draft.baseUrl.trim()) ? t('请填写以 http:// 或 https:// 开头的接口地址') : '')) firstInvalid ??= urlInput
+          if (firstInvalid) { firstInvalid.focus(); return }
+        }
         const models = [...selected].map(upstreamModel => ({ ...guessModelSpec(upstreamModel), upstreamModel }))
-        const body = upstream?.builtin ? { models } : { name: draft.name, baseUrl: draft.baseUrl, ...draft.apiKey && { apiKey: draft.apiKey }, models }
+        const body = upstream?.builtin ? { models } : { name: draft.name.trim(), baseUrl: draft.baseUrl.trim(), ...draft.apiKey && { apiKey: draft.apiKey }, models }
         await (upstream
           ? api('PATCH', '/admin/api/catalog/upstreams/' + encodeURIComponent(upstream.id), body)
           : api('POST', '/admin/api/catalog/upstreams', body))
-        toast(t('已保存服务商'))
+        toast(models.length > 0 ? t('已保存服务商，接下来可在场景包中启用这些模型') : t('已保存服务商'), '', models.length > 0 ? { label: t('去场景包'), href: '#/profiles' } : null)
         close(true)
         ctx.refresh()
       }) })
@@ -334,10 +328,10 @@ function upstreamDialog(ctx, { upstream, preset, pasted, catalog } = {}) {
           upstream?.builtin
             ? h('p', { class: 'muted' }, upstream.baseUrl)
             : [noticeHost, regionHost, h('div', { class: 'field-row' },
-              field(t('名称'), nameInput),
-              field(t('接口地址'), urlInput, t('OpenAI 兼容地址（通常以 /v1 结尾），可直接粘贴 curl 或 .env 自动填充'))),
+              field(t('名称'), nameInput, null, nameError),
+              field(t('接口地址'), urlInput, t('OpenAI 兼容地址（通常以 /v1 结尾），可直接粘贴 curl 或 .env 自动填充'), urlError)),
             h('div', { class: 'field' },
-              h('div', { class: 'label-row' }, h('label', {}, 'API Key'), keysLinkHost),
+              h('div', { class: 'label-row' }, h('label', { for: keyInputId }, 'API Key'), keysLinkHost),
               keyInput,
               h('div', { class: 'help' }, t('加密保存在服务端，保存后不再显示')))],
           modelPicker,
@@ -411,24 +405,27 @@ function upstreamModelPicker(initialModels, registered, selected, load) {
   draw()
   return h('section', { class: 'provider-model-picker' },
     h('div', { class: 'section-title' }, t('模型')),
-    h('p', { class: 'help' }, t('勾选模型后与服务商一起保存，再在场景包中选择要给员工使用的模型。')),
+    h('p', { class: 'help' }, t('勾选模型后与服务商一起保存；右侧参考单价为输入 / 输出（元 / 百万 Token）')),
     h('div', { class: 'filters' }, search, fetchModels,
       h('label', { class: 'title-line' }, h('input', { type: 'checkbox', onchange: event => { onlySelected = event.target.checked; draw() } }), t('仅看已选')),
       count),
     status, list,
-    h('div', { class: 'inline-add' }, manual, button(t('加入待保存模型'), { onclick: addManual })))
+    h('div', { class: 'inline-add' }, manual, button(t('添加模型'), { onclick: addManual })))
 }
 
 function modelDialog(ctx, catalog, model, upstreamId) {
   const draft = model ? { ...model, prices: { ...model.prices }, tags: [...model.tags] }
     : { id: '', name: '', upstreamId, upstreamModel: '', prices: { input: null, output: null, cacheRead: null }, contextWindow: null, tags: [], recommended: false, enabled: true }
-  const idInput = h('input', { value: draft.id, class: 'mono', readonly: Boolean(model), oninput: event => { draft.id = event.target.value } })
+  const idError = h('div', { class: 'error', role: 'alert' })
+  const priceError = h('div', { class: 'error', role: 'alert' })
+  const ctxError = h('div', { class: 'error', role: 'alert' })
+  const idInput = h('input', { value: draft.id, class: 'mono', readonly: Boolean(model), oninput: event => { draft.id = event.target.value; setFieldError(idInput, idError, '') } })
   const nameInput = h('input', { value: draft.name, placeholder: t('比如 DeepSeek Chat') })
   const upstreamModelInput = h('input', { value: draft.upstreamModel, class: 'mono', placeholder: t('留空则与模型 ID 相同') })
   const inputPriceEl = h('input', { type: 'number', min: '0', step: '0.01', value: draft.prices.input ?? '', placeholder: '—' })
   const outputPriceEl = h('input', { type: 'number', min: '0', step: '0.01', value: draft.prices.output ?? '', placeholder: '—' })
   const cachePriceEl = h('input', { type: 'number', min: '0', step: '0.01', value: draft.prices.cacheRead ?? '', placeholder: '—' })
-  const ctxInput = h('input', { type: 'number', min: '0', value: draft.contextWindow ?? '', placeholder: t('可选') })
+  const ctxInput = h('input', { type: 'number', min: '1', step: '1', value: draft.contextWindow ?? '', placeholder: t('例如：128000') })
   const num = (value) => (value === '' || value === null || value === undefined ? null : Number(value))
 
   let manualPrice = draft.prices.input !== null
@@ -461,10 +458,11 @@ function modelDialog(ctx, catalog, model, upstreamId) {
 
   nameInput.addEventListener('input', (event) => { draft.name = event.target.value })
   upstreamModelInput.addEventListener('input', (event) => { draft.upstreamModel = event.target.value })
-  inputPriceEl.addEventListener('input', (event) => { manualPrice = true; draft.prices.input = num(event.target.value) })
-  outputPriceEl.addEventListener('input', (event) => { manualPrice = true; draft.prices.output = num(event.target.value) })
-  cachePriceEl.addEventListener('input', (event) => { manualPrice = true; draft.prices.cacheRead = num(event.target.value) })
-  ctxInput.addEventListener('input', (event) => { draft.contextWindow = num(event.target.value) })
+  const clearPriceError = () => { setFieldError(inputPriceEl, priceError, ''); outputPriceEl.removeAttribute('aria-invalid'); cachePriceEl.removeAttribute('aria-invalid') }
+  inputPriceEl.addEventListener('input', (event) => { manualPrice = true; draft.prices.input = num(event.target.value); clearPriceError() })
+  outputPriceEl.addEventListener('input', (event) => { manualPrice = true; draft.prices.output = num(event.target.value); clearPriceError() })
+  cachePriceEl.addEventListener('input', (event) => { manualPrice = true; draft.prices.cacheRead = num(event.target.value); clearPriceError() })
+  ctxInput.addEventListener('input', (event) => { draft.contextWindow = num(event.target.value); setFieldError(ctxInput, ctxError, '') })
 
   const picker = h('select', { 'aria-label': t('从服务商选择'), disabled: true, onchange: (event) => {
     const picked = event.target.value
@@ -507,16 +505,36 @@ function modelDialog(ctx, catalog, model, upstreamId) {
   const pristine = JSON.stringify(draft)
 
   return openDialog({
-    title: model ? tf('修改模型 {name}', { name: model.name }) : t('添加自定义映射'),
+    title: model ? tf('编辑模型 {name}', { name: model.name }) : t('添加自定义模型'),
     wide: true,
     isDirty: () => JSON.stringify(draft) !== pristine,
     build: (close) => {
       const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
         const id = draft.id.trim()
-        if (!id) throw new Error(t('请填写模型 ID。'))
-        if ((draft.prices.input === null) !== (draft.prices.output === null)) throw new Error(t('输入和输出价格要么都填，要么都不填。'))
+        let firstInvalid = null
+        if (!id) {
+          setFieldError(idInput, idError, t('请填写模型 ID'))
+          firstInvalid ??= idInput
+        } else if (!MODEL_ID_RE.test(id)) {
+          setFieldError(idInput, idError, t('模型 ID 只能包含字母、数字和 . _ : / @ -'))
+          firstInvalid ??= idInput
+        }
+        const badPrice = (v) => v !== null && (!Number.isFinite(v) || v < 0)
+        if ((draft.prices.input === null) !== (draft.prices.output === null)) {
+          setFieldError(draft.prices.input === null ? inputPriceEl : outputPriceEl, priceError, t('输入和输出单价需要同时填写或同时留空'))
+          firstInvalid ??= (draft.prices.input === null ? inputPriceEl : outputPriceEl)
+        } else if (badPrice(draft.prices.input) || badPrice(draft.prices.output) || badPrice(draft.prices.cacheRead)) {
+          const target = badPrice(draft.prices.input) ? inputPriceEl : badPrice(draft.prices.output) ? outputPriceEl : cachePriceEl
+          setFieldError(target, priceError, t('单价必须为 0 或正数'))
+          firstInvalid ??= target
+        }
+        if (draft.contextWindow !== null && (!Number.isInteger(draft.contextWindow) || draft.contextWindow <= 0)) {
+          setFieldError(ctxInput, ctxError, t('上下文长度必须为正整数'))
+          firstInvalid ??= ctxInput
+        }
+        if (firstInvalid) { firstInvalid.focus(); return }
         await api('PUT', '/admin/api/catalog/models/' + encodeURIComponent(id), {
-          name: draft.name || id, upstreamId: draft.upstreamId, upstreamModel: draft.upstreamModel || id, prices: draft.prices,
+          name: draft.name.trim() || id, upstreamId: draft.upstreamId, upstreamModel: draft.upstreamModel.trim() || id, prices: draft.prices,
           contextWindow: draft.contextWindow, tags: draft.tags, recommended: draft.recommended, enabled: draft.enabled, ...!model && { createOnly: true },
         })
         toast(t('已保存模型'))
@@ -531,16 +549,17 @@ function modelDialog(ctx, catalog, model, upstreamId) {
               : h('div', {}, upstreamId === 'default' ? t('默认服务商') : catalog.upstreams.find(upstream => upstream.id === upstreamId)?.name)),
             field(t('从服务商选择'), picker, pickerHelp)),
           h('div', { class: 'field-row' },
-            field(t('模型 ID'), idInput, t('对外暴露与场景包引用的模型名，保存后不可修改')),
+            field(t('模型 ID'), idInput, t('对外暴露与场景包引用的模型名，保存后不可修改'), idError),
             field(t('显示名'), nameInput)),
           h('div', { class: 'field-row' },
             field(t('服务商实际模型名'), upstreamModelInput, t('转发给服务商的模型 ID，留空同模型 ID'))),
           h('div', { class: 'section-title split' }, t('计费单价（元 / 百万 Token）'),
             button(t('填充参考价'), { kind: 'small ghost', onclick: fillReferencePrice })),
           h('div', { class: 'field-row' }, field(t('输入'), inputPriceEl), field(t('输出'), outputPriceEl), field(t('缓存命中'), cachePriceEl)),
+          priceError,
           h('p', { class: 'help' }, t('缓存命中留空则按输入价计算；留空表示未定价（统计用量但不计费用）')),
           h('div', { class: 'field-row' },
-            field(t('上下文长度'), ctxInput),
+            field(t('上下文长度（Token）'), ctxInput, null, ctxError),
             field(t('能力标签'), h('div', { class: 'checks inline' }, TAGS.map(([, label], idx) => h('label', { class: 'check' }, tagCheckboxes[idx], label))))),
           h('div', { class: 'checks inline' },
             h('label', { class: 'check' }, recCheckbox, t('推荐给员工')),

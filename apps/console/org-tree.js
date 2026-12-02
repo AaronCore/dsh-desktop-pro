@@ -210,7 +210,27 @@ export function orgTreePicker({
   expandAncestorsForSelection()
 
   let query = ''
-  const treeHost = h('div', { class: 'org-picker-tree', role: 'tree', 'aria-multiselectable': mode === 'multi' ? 'true' : 'false' })
+  const treeHost = h('div', {
+    class: 'org-picker-tree',
+    role: 'tree',
+    'aria-multiselectable': mode === 'multi' ? 'true' : 'false',
+    onkeydown: (event) => {
+      if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'].includes(event.key)) return
+      const items = [...treeHost.querySelectorAll('[role="treeitem"]')]
+      const current = document.activeElement?.closest?.('[role="treeitem"]')
+      const index = items.indexOf(current)
+      if (index < 0) return
+      event.preventDefault()
+      if (event.key === 'ArrowDown' && index < items.length - 1) items[index + 1].focus()
+      else if (event.key === 'ArrowUp' && index > 0) items[index - 1].focus()
+      else if (event.key === 'ArrowRight') {
+        if (current.getAttribute('aria-expanded') === 'false') current.querySelector('.org-picker-toggle')?.click()
+        else if (index < items.length - 1) items[index + 1].focus()
+      } else if (event.key === 'ArrowLeft') {
+        if (current.getAttribute('aria-expanded') === 'true') current.querySelector('.org-picker-toggle')?.click()
+      }
+    },
+  })
   const selectedPaneHost = showSelectedPane ? h('div', { class: 'org-picker-selected' }) : null
 
   const getSelectedList = () => {
@@ -525,7 +545,7 @@ export function orgTreePicker({
 
     selectedPaneHost.replaceChildren(
       h('div', { class: 'org-picker-selected-head' },
-        h('span', {}, tf('已选择 ({n})', { n: items.length })),
+        h('span', {}, tf('已选 {n} 项', { n: items.length })),
         items.length > 0 && button(t('清空'), {
           kind: 'ghost small',
           onclick: () => { selectedMap.clear(); render(); notify() },
@@ -613,12 +633,13 @@ export function openFloatingMenu(anchorEl, items) {
     if (!menu.contains(event.target) && !anchorEl.contains(event.target)) close()
   }
   const onKey = (event) => {
-    if (event.key === 'Escape') close()
+    if (event.key === 'Escape') { close(); anchorEl.focus() }
   }
   document.addEventListener('pointerdown', onOutside, true)
   document.addEventListener('keydown', onKey)
   window.addEventListener('scroll', close, true)
   window.addEventListener('resize', close)
+  menu.querySelector('[role="menuitem"]')?.focus()
   return close
 }
 
@@ -642,17 +663,20 @@ export function orgTreePopover({ orgName, departments, users, value, onSelect })
   let popoverEl = null
   let cleanup = null
 
-  const close = () => {
+  const close = (restoreFocus = false) => {
     if (cleanup) { cleanup(); cleanup = null }
     if (popoverEl) { popoverEl.remove(); popoverEl = null }
+    trigger.setAttribute('aria-expanded', 'false')
+    if (restoreFocus) trigger.focus()
   }
 
   const trigger = h('button', {
     type: 'button',
     class: 'btn org-filter-trigger',
     'aria-haspopup': 'dialog',
+    'aria-expanded': 'false',
     onclick: () => {
-      if (popoverEl) { close(); return }
+      if (popoverEl) { close(false); return }
       const picker = orgTreePicker({
         orgName,
         departments,
@@ -664,12 +688,13 @@ export function orgTreePopover({ orgName, departments, users, value, onSelect })
         compact: true,
         selected: [activeValue],
         onChange: (items) => {
-          close()
+          close(false)
           onSelect(items[0] ?? { type: 'tenant', id: '' })
         },
       })
       popoverEl = h('div', { class: 'org-popover', role: 'dialog', 'aria-label': t('按组织架构筛选') }, picker.element)
       document.body.append(popoverEl)
+      trigger.setAttribute('aria-expanded', 'true')
 
       const rect = trigger.getBoundingClientRect()
       const popRect = popoverEl.getBoundingClientRect()
@@ -681,10 +706,10 @@ export function orgTreePopover({ orgName, departments, users, value, onSelect })
       popoverEl.querySelector('input[type="search"]')?.focus()
 
       const onOutside = (event) => {
-        if (popoverEl && !popoverEl.contains(event.target) && !trigger.contains(event.target)) close()
+        if (popoverEl && !popoverEl.contains(event.target) && !trigger.contains(event.target)) close(false)
       }
       const onKey = (event) => {
-        if (event.key === 'Escape') close()
+        if (event.key === 'Escape') close(true)
       }
       document.addEventListener('pointerdown', onOutside, true)
       document.addEventListener('keydown', onKey)

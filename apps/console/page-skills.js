@@ -2,11 +2,12 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
 import { addResourceToProfileDialog } from './page-profiles.js'
-import { badge, busy, button, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, timeCell, toast } from './ui.js'
+import { full } from './format.js'
+import { badge, busy, button, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, setFieldError, timeCell, toast } from './ui.js'
 
 export const DISTRIBUTION = {
-  everyone: { label: t('所有人'), help: t('每位员工的电脑都会装上，员工不能移除。') },
-  optional: { label: t('员工自选'), help: t('员工在客户端「设置 → 公司 Skill」里自己选择安装。') },
+  everyone: { label: t('所有人'), help: t('每位员工的电脑自动安装，员工不可移除') },
+  optional: { label: t('员工自选'), help: t('员工在客户端「设置 → 公司 Skill」中按需安装') },
 }
 
 const SKILL_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -47,23 +48,22 @@ export async function renderList(ctx) {
   ctx.render([{ label: t('Skill 库') }], [
     pageHead({
       title: t('Skill 库'),
-      description: t('管理全员下发与员工自选的企业 Skill；如需按部门强制下发，可加入对应场景包'),
-      actions: writable ? [button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } })] : [],
+      actions: writable && skills.length > 0 ? [button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } })] : [],
     }),
     panel({
       body: cardGrid(skills, skill => resourceCard({
         leading: h('span', { class: 'plugin-icon letter' }, icon('book')),
         title: skill.title,
-        titleExtras: [badge(DISTRIBUTION[skill.distribution].label, skill.distribution === 'everyone' ? 'accent' : 'plain')],
+        titleExtras: [badge(DISTRIBUTION[skill.distribution].label, 'plain')],
         subtitle: h('span', { class: 'mono' }, skill.id),
         description: skill.description,
         meta: [
-          { label: t('已安装'), value: skill.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: skill.subscribers }) },
-          { label: t('文件'), value: String(skill.files.length) },
+          { label: t('已安装'), value: skill.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: full(skill.subscribers) }) },
+          { label: t('文件'), value: tf('{n} 个', { n: full(skill.files.length) }) },
           { label: t('场景包'), value: (usedIn.get(skill.id)?.length ?? 0) === 0
             ? '—'
             : usedIn.get(skill.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
-          { label: t('版本'), value: ['v' + String(skill.version), ' / ', timeCell(skill.updatedAt)] },
+          { label: t('更新'), value: [h('span', { class: 'num' }, 'v' + String(skill.version)), lang === 'en' ? ', ' : '，', timeCell(skill.updatedAt)] },
         ],
         actions: writable ? [button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushSkillToProfile(ctx, skill) })] : [],
         onclick: () => { location.hash = '#/skills/' + encodeURIComponent(skill.id) },
@@ -85,16 +85,24 @@ export async function renderDetail(ctx, rawId) {
     : { id: '', title: '', description: '', distribution: 'optional', files: { 'SKILL.md': '' } }
   let current = 'SKILL.md'
   let touchedStarter = !creating
+  let idEditedManually = !creating
 
   const host = h('div')
+  const titleError = h('div', { class: 'error', role: 'alert' })
+  const idError = h('div', { class: 'error', role: 'alert' })
+  let titleInput = null
+  let idInput = null
   const changed = () => ctx.setDirty(true)
-  const save = button(creating ? t('创建') : t('保存'), { kind: 'primary', disabled: !writable, onclick: () => busy(save, async () => {
+  const save = button(creating ? t('新建') : t('保存'), { kind: 'primary', disabled: !writable, onclick: () => busy(save, async () => {
     const target = creating ? draft.id.trim() : skill.id
-    if (!SKILL_ID.test(target)) throw new Error(t('Skill ID 只能用小写字母、数字和 . _ -，并以字母或数字开头。'))
+    let firstInvalid = null
+    if (setFieldError(titleInput, titleError, draft.title.trim() === '' ? t('请填写名称') : '')) firstInvalid ??= titleInput
+    if (creating && setFieldError(idInput, idError, !SKILL_ID.test(target) ? t('Skill ID 只能包含小写字母、数字和 . _ -，且以字母或数字开头') : '')) firstInvalid ??= idInput
+    if (firstInvalid) { firstInvalid.focus(); return }
     const saved = await api('PUT', '/admin/api/skills/' + encodeURIComponent(target), { title: draft.title.trim(), description: draft.description, distribution: draft.distribution, files: draft.files })
     ctx.setDirty(false)
     toast(creating
-      ? draft.distribution === 'everyone' ? t('已创建 Skill，在线员工电脑几秒内就会收到') : t('已创建 Skill，员工在客户端「设置 → 公司 Skill」里选择安装后生效')
+      ? draft.distribution === 'everyone' ? t('已新建 Skill，在线员工电脑几秒内同步') : t('已新建 Skill，员工可在客户端「设置 → 公司 Skill」中安装')
       : tf('已保存，当前版本 v{n}', { n: saved.version }))
     if (creating) location.hash = '#/skills/' + encodeURIComponent(saved.id)
     else ctx.refresh()
@@ -102,9 +110,9 @@ export async function renderDetail(ctx, rawId) {
   const remove = () => busy(null, async () => {
     const copies = (await api('GET', '/admin/api/profiles')).filter(profile => (profile.spec?.skills ?? []).some(item => item.name === skill.id))
     const text = copies.length > 0
-      ? tf('删除库资源后，以下场景包中的内嵌配置可能继续下发，请按需单独移除：{profiles}。', { profiles: copies.map(profile => profile.name).join('、') })
-      : t('删除后，员工电脑在下次同步时移除它。')
-    if (!await confirmAction({ title: tf('删除 Skill {name}', { name: skill.title }), text, confirmLabel: t('删除'), typeToConfirm: skill.id })) return
+      ? tf('删除后，以下场景包中的内嵌副本仍会继续下发，请按需单独移除：{profiles}', { profiles: copies.map(profile => profile.name).join('、') })
+      : t('删除后，员工电脑在下次同步时移除该 Skill')
+    if (!await confirmAction({ title: tf('删除 Skill {name}', { name: skill.title }), text, confirmLabel: t('删除') })) return
     await api('DELETE', '/admin/api/skills/' + encodeURIComponent(skill.id))
     ctx.setDirty(false)
     toast(t('已删除 Skill'))
@@ -225,64 +233,79 @@ export async function renderDetail(ctx, rawId) {
     if (editor !== null && editor.value !== draft.files['SKILL.md']) editor.value = draft.files['SKILL.md']
   }
 
-  const draw = () => host.replaceChildren(...[
-    panel({
-      title: t('基本信息'),
-      body: [
-        h('div', { class: 'field-row' },
-          field(t('名称'), h('input', { value: draft.title, disabled: !writable, placeholder: t('例如：周报格式'), oninput: (event) => {
-            draft.title = event.target.value
-            syncStarter()
-            changed()
-          } })),
-          field('Skill ID', h('input', { class: 'mono', value: draft.id, disabled: !creating || !writable, placeholder: 'weekly-report', oninput: (event) => {
-            draft.id = event.target.value
-            syncStarter()
-            changed()
-          } }), creating ? t('员工电脑上 Skill 目录的名字，创建后不能修改。') : null)),
-        field(t('一句话介绍'), h('input', { value: draft.description, disabled: !writable, placeholder: t('员工在客户端里看到的说明'), oninput: (event) => { draft.description = event.target.value; changed() } })),
-        field(t('下发方式'), h('div', { class: 'checks two' }, Object.entries(DISTRIBUTION).map(([value, item]) => h('label', { class: 'check' + (draft.distribution === value ? ' on' : '') },
-          h('input', { type: 'radio', name: 'distribution', value, checked: draft.distribution === value, disabled: !writable, onchange: () => { draft.distribution = value; changed(); draw() } }),
-          h('div', {}, h('div', { class: 'check-title' }, item.label), h('div', { class: 'check-desc' }, item.help)))))),
-      ],
-    }),
-    panel({
-      title: t('文件'),
-      description: t('包含必需的 SKILL.md 及可选参考文件'),
-      actions: writable ? [
-        button(t('导入文件夹'), { kind: 'small', iconName: 'upload', onclick: () => pickImport(true) }),
-        button(t('导入 SKILL.md'), { kind: 'small', iconName: 'upload', onclick: () => pickImport(false) }),
-        button(t('添加文件'), { kind: 'small', iconName: 'plus', onclick: addFile }),
-      ] : [],
-      body: h('div', { class: 'file-editor' },
-        h('div', { class: 'file-list', role: 'tablist' }, Object.keys(draft.files).sort((a, b) => (a === 'SKILL.md' ? -1 : b === 'SKILL.md' ? 1 : a.localeCompare(b))).map(path => h('button', {
-          type: 'button', role: 'tab', class: 'file-tab' + (path === current ? ' active' : ''), 'aria-selected': path === current ? 'true' : 'false',
-          onclick: () => { current = path; draw() },
-        }, path))),
-        h('div', { class: 'file-body' },
-          h('div', { class: 'subsection-head' }, h('span', { class: 'mono' }, current),
-            writable && current !== 'SKILL.md' && button(t('删除文件'), { kind: 'small ghost', onclick: () => { draft.files = Object.fromEntries(Object.entries(draft.files).filter(([path]) => path !== current)); current = 'SKILL.md'; changed(); draw() } })),
-          h('textarea', { class: 'skill tall', disabled: !writable, spellcheck: 'false', 'aria-label': current, value: draft.files[current] ?? '', placeholder: creating && current === 'SKILL.md' ? t('先填写 Skill ID，这里会生成一个模板。') : '', oninput: (event) => {
-            draft.files[current] = event.target.value
-            if (current === 'SKILL.md') touchedStarter = true
-            changed()
-          } }))),
-    }),
-    skill && skill.distribution === 'optional' && panel({
-      title: tf('已安装的员工（{n}）', { n: skill.subscriberIds.length }),
-      body: skill.subscriberIds.length === 0
-        ? h('p', { class: 'muted' }, t('还没有人安装。员工在客户端的「设置 → 公司 Skill」里可以看到它。'))
-        : h('div', { class: 'chips' }, skill.subscriberIds.map(userId => h('a', { class: 'chip', href: '#/members/' + encodeURIComponent(userId) }, people.get(userId) ?? userId))),
-    }),
-    h('div', { class: 'form-actions' }, writable && skill && button(t('删除 Skill'), { kind: 'danger ghost', onclick: remove }), h('span', { class: 'spacer' }),
-      skill && h('span', { class: 'faint' }, tf('v{n} / 更新于 ', { n: skill.version }), timeCell(skill.updatedAt)), save),
-  ].filter(Boolean))
+  const draw = () => {
+    titleInput = h('input', { value: draft.title, disabled: !writable, placeholder: t('例如：周报格式'), oninput: (event) => {
+      draft.title = event.target.value
+      setFieldError(titleInput, titleError, '')
+      if (creating && !idEditedManually) {
+        const suggested = draft.title.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+|-+$/g, '').slice(0, 64)
+        if (SKILL_ID.test(suggested)) {
+          draft.id = suggested
+          if (idInput) idInput.value = suggested
+          setFieldError(idInput, idError, '')
+        }
+      }
+      syncStarter()
+      changed()
+    } })
+    idInput = h('input', { class: 'mono', value: draft.id, disabled: !creating || !writable, placeholder: 'weekly-report', oninput: (event) => {
+      idEditedManually = true
+      draft.id = event.target.value
+      setFieldError(idInput, idError, '')
+      syncStarter()
+      changed()
+    } })
+    host.replaceChildren(...[
+      panel({
+        title: t('基本信息'),
+        body: [
+          h('div', { class: 'field-row' },
+            field(t('名称'), titleInput, null, titleError),
+            field('Skill ID', idInput, creating ? t('员工电脑上 Skill 目录名称，创建后不可修改') : null, idError)),
+          field(t('一句话介绍'), h('input', { value: draft.description, disabled: !writable, placeholder: t('员工在客户端里看到的说明'), oninput: (event) => { draft.description = event.target.value; changed() } })),
+          field(t('下发方式'), h('div', { class: 'checks two' }, Object.entries(DISTRIBUTION).map(([value, item]) => h('label', { class: 'check' + (draft.distribution === value ? ' on' : '') },
+            h('input', { type: 'radio', name: 'distribution', value, checked: draft.distribution === value, disabled: !writable, onchange: () => { draft.distribution = value; changed(); draw() } }),
+            h('div', {}, h('div', { class: 'check-title' }, item.label), h('div', { class: 'check-desc' }, item.help)))))),
+        ],
+      }),
+      panel({
+        title: t('文件'),
+        description: t('包含必需的 SKILL.md 及可选参考文件'),
+        actions: writable ? [
+          button(t('导入文件夹'), { kind: 'small', iconName: 'upload', onclick: () => pickImport(true) }),
+          button(t('导入 SKILL.md'), { kind: 'small', iconName: 'upload', onclick: () => pickImport(false) }),
+          button(t('添加文件'), { kind: 'small', iconName: 'plus', onclick: addFile }),
+        ] : [],
+        body: h('div', { class: 'file-editor' },
+          h('div', { class: 'file-list', role: 'tablist' }, Object.keys(draft.files).sort((a, b) => (a === 'SKILL.md' ? -1 : b === 'SKILL.md' ? 1 : a.localeCompare(b))).map(path => h('button', {
+            type: 'button', role: 'tab', class: 'file-tab' + (path === current ? ' active' : ''), 'aria-selected': path === current ? 'true' : 'false',
+            onclick: () => { current = path; draw() },
+          }, path))),
+          h('div', { class: 'file-body' },
+            h('div', { class: 'subsection-head' }, h('span', { class: 'mono' }, current),
+              writable && current !== 'SKILL.md' && button(t('删除文件'), { kind: 'small ghost', onclick: () => { draft.files = Object.fromEntries(Object.entries(draft.files).filter(([path]) => path !== current)); current = 'SKILL.md'; changed(); draw() } })),
+            h('textarea', { class: 'skill tall', disabled: !writable, spellcheck: 'false', 'aria-label': current, value: draft.files[current] ?? '', placeholder: creating && current === 'SKILL.md' ? t('填写 Skill ID 后会自动生成模板') : '', oninput: (event) => {
+              draft.files[current] = event.target.value
+              if (current === 'SKILL.md') touchedStarter = true
+              changed()
+            } }))),
+      }),
+      skill && skill.distribution === 'optional' && panel({
+        title: tf('已安装的员工（{n}）', { n: skill.subscriberIds.length }),
+        body: skill.subscriberIds.length === 0
+          ? h('p', { class: 'muted' }, t('还没有人安装，员工可在客户端「设置 → 公司 Skill」中查看'))
+          : h('div', { class: 'chips' }, skill.subscriberIds.map(userId => h('a', { class: 'chip', href: '#/members/' + encodeURIComponent(userId) }, people.get(userId) ?? userId))),
+      }),
+      h('div', { class: 'form-actions' }, writable && skill && button(t('删除 Skill'), { kind: 'danger ghost', onclick: remove }), h('span', { class: 'spacer' }),
+        skill && h('span', { class: 'faint' }, tf('v{n} 更新于 ', { n: skill.version }), timeCell(skill.updatedAt)), save),
+    ].filter(Boolean))
+  }
   draw()
 
   ctx.render([{ label: t('Skill 库'), href: '#/skills' }, { label: creating ? t('新建 Skill') : skill.title }], [
     pageHead({
       title: creating ? t('新建 Skill') : skill.title,
-      badges: skill ? [badge(DISTRIBUTION[skill.distribution].label, skill.distribution === 'everyone' ? 'accent' : 'plain')] : [],
+      badges: skill ? [badge(DISTRIBUTION[skill.distribution].label, 'plain')] : [],
       actions: writable && skill ? [button(t('加入场景包'), { iconName: 'layers', onclick: () => pushSkillToProfile(ctx, skill) })] : [],
     }),
     host,

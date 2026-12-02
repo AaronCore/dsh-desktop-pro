@@ -1,7 +1,7 @@
 // Shell, routing and sign-in.
 import { lang, setLang, t, tf } from './i18n.js'
 import { api, ROLE_LABEL } from './api.js'
-import { badge, busy, button, callout, field, h, icon, initials, openDialog, orgDisplayName, toast } from './ui.js'
+import { badge, busy, button, callout, confirmAction, field, h, icon, initials, openDialog, orgDisplayName, setFieldError, toast } from './ui.js'
 import * as overview from './page-overview.js'
 import * as members from './page-members.js'
 import * as profiles from './page-profiles.js'
@@ -82,16 +82,30 @@ function clearReturnHash() {
   try { sessionStorage.removeItem(RETURN_HASH_KEY) } catch { /* storage unavailable */ }
 }
 
+const DOCS_ENTERPRISE_URL = () => 'https://github.com/bruc3van/dsh-desktop-pro/blob/main/docs/enterprise' + (lang === 'zh' ? '.zh' : '') + '.md'
+
 function editOrganizationDialog() {
   const current = me.organization.name
-  const input = h('input', { value: orgDisplayName(current), autocomplete: 'off', placeholder: t('例如：星辰科技') })
+  const error = h('div', { class: 'error', role: 'alert' })
+  const input = h('input', {
+    value: orgDisplayName(current),
+    autocomplete: 'off',
+    placeholder: t('例如：星辰科技'),
+    oninput: () => setFieldError(input, error, ''),
+  })
   return openDialog({
-    title: t('修改组织名称'),
+    title: t('编辑组织名称'),
     compact: true,
     isDirty: () => input.value.trim() !== orgDisplayName(current),
     build: (close) => {
       const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
-        const next = await api('PATCH', '/admin/api/organization', { name: input.value.trim() })
+        const value = input.value.trim()
+        if (value === '' || value.length > 120) {
+          setFieldError(input, error, t('请填写 1–120 个字符的组织名称'))
+          input.focus()
+          return
+        }
+        const next = await api('PATCH', '/admin/api/organization', { name: value })
         me.organization.name = next.name
         me.organization.revision = next.revision
         toast(t('已更新组织名称，在线设备将自动同步'))
@@ -100,7 +114,7 @@ function editOrganizationDialog() {
       }) })
       input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click() } })
       return {
-        body: [field(t('组织名称'), input, t('展示在管理控制台、员工登录页与客户端设置中'))],
+        body: [field(t('组织名称'), input, t('展示在管理控制台、员工登录页与客户端设置中'), error)],
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }
     },
@@ -111,20 +125,48 @@ function shell(crumbs, content) {
   const hash = (location.hash || '#/overview').split('?')[0]
   const shownOrg = orgDisplayName(me.organization.name)
   const menuHost = h('div')
+  let closeMenu = null
+  let triggerBtn = null
+  const dismissMenu = (restoreFocus = false) => {
+    if (closeMenu) { closeMenu(); closeMenu = null }
+    menuHost.replaceChildren()
+    triggerBtn?.setAttribute('aria-expanded', 'false')
+    if (restoreFocus) triggerBtn?.focus()
+  }
   const toggleMenu = (event) => {
     event.stopPropagation()
-    if (menuHost.firstChild) { menuHost.replaceChildren(); return }
+    if (menuHost.firstChild) { dismissMenu(false); return }
     const menu = h('div', { class: 'menu', role: 'menu' },
       h('div', { class: 'menu-head' }, h('div', { class: 'cell-title' }, displayName()), h('div', { class: 'cell-sub' }, ROLE_LABEL[me.role] ?? me.role)),
-      ctx.canWrite() && h('button', { role: 'menuitem', onclick: () => { menuHost.replaceChildren(); void editOrganizationDialog() } }, icon('edit'), t('修改组织名称')),
-      h('a', { href: '#/distribution', role: 'menuitem', onclick: () => menuHost.replaceChildren() }, icon('download'), t('员工接入')),
-      h('a', { href: 'https://github.com/bruc3van/dsh-desktop-pro/blob/main/docs/enterprise' + (lang === 'zh' ? '.zh' : '') + '.md', target: '_blank', rel: 'noreferrer', role: 'menuitem', onclick: () => menuHost.replaceChildren() }, icon('book'), t('部署指南')),
+      ctx.canWrite() && h('button', { role: 'menuitem', onclick: () => { dismissMenu(false); void editOrganizationDialog() } }, icon('edit'), t('编辑组织名称')),
+      h('a', { href: '#/distribution', role: 'menuitem', onclick: () => dismissMenu(false) }, icon('download'), t('员工接入')),
+      h('a', { href: DOCS_ENTERPRISE_URL(), target: '_blank', rel: 'noreferrer', role: 'menuitem', onclick: () => dismissMenu(false) }, icon('book'), t('部署指南')),
       h('button', { role: 'menuitem', onclick: async () => { clearReturnHash(); await api('POST', '/admin/api/logout'); history.replaceState(null, '', location.pathname); location.reload() } }, icon('logout'), t('退出登录')))
     menuHost.replaceChildren(menu)
-    document.addEventListener('click', function away(click) {
-      if (!menu.contains(click.target)) { menuHost.replaceChildren(); document.removeEventListener('click', away) }
-    })
+    triggerBtn?.setAttribute('aria-expanded', 'true')
+    const onAway = (click) => {
+      if (!menu.contains(click.target) && !triggerBtn?.contains(click.target)) dismissMenu(false)
+    }
+    const onKey = (keyEvent) => {
+      if (keyEvent.key === 'Escape') { keyEvent.preventDefault(); dismissMenu(true) }
+    }
+    document.addEventListener('click', onAway)
+    document.addEventListener('keydown', onKey)
+    closeMenu = () => {
+      document.removeEventListener('click', onAway)
+      document.removeEventListener('keydown', onKey)
+    }
+    if (event.detail === 0) menu.querySelector('[role="menuitem"]')?.focus()
   }
+  triggerBtn = h('button', { class: 'menu-trigger', onclick: toggleMenu, 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, h('span', { class: 'avatar' }, initials(displayName())), h('span', {}, displayName()))
+  const topbarNav = crumbs.length > 1
+    ? h('nav', { class: 'crumbs', 'aria-label': t('页面路径') }, crumbs.flatMap((crumb, index) => [
+      index > 0 && h('span', { class: 'sep', 'aria-hidden': 'true' }, '/'),
+      index < crumbs.length - 1 && crumb.href
+        ? h('a', { href: crumb.href }, crumb.label)
+        : h('span', { class: 'here', 'aria-current': 'page' }, crumb.label),
+    ]))
+    : null
   root.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'sidebar' },
       h('a', { class: 'workspace-head', href: '#/overview', title: shownOrg },
@@ -132,6 +174,7 @@ function shell(crumbs, content) {
         h('div', { class: 'workspace-meta' },
           h('div', { class: 'workspace-name' }, shownOrg))),
       h('nav', { class: 'nav', 'aria-label': t('主导航') }, NAV.map(group => h('div', { class: 'nav-group' },
+        group.group && h('div', { class: 'nav-group-label' }, group.group),
         group.items.map(item => {
           const prefixes = item.match ?? [item.href]
           const active = prefixes.some(prefix => hash === prefix || hash.startsWith(prefix + '/'))
@@ -139,10 +182,10 @@ function shell(crumbs, content) {
             icon(item.icon), item.label, item.count && h('span', { class: 'count' }, item.count()))
         }))))),
     h('header', { class: 'topbar' },
-      h('div', { class: 'topbar-title' }, crumbs.at(-1)?.label ?? ''),
+      topbarNav,
       h('div', { class: 'spacer' }),
       languageSwitch(),
-      h('button', { class: 'menu-trigger', onclick: toggleMenu, 'aria-haspopup': 'menu' }, h('span', { class: 'avatar' }, initials(displayName())), h('span', {}, displayName())),
+      triggerBtn,
       menuHost),
     h('main', { class: 'content' }, content)))
 }
@@ -157,9 +200,9 @@ function languageSwitch() {
   return h('div', { class: 'lang-switch', role: 'group', 'aria-label': 'Language' },
     [['zh', '中文'], ['en', 'EN']].map(([code, label]) => h('button', {
       type: 'button', class: code === lang ? 'active' : null, 'aria-pressed': code === lang ? 'true' : 'false', lang: code === 'zh' ? 'zh-CN' : 'en',
-      onclick: () => {
+      onclick: async () => {
         if (code === lang) return
-        if (dirty && !confirm(t('有未保存的修改，离开会丢失。确定离开吗？'))) return
+        if (dirty && !await confirmAction({ title: t('离开当前页面？'), text: t('未保存的修改将会丢失'), confirmLabel: t('离开') })) return
         dirty = false
         setLang(code)
       },
@@ -222,15 +265,24 @@ async function route() {
 
 window.addEventListener('hashchange', () => {
   if (me === null) { rememberReturnHash(); return }
-  const staying = dirtyScope !== '' && location.hash.startsWith(dirtyScope)
-  if (dirty && !staying && !confirm(t('有未保存的修改，离开会丢失。确定离开吗？'))) {
+  const nextHash = location.hash
+  const staying = dirtyScope !== '' && nextHash.startsWith(dirtyScope)
+  const proceed = () => {
+    const samePage = nextHash.split('/').slice(0, 3).join('/') === lastHash.split('/').slice(0, 3).join('/')
+    if (!staying) { dirty = false; dirtyScope = '' }
+    lastHash = nextHash
+    void route().then(() => { if (!samePage) window.scrollTo(0, 0) })
+  }
+  if (dirty && !staying) {
     history.replaceState(null, '', lastHash)
+    void confirmAction({ title: t('离开当前页面？'), text: t('未保存的修改将会丢失'), confirmLabel: t('离开') }).then((confirmed) => {
+      if (!confirmed) return
+      history.replaceState(null, '', nextHash)
+      proceed()
+    })
     return
   }
-  const samePage = location.hash.split('/').slice(0, 3).join('/') === lastHash.split('/').slice(0, 3).join('/')
-  if (!staying) { dirty = false; dirtyScope = '' }
-  lastHash = location.hash
-  void route().then(() => { if (!samePage) window.scrollTo(0, 0) })
+  proceed()
 })
 window.addEventListener('beforeunload', (event) => { if (dirty) event.preventDefault() })
 
@@ -272,42 +324,45 @@ async function login() {
   }
 
   const buildTokenForm = (primary) => {
+    const error = h('div', { class: 'error', role: 'alert' })
     const token = h('input', {
       type: 'password', autocomplete: 'off', id: 'bootstrap-token',
-      placeholder: t('粘贴 DSH_BOOTSTRAP_TOKEN 的值'),
-      oninput: () => { error.textContent = '' },
+      placeholder: t('粘贴部署时生成的初始令牌'),
+      oninput: () => { setFieldError(token, error, '') },
     })
-    const error = h('div', { class: 'error', role: 'alert' })
     const submitBtn = button(primary ? t('登录并开始初始化') : t('用令牌登录'), { type: 'submit', kind: primary ? 'primary wide' : 'wide' })
     const submit = async (event) => {
       event.preventDefault()
       const value = token.value.trim()
       if (value === '') {
-        error.textContent = t('请输入初始管理员令牌。')
+        setFieldError(token, error, t('请输入初始管理员令牌'))
         token.focus()
         return
       }
-      error.textContent = ''
+      setFieldError(token, error, '')
       submitBtn.disabled = true
       submitBtn.classList.add('busy')
       try {
         await api('POST', '/admin/api/session', { token: value })
         location.reload()
       } catch (failure) {
-        error.textContent = failure.code === 'bootstrap_closed'
-          ? t('已有管理员通过企业账号登录，初始令牌已失效，请改用企业账号登录。')
+        setFieldError(token, error, failure.code === 'bootstrap_closed'
+          ? t('已有管理员通过企业账号登录，初始令牌已失效，请改用企业账号登录')
           : failure.status === 401
-            ? t('令牌不正确，请核对服务端环境变量 DSH_BOOTSTRAP_TOKEN。')
-            : failure.message
+            ? t('令牌不正确，请核对服务端配置中的 DSH_BOOTSTRAP_TOKEN')
+            : failure.message)
         token.focus()
       } finally {
         submitBtn.disabled = false
         submitBtn.classList.remove('busy')
       }
     }
-    const help = primary
-      ? t('取自服务端环境变量 DSH_BOOTSTRAP_TOKEN；登录后创建管理员账号并用企业账号登录一次，初始令牌将自动失效。')
-      : t('见服务端环境变量 DSH_BOOTSTRAP_TOKEN；管理员首次通过企业账号登录后将自动失效。')
+    const help = h('span', {},
+      primary
+        ? t('来自服务端部署配置的 DSH_BOOTSTRAP_TOKEN，创建正式管理员并登录后自动失效。')
+        : t('来自服务端部署配置的 DSH_BOOTSTRAP_TOKEN。'),
+      ' ',
+      h('a', { href: DOCS_ENTERPRISE_URL(), target: '_blank', rel: 'noreferrer' }, t('查看获取方式 ↗')))
     return {
       input: token,
       node: h('form', { onsubmit: submit },
@@ -334,13 +389,13 @@ async function login() {
     )
   } else {
     if (missingBootstrap) {
-      body.push(callout('warn', t('尚未创建管理员账号，且服务端未配置 DSH_BOOTSTRAP_TOKEN。请在服务端环境变量中设置初始管理员令牌并重启。')))
+      body.push(callout('warn', t('尚未创建管理员账号，且服务端未配置初始令牌（DSH_BOOTSTRAP_TOKEN），请配置后重启服务端')))
     }
     body.push(buildSignInMethods(!missingBootstrap))
     if (setupOpen) {
       const form = buildTokenForm(false)
       body.push(
-        h('p', { class: 'login-hint' }, t('管理员首次通过上方方式登录后，初始管理员令牌将自动失效。')),
+        h('p', { class: 'login-hint' }, t('管理员首次通过上方方式登录后，初始令牌将自动失效')),
         h('details', {},
           h('summary', {}, t('使用初始管理员令牌（应急）')),
           form.node),

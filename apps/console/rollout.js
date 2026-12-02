@@ -24,17 +24,25 @@ export function rolloutPanel(devices, revision, { compact = false, caption } = {
     })))
   // Widths through flex-grow set from script: inline style attributes are blocked by the CSP.
   for (const span of bar.children) span.style.flexGrow = span.dataset.grow
-  const legend = h('div', { class: 'legend' }, ORDER.map(state => h('a', { href: '#/devices?state=' + state },
+  const legendItems = [
+    ...ORDER,
+    ...(counts.personal > 0 ? ['personal'] : []),
+  ]
+  const legend = h('div', { class: 'legend' }, legendItems.map(state => h('a', { href: '#/devices?state=' + state },
     h('span', { class: 'legend-dot ' + DEVICE_STATE[state].segment }), h('span', { class: 'legend-label' }, DEVICE_STATE[state].label), h('b', {}, counts[state]))))
   if (total === 0) {
+    if (counts.personal > 0) {
+      return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
+        h('div', { class: 'muted' }, tf('当前 {n} 台在用设备均处于个人模式，暂不应用组织配置', { n: counts.personal }), ' ', h('a', { href: '#/devices?state=personal' }, t('查看设备'))))
+    }
     return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
-      h('div', { class: 'muted' }, t('暂无已注册设备'), ' / ', h('a', { href: '#/distribution' }, t('去员工接入'))))
+      h('div', { class: 'muted' }, t('暂无已注册设备'), ' ', h('a', { href: '#/distribution' }, t('去员工接入'))))
   }
   return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
     !compact && h('div', { class: 'rollout-top' },
       h('div', { class: 'rollout-figure' }, percent, h('small', {}, '%')),
       h('div', { class: 'rollout-caption' }, caption ?? tf('{n} / {total} 台设备已生效', { n: counts.current, total })),
-      h('div', { class: 'rollout-revision' }, h('span', {}, t('当前版本')), h('b', {}, 'r' + revision))),
+      h('div', { class: 'rollout-revision', title: 'r' + revision }, h('span', {}, t('配置版本')), h('b', {}, String(revision)))),
     compact && h('div', { class: 'muted' }, caption ?? tf('已生效 {n} / {total} 台', { n: counts.current, total })),
     bar, legend)
 }

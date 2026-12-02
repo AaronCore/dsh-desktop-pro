@@ -1,7 +1,8 @@
 // Identity sources (ADR-0008): visual IM directory & SSO setup (Feishu, DingTalk, WeCom, OIDC) + live directory sync.
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { absolute, badge, busy, button, callout, confirmAction, copyButton, empty, field, h, openDialog, pageHead, panel, table, tabs, timeCell, toast } from './ui.js'
+import { duration, full } from './format.js'
+import { absolute, badge, busy, button, callout, confirmAction, copyButton, empty, field, h, openDialog, pageHead, panel, setFieldError, table, tabs, timeCell, toast } from './ui.js'
 
 export const SOURCE_LABEL = { feishu: t('飞书'), dingtalk: t('钉钉'), wecom: t('企业微信'), oidc: 'OIDC' }
 
@@ -138,15 +139,20 @@ const TRIGGER = { schedule: t('定时'), manual: t('手动'), startup: t('启动
 
 function runSummary(run) {
   const s = run.summary ?? {}
+  const deptChanges = [
+    s.departmentsCreated && tf('新增 {n} 个部门', { n: s.departmentsCreated }),
+    s.departmentsUpdated && tf('更新 {n} 个部门', { n: s.departmentsUpdated }),
+    s.departmentsRemoved && tf('删除 {n} 个部门', { n: s.departmentsRemoved }),
+  ].filter(Boolean)
   const parts = [
     s.usersCreated && tf('新增 {n} 人', { n: s.usersCreated }),
     s.usersAdopted && tf('认领 {n} 人', { n: s.usersAdopted }),
     s.usersUpdated && tf('更新 {n} 人', { n: s.usersUpdated }),
     s.usersDisabled && tf('停用 {n} 人', { n: s.usersDisabled }),
     s.usersEnabled && tf('恢复 {n} 人', { n: s.usersEnabled }),
-    (s.departmentsCreated || s.departmentsUpdated || s.departmentsRemoved) && tf('部门 +{a} ~{u} -{r}', { a: s.departmentsCreated ?? 0, u: s.departmentsUpdated ?? 0, r: s.departmentsRemoved ?? 0 }),
+    ...deptChanges,
   ].filter(Boolean)
-  if (run.status === 'blocked') return tf('要停用 {n} 人，超过上限 {limit} 人，没有执行', { n: s.usersDisabled ?? 0, limit: s.limit ?? 0 })
+  if (run.status === 'blocked') return tf('将停用 {n} 人，超过上限 {limit} 人，已拦截', { n: s.usersDisabled ?? 0, limit: s.limit ?? 0 })
   if (run.status === 'failed') return run.error ?? ''
   return parts.length > 0 ? parts.join('，') : tf('{n} 人与通讯录一致', { n: s.unchanged ?? 0 })
 }
@@ -225,27 +231,49 @@ export function imConfigDialog(ctx, kind, info) {
     wide: true,
     isDirty: () => JSON.stringify(draft) !== pristine,
     build: (close) => {
-      const persist = async (andSync) => {
-        const body = kind === 'feishu'
-          ? { kind, appId: draft.appId, appSecret: draft.appSecret, lark: draft.lark }
+      const errors = {}
+      const inputs = {}
+      const reqErr = (key) => (errors[key] ??= h('div', { class: 'error', role: 'alert' }))
+      const makeInput = (key, attrs) => {
+        const el = h('input', { ...attrs, oninput: (e) => { draft[key] = e.target.value; setFieldError(el, reqErr(key), '') } })
+        inputs[key] = el
+        return el
+      }
+      const validate = () => {
+        const requiredKeys = kind === 'feishu'
+          ? ['appId', ...current?.hasSecret ? [] : ['appSecret']]
           : kind === 'dingtalk'
-            ? { kind, clientId: draft.clientId, clientSecret: draft.clientSecret, corpId: draft.corpId }
-            : { kind, corpId: draft.corpId, agentId: draft.agentId, secret: draft.secret }
+            ? ['clientId', ...current?.hasSecret ? [] : ['clientSecret'], 'corpId']
+            : ['corpId', 'agentId', ...current?.hasSecret ? [] : ['secret']]
+        let firstInvalid = null
+        for (const key of requiredKeys) {
+          if (setFieldError(inputs[key], reqErr(key), draft[key].trim() === '' ? t('请填写此项') : '')) firstInvalid ??= inputs[key]
+        }
+        if (firstInvalid) { firstInvalid.focus(); return false }
+        return true
+      }
+      const persist = async (andSync) => {
+        if (!validate()) return
+        const body = kind === 'feishu'
+          ? { kind, appId: draft.appId.trim(), appSecret: draft.appSecret.trim(), lark: draft.lark }
+          : kind === 'dingtalk'
+            ? { kind, clientId: draft.clientId.trim(), clientSecret: draft.clientSecret.trim(), corpId: draft.corpId.trim() }
+            : { kind, corpId: draft.corpId.trim(), agentId: draft.agentId.trim(), secret: draft.secret.trim() }
         await api('PUT', '/admin/api/identity/directory', body)
-        toast(tf('已接入{source}，授权登录与通讯录同步已即时生效', { source: provider.title() }))
+        toast(tf('已接入{source}，授权登录与通讯录同步已生效', { source: provider.title() }))
         close(true)
         if (andSync) await syncNow(ctx, false)
         else ctx.refresh()
       }
       const saveOnly = button(t('仅保存'), { onclick: () => busy(saveOnly, () => persist(false)) })
-      const saveAndSync = button(t('保存并立即同步'), { kind: 'primary', onclick: () => busy(saveAndSync, () => persist(true)) })
+      const saveAndSync = button(t('保存并同步'), { kind: 'primary', onclick: () => busy(saveAndSync, () => persist(true)) })
 
       const secretPlaceholder = current?.hasSecret ? t('已加密保存，留空则不修改') : t('粘贴应用 Secret')
       const fields = kind === 'feishu'
         ? [
           h('div', { class: 'field-row' },
-            field('App ID', h('input', { class: 'mono', value: draft.appId, placeholder: 'cli_a1b2c3d4e5', oninput: (e) => { draft.appId = e.target.value } })),
-            field('App Secret', h('input', { type: 'password', autocomplete: 'off', placeholder: secretPlaceholder, oninput: (e) => { draft.appSecret = e.target.value } }))),
+            field('App ID', makeInput('appId', { class: 'mono', value: draft.appId, placeholder: 'cli_a1b2c3d4e5' }), null, reqErr('appId')),
+            field('App Secret', makeInput('appSecret', { type: 'password', autocomplete: 'off', placeholder: secretPlaceholder }), null, reqErr('appSecret'))),
           h('label', { class: 'check' + (draft.lark ? ' on' : '') },
             h('input', { type: 'checkbox', checked: draft.lark, onchange: (e) => { draft.lark = e.target.checked; e.target.closest('.check').classList.toggle('on', draft.lark) } }),
             h('div', {}, h('div', { class: 'check-title' }, t('使用国际版 Lark')), h('div', { class: 'check-desc' }, t('使用 open.larksuite.com 接口')))),
@@ -253,15 +281,15 @@ export function imConfigDialog(ctx, kind, info) {
         : kind === 'dingtalk'
           ? [
             h('div', { class: 'field-row' },
-              field('Client ID (AppKey)', h('input', { class: 'mono', value: draft.clientId, placeholder: 'dingxxxxxxxx', oninput: (e) => { draft.clientId = e.target.value } })),
-              field('Client Secret (AppSecret)', h('input', { type: 'password', autocomplete: 'off', placeholder: secretPlaceholder, oninput: (e) => { draft.clientSecret = e.target.value } }))),
-            field('Corp ID', h('input', { class: 'mono', value: draft.corpId, placeholder: 'dingxxxxxxxx', oninput: (e) => { draft.corpId = e.target.value } }), t('在钉钉管理后台首页「企业信息」中查看')),
+              field('Client ID (AppKey)', makeInput('clientId', { class: 'mono', value: draft.clientId, placeholder: 'dingxxxxxxxx' }), null, reqErr('clientId')),
+              field('Client Secret (AppSecret)', makeInput('clientSecret', { type: 'password', autocomplete: 'off', placeholder: secretPlaceholder }), null, reqErr('clientSecret'))),
+            field('Corp ID', makeInput('corpId', { class: 'mono', value: draft.corpId, placeholder: 'dingxxxxxxxx' }), t('在钉钉管理后台首页「企业信息」中查看'), reqErr('corpId')),
           ]
           : [
             h('div', { class: 'field-row' },
-              field('Corp ID', h('input', { class: 'mono', value: draft.corpId, placeholder: 'wwxxxxxxxx', oninput: (e) => { draft.corpId = e.target.value } })),
-              field('Agent ID', h('input', { class: 'mono', value: draft.agentId, placeholder: '1000002', oninput: (e) => { draft.agentId = e.target.value } }))),
-            field('Secret', h('input', { type: 'password', autocomplete: 'off', placeholder: secretPlaceholder, oninput: (e) => { draft.secret = e.target.value } }), t('应用 Secret，加密存储于服务端')),
+              field('Corp ID', makeInput('corpId', { class: 'mono', value: draft.corpId, placeholder: 'wwxxxxxxxx' }), null, reqErr('corpId')),
+              field('Agent ID', makeInput('agentId', { class: 'mono', value: draft.agentId, placeholder: '1000002' }), null, reqErr('agentId'))),
+            field('Secret', makeInput('secret', { type: 'password', autocomplete: 'off', placeholder: secretPlaceholder }), t('应用 Secret，加密存储于服务端'), reqErr('secret')),
           ]
 
       return {
@@ -296,9 +324,17 @@ export function oidcConfigDialog(ctx, info) {
     wide: true,
     isDirty: () => JSON.stringify(draft) !== pristine,
     build: (close) => {
+      const issuerError = h('div', { class: 'error', role: 'alert' })
+      const clientIdError = h('div', { class: 'error', role: 'alert' })
+      const issuerInput = h('input', { class: 'mono', value: draft.issuer, placeholder: 'https://login.example.com', oninput: (e) => { draft.issuer = e.target.value; setFieldError(issuerInput, issuerError, '') } })
+      const clientIdInput = h('input', { class: 'mono', value: draft.clientId, oninput: (e) => { draft.clientId = e.target.value; setFieldError(clientIdInput, clientIdError, '') } })
       const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
-        await api('PUT', '/admin/api/identity/oidc', draft)
-        toast(t('已保存 OIDC 登录配置，即时生效'))
+        let firstInvalid = null
+        if (setFieldError(issuerInput, issuerError, !/^https?:\/\/[^\s#?]+$/i.test(draft.issuer.trim()) ? t('请填写正确的 Issuer 地址（生产环境须使用 https://）') : '')) firstInvalid ??= issuerInput
+        if (setFieldError(clientIdInput, clientIdError, draft.clientId.trim() === '' ? t('请填写 Client ID') : '')) firstInvalid ??= clientIdInput
+        if (firstInvalid) { firstInvalid.focus(); return }
+        await api('PUT', '/admin/api/identity/oidc', { ...draft, issuer: draft.issuer.trim(), clientId: draft.clientId.trim() })
+        toast(t('已保存 OIDC 登录配置'))
         close(true)
         ctx.refresh()
       }) })
@@ -308,10 +344,10 @@ export function oidcConfigDialog(ctx, info) {
             h('div', { class: 'label' }, t('OAuth 回调地址（Redirect URI）')),
             h('div', { class: 'callback-box' }, h('code', {}, callbackUrl), copyButton(callbackUrl))),
           h('div', { class: 'field-row' },
-            field('Issuer URL', h('input', { class: 'mono', value: draft.issuer, placeholder: 'https://login.example.com', oninput: (e) => { draft.issuer = e.target.value } }), t('生产环境必须使用 https://；仅本机开发 IdP 可使用 http:// 回环地址')),
+            field('Issuer URL', issuerInput, t('生产环境须使用 https://；仅本机开发可使用 http:// 回环地址'), issuerError),
             field(t('按钮显示名'), h('input', { value: draft.label, placeholder: t('企业 SSO'), oninput: (e) => { draft.label = e.target.value } }))),
           h('div', { class: 'field-row' },
-            field('Client ID', h('input', { class: 'mono', value: draft.clientId, oninput: (e) => { draft.clientId = e.target.value } })),
+            field('Client ID', clientIdInput, null, clientIdError),
             field('Client Secret', h('input', { type: 'password', autocomplete: 'off', placeholder: current?.hasSecret ? t('已加密保存，留空则不修改') : t('可选（公开客户端可留空）'), oninput: (e) => { draft.clientSecret = e.target.value } }))),
           h('label', { class: 'check' + (draft.trustEmail ? ' on' : '') },
             h('input', { type: 'checkbox', checked: draft.trustEmail, onchange: (e) => { draft.trustEmail = e.target.checked; e.target.closest('.check').classList.toggle('on', draft.trustEmail) } }),
@@ -332,12 +368,12 @@ export async function render(ctx) {
   const sourceName = directory ? SOURCE_LABEL[directory.source] ?? directory.source : ''
 
   const disconnectDirectory = async () => {
-    if (!await confirmAction({ title: tf('断开{source}接入', { source: sourceName }), text: t('断开后将停止通讯录自动同步并关闭该登录方式，已同步的成员与部门记录保留。'), confirmLabel: t('断开') })) return
+    if (!await confirmAction({ title: tf('断开{source}接入', { source: sourceName }), text: t('断开后将停止通讯录自动同步并关闭该登录方式，已同步的成员与部门记录保留'), confirmLabel: t('断开') })) return
     await busy(null, async () => { await api('DELETE', '/admin/api/identity/directory'); toast(t('已断开 IM 接入')); ctx.refresh() })
   }
   const disconnectOidc = async () => {
-    if (!await confirmAction({ title: t('移除 OIDC 登录'), text: t('移除后员工将无法通过该 OIDC 入口登录。'), confirmLabel: t('移除') })) return
-    await busy(null, async () => { await api('DELETE', '/admin/api/identity/oidc'); toast(t('已移除 OIDC 登录')); ctx.refresh() })
+    if (!await confirmAction({ title: t('断开 OIDC 登录'), text: t('断开后员工将无法通过该 OIDC 入口登录'), confirmLabel: t('断开') })) return
+    await busy(null, async () => { await api('DELETE', '/admin/api/identity/oidc'); toast(t('已断开 OIDC 登录')); ctx.refresh() })
   }
 
   const imCards = h('div', { class: 'im-grid' },
@@ -351,9 +387,9 @@ export async function render(ctx) {
           h('span', { class: 'im-card-title' }, provider.title()),
           connected ? badge(t('已接入'), 'ok') : badge(t('未接入'), 'plain')),
         h('div', { class: 'im-card-desc' }, provider.desc()),
-        meta && h('div', { class: 'im-card-meta' }, meta),
+        meta && h('div', { class: 'im-card-meta mono' }, meta),
         writable && h('div', { class: 'im-card-foot' },
-          button(connected ? t('修改配置') : t('立即接入'), { kind: connected ? 'small' : 'small primary', onclick: () => imConfigDialog(ctx, provider.id, info) }),
+          button(connected ? t('编辑配置') : t('接入'), { kind: 'small', onclick: () => imConfigDialog(ctx, provider.id, info) }),
           connected && !configuredDir.fromEnv && button(t('断开'), { kind: 'small ghost', onclick: disconnectDirectory })))
     }),
     h('div', { class: 'im-card' + (configuredOidc ? ' active' : '') },
@@ -361,10 +397,10 @@ export async function render(ctx) {
         h('span', { class: 'im-card-title' }, 'OIDC SSO'),
         configuredOidc ? badge(t('已接入'), 'ok') : badge(t('未接入'), 'plain')),
       h('div', { class: 'im-card-desc' }, t('对接 Azure AD / Entra ID、Okta、Keycloak、Authing 等标准单点登录')),
-      configuredOidc && h('div', { class: 'im-card-meta' }, configuredOidc.issuer),
+      configuredOidc && h('div', { class: 'im-card-meta mono' }, configuredOidc.issuer),
       writable && h('div', { class: 'im-card-foot' },
-        button(configuredOidc ? t('修改配置') : t('配置 OIDC'), { kind: 'small', onclick: () => oidcConfigDialog(ctx, info) }),
-        configuredOidc && !configuredOidc.fromEnv && button(t('移除'), { kind: 'small ghost', onclick: disconnectOidc }))))
+        button(configuredOidc ? t('编辑配置') : t('接入'), { kind: 'small', onclick: () => oidcConfigDialog(ctx, info) }),
+        configuredOidc && !configuredOidc.fromEnv && button(t('断开'), { kind: 'small ghost', onclick: disconnectOidc }))))
 
   const last = directory?.runs[0]
   const syncPanel = directory && panel({
@@ -373,11 +409,11 @@ export async function render(ctx) {
     actions: [
       h('a', { class: 'btn small ghost', href: '#/departments' }, t('按部门分配场景包')),
       button(t('预览变更'), { kind: 'small', iconName: 'search', onclick: () => previewDialog(ctx, directory.source) }),
-      writable && button(t('立即同步'), { kind: 'small primary', iconName: 'refresh', onclick: (event) => busy(event.currentTarget, () => syncNow(ctx, false)) }),
+      writable && button(t('同步'), { kind: 'small primary', iconName: 'refresh', onclick: (event) => busy(event.currentTarget, () => syncNow(ctx, false)) }),
     ],
     body: [
       h('dl', { class: 'props' },
-        h('dt', {}, t('受管在职成员')), h('dd', { class: 'num' }, directory.managed),
+        h('dt', {}, t('受管在职成员')), h('dd', { class: 'num' }, tf('{n} 人', { n: full(directory.managed) })),
         h('dt', {}, t('上次同步')), h('dd', {}, last ? [timeCell(last.startedAt), ' ', badge((RUN_STATE[last.status] ?? RUN_STATE.failed).label, (RUN_STATE[last.status] ?? RUN_STATE.failed).tone)] : t('尚未同步')),
         last && last.status !== 'unchanged' && [h('dt', {}, t('结果')), h('dd', { class: 'wrap' }, runSummary(last))]),
       last?.status === 'blocked' && callout('bad', t('上次同步因停用人数超限被拦截，请点击「预览变更」确认后再强制同步')),
@@ -389,7 +425,7 @@ export async function render(ctx) {
     flush: true,
     body: table([
       { label: t('方式'), cell: method => h('div', {}, h('div', { class: 'cell-title' }, method.labels?.[lang] ?? method.label), method.id === 'dev' && h('div', { class: 'cell-sub' }, t('免密评估登录，仅限内网试用'))) },
-      { label: t('回调地址'), cell: method => method.callbackUrl ? h('div', { class: 'title-line' }, h('code', {}, method.callbackUrl), copyButton(method.callbackUrl)) : h('span', { class: 'faint' }, '—') },
+      { label: t('回调地址'), cell: method => method.callbackUrl ? h('div', { class: 'title-line' }, h('code', { class: 'mono' }, method.callbackUrl), copyButton(method.callbackUrl)) : h('span', { class: 'faint' }, '—') },
       { label: t('适用范围'), className: 'wrap', cell: method => method.id === 'dev' ? t('成员列表里的任何邮箱')
         : method.id === 'oidc' ? t('已关联账号或 IdP 已验证邮箱的成员')
           : tf('来自{source}通讯录的成员', { source: SOURCE_LABEL[method.id] ?? method.id }) },
@@ -404,12 +440,12 @@ export async function render(ctx) {
       { label: t('触发'), cell: run => TRIGGER[run.trigger] ?? run.trigger },
       { label: t('结果'), cell: run => { const state = RUN_STATE[run.status] ?? RUN_STATE.failed; return badge(state.label, state.tone) } },
       { label: t('变化'), className: 'wrap', cell: run => runSummary(run) },
-      { label: t('耗时'), className: 'right', cell: run => run.finishedAt ? h('span', { class: 'num' }, Math.max(1, Math.round((run.finishedAt - run.startedAt) / 1000)) + ' s') : '—' },
+      { label: t('耗时'), className: 'right', cell: run => run.finishedAt ? h('span', { class: 'num' }, duration(Math.max(0, run.finishedAt - run.startedAt))) : '—' },
     ], directory.runs, { emptyState: empty({ iconName: 'history', title: t('暂无同步记录') }) }),
   })
 
   ctx.render([{ label: t('成员与组织'), href: '#/members' }, { label: t('企业 IM 与登录') }], [
-    pageHead({ title: t('成员与组织'), description: t('优先接入飞书、钉钉或企业微信，自动打通组织架构、成员同步与授权登录') }),
+    pageHead({ title: t('成员与组织') }),
     tabs([
       { id: 'members', label: t('成员'), href: '#/members' },
       { id: 'departments', label: t('部门与权限'), href: '#/departments' },

@@ -4,7 +4,7 @@ import { loc } from './page-market.js'
 import { parseMcpJson } from './page-mcps.js'
 import { rolloutPanel } from './rollout.js'
 import {
-  badge, busy, button, callout, confirmAction, empty, field, h, icon, lineDiff, openDialog, orgDisplayName, stableJson, pageHead, panel, select, table,
+  badge, busy, button, callout, empty, field, h, icon, lineDiff, openDialog, orgDisplayName, setFieldError, stableJson, pageHead, panel, select, table,
   tabs, timeCell, toast,
 } from './ui.js'
 import { orgTreePicker, targetKey } from './org-tree.js'
@@ -35,9 +35,9 @@ const TOOL_GROUPS = [
 const KNOWN_TOOLS = new Set(TOOL_GROUPS.flatMap(group => group.tools.flatMap(tool => tool.id)))
 
 const TEMPLATES = [
-  { id: 'blank', label: t('空白'), desc: t('从零开始配置。'), spec: {} },
-  { id: 'office', label: t('通用办公'), desc: t('禁用命令行、代码执行和终端，适合非技术岗位。'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list'], message: t('公司 IT 已禁用命令行和代码执行工具。') } } },
-  { id: 'readonly', label: t('只读助理'), desc: t('在通用办公的基础上，再禁用写文件和联网。'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list', 'write', 'edit', 'str_replace_editor', 'apply_patch', 'web_fetch', 'web_search'], message: t('公司 IT 只允许读取和分析，不允许修改文件或联网。') } } },
+  { id: 'blank', label: t('空白'), desc: t('从零开始配置'), spec: {} },
+  { id: 'office', label: t('通用办公'), desc: t('禁用命令行、代码执行和终端，适合非技术岗位'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list'], message: t('公司 IT 已禁用命令行和代码执行工具。') } } },
+  { id: 'readonly', label: t('只读助理'), desc: t('在通用办公基础上再禁用写文件和联网'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list', 'write', 'edit', 'str_replace_editor', 'apply_patch', 'web_fetch', 'web_search'], message: t('公司 IT 只允许读取和分析，不允许修改文件或联网。') } } },
 ]
 
 function contentSummary(spec) {
@@ -106,8 +106,7 @@ export async function renderList(ctx) {
   ctx.render([{ label: t('场景包') }], [
     pageHead({
       title: t('场景包'),
-      description: t('按全员、部门或个人组合下发模型、插件、Skill 与工具策略'),
-      actions: writable ? [button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) })] : [],
+      actions: writable && profiles.length > 0 ? [button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) })] : [],
     }),
     panel({
       flush: true,
@@ -124,7 +123,7 @@ export async function renderList(ctx) {
           button(t('分配'), { kind: 'small ghost', onclick: () => assignDialog(ctx, profile, departments, users, bindings.filter(b => b.profile_id === profile.id)) })) },
       ], profiles, {
         onRow: profile => { location.hash = '#/profiles/' + profile.id },
-        emptyState: empty({ iconName: 'layers', title: t('暂无场景包'), text: t('创建场景包并分配给全员或部门后自动下发'), action: writable ? button(t('新建场景包'), { kind: 'primary', onclick: () => createProfileDialog(ctx) }) : null }),
+        emptyState: empty({ iconName: 'layers', title: t('暂无场景包'), text: t('新建场景包并分配给全员或部门后自动下发'), action: writable ? button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) }) : null }),
       }),
     }),
   ])
@@ -136,7 +135,8 @@ export async function createProfileDialog(ctx, options = {}) {
     api('GET', '/admin/api/users').catch(() => []),
   ])
   const activeUsers = users.filter(user => user.status === 'active')
-  const name = h('input', { value: options.initialName ?? '', autocomplete: 'off', placeholder: t('例如：通用办公、财务部') })
+  const nameError = h('div', { class: 'error', role: 'alert' })
+  const name = h('input', { value: options.initialName ?? '', autocomplete: 'off', placeholder: t('例如：通用办公、财务部'), oninput: () => setFieldError(name, nameError, '') })
   const description = h('input', { autocomplete: 'off', placeholder: t('一句话说明给谁用') })
   let template = TEMPLATES[1]
   let assignMode = options.initialTarget ? 'assign' : 'none'
@@ -153,10 +153,15 @@ export async function createProfileDialog(ctx, options = {}) {
     wide: true,
     isDirty: () => name.value !== (options.initialName ?? '') || description.value !== '' || template !== TEMPLATES[1],
     build: (close) => {
-      const save = button(assignMode === 'none' ? t('新建并编辑') : t('创建并分配'), { kind: 'primary', onclick: () => busy(save, async () => {
+      const save = button(assignMode === 'none' ? t('新建并编辑') : t('新建并分配'), { kind: 'primary', onclick: () => busy(save, async () => {
+        const trimmedName = name.value.trim()
+        if (setFieldError(name, nameError, trimmedName === '' ? t('请填写场景包名称') : '')) {
+          name.focus()
+          return
+        }
         const spec = structuredClone(template.spec)
         if (typeof options.applyExtra === 'function') await options.applyExtra(spec)
-        const created = await api('POST', '/admin/api/profiles', { name: name.value, description: description.value, spec })
+        const created = await api('POST', '/admin/api/profiles', { name: trimmedName, description: description.value.trim(), spec })
         if (assignMode === 'assign' && assignTargets.length > 0) {
           for (const target of assignTargets) {
             await api('POST', '/admin/api/bindings', {
@@ -166,8 +171,8 @@ export async function createProfileDialog(ctx, options = {}) {
             })
           }
           toast(assignTargets.length === 1 && assignTargets[0].type === 'tenant'
-            ? t('已创建并分配给全员')
-            : tf('已创建并分配给 {n} 个对象', { n: assignTargets.length }))
+            ? t('已新建并分配给全员')
+            : tf('已新建并分配给 {n} 个对象', { n: assignTargets.length }))
         }
         close(created)
         if (options.stay) ctx.refresh()
@@ -175,7 +180,7 @@ export async function createProfileDialog(ctx, options = {}) {
       }) })
       const assignHost = h('div')
       const updateSave = () => {
-        save.textContent = assignMode === 'none' ? t('新建并编辑') : t('创建并分配')
+        save.textContent = assignMode === 'none' ? t('新建并编辑') : t('新建并分配')
         save.disabled = assignMode === 'assign' && assignTargets.length === 0
       }
       const picker = orgTreePicker({
@@ -194,8 +199,8 @@ export async function createProfileDialog(ctx, options = {}) {
       })
       const drawAssign = () => {
         const modeOptions = [
-          ['assign', t('立即分配'), t('按组织架构选择全员、部门或成员')],
-          ['none', t('暂不分配'), t('创建后在详情页补充配置再分配')],
+          ['assign', t('现在分配'), t('按组织架构选择全员、部门或成员')],
+          ['none', t('暂不分配'), t('新建后在详情页补充配置再分配')],
         ]
         updateSave()
         assignHost.replaceChildren(...[
@@ -209,9 +214,9 @@ export async function createProfileDialog(ctx, options = {}) {
       return {
         body: [
           options.extraSummary && callout('info', options.extraSummary),
-          h('div', { class: 'field-row' }, field(t('名称'), name), field(t('说明'), description)),
+          h('div', { class: 'field-row' }, field(t('名称'), name, null, nameError), field(t('说明'), description)),
           h('div', { class: 'field' }, h('div', { class: 'label' }, t('工具权限模板')), choices),
-          h('div', { class: 'field' }, h('div', { class: 'label' }, t('创建后立即分配')), assignHost),
+          h('div', { class: 'field' }, h('div', { class: 'label' }, t('分配范围')), assignHost),
         ].filter(Boolean),
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }
@@ -447,6 +452,12 @@ export async function renderDetail(ctx, id, tab = 'config') {
   const mine = bindings.filter(binding => binding.profile_id === id)
   const scope = '#/profiles/' + id
   const isDirty = () => JSON.stringify(draft.spec) !== JSON.stringify(saved) || draft.name !== profile.name || draft.description !== (profile.description ?? '')
+  const modelsDirty = () => stableJson(draft.spec.models ?? null) !== stableJson(saved.models ?? null)
+  const toolsDirty = () => stableJson(draft.spec.tools ?? null) !== stableJson(saved.tools ?? null)
+  const extensionsDirty = () => stableJson({ p: draft.spec.plugins ?? null, s: draft.spec.skills ?? null, m: draft.spec.mcp ?? null, ml: draft.spec.mcpLibrary ?? null })
+    !== stableJson({ p: saved.plugins ?? null, s: saved.skills ?? null, m: saved.mcp ?? null, ml: saved.mcpLibrary ?? null })
+  const advancedDirty = () => stableJson({ u: draft.spec.updates ?? null, o: draft.spec.offline ?? null })
+    !== stableJson({ u: saved.updates ?? null, o: saved.offline ?? null })
 
   const saveNote = h('input', { placeholder: t('这次改了什么（会记在版本历史里）'), autocomplete: 'off' })
   const validity = h('span', { class: 'muted' })
@@ -458,18 +469,32 @@ export async function renderDetail(ctx, id, tab = 'config') {
       await api('PUT', '/admin/api/profiles/' + id, { spec: draft.spec, note: saveNote.value, name: draft.name, description: draft.description })
       drafts.delete(id)
       ctx.setDirty(false)
-      toast(tf('已保存为 v{n}，在线设备几秒内就会用上', { n: profile.current_version + 1 }))
+      toast(
+        mine.length === 0
+          ? tf('已保存为 v{n}，分配后员工端将自动同步', { n: profile.current_version + 1 })
+          : tf('已保存为 v{n}，在线设备几秒内同步', { n: profile.current_version + 1 }),
+        '',
+        mine.length === 0 && location.hash !== scope + '/assign' ? { label: t('去分配'), href: scope + '/assign' } : null,
+      )
       ctx.refresh()
-      // A profile nobody is assigned to delivers nothing: offer the next step.
-      if (mine.length === 0) {
-        void confirmAction({ title: t('已保存。现在分配给成员？'), text: t('场景包只有分配给全员、部门或个人后，员工客户端才会收到配置。'), confirmLabel: t('去分配'), danger: false })
-          .then((yes) => { if (yes && location.hash !== scope + '/assign') location.hash = scope + '/assign' })
-      }
     }) }))
+  const tabsHost = h('div')
+  const normalizedTab = tab === 'config' || tab === 'core' ? 'models' : tab === 'history' || tab === 'json' ? 'advanced' : tab
+  const drawTabs = () => {
+    const tabItems = [
+      { id: 'models', label: t('模型'), href: scope + '/models', dirty: modelsDirty() },
+      { id: 'tools', label: t('工具权限'), href: scope + '/tools', dirty: toolsDirty() },
+      { id: 'extensions', label: t('插件、Skill 与 MCP'), href: scope + '/extensions', dirty: extensionsDirty() },
+      { id: 'assign', label: t('分配与生效'), href: scope + '/assign', count: mine.length },
+      { id: 'advanced', label: t('高级与历史'), href: scope + '/advanced', count: profile.versions.length, dirty: advancedDirty() },
+    ]
+    tabsHost.replaceChildren(tabs(tabItems, normalizedTab))
+  }
   const changed = () => {
     const value = isDirty()
     savebar.classList.toggle('hidden', !value || !writable)
     ctx.setDirty(value, scope)
+    drawTabs()
     clearTimeout(validateTimer)
     validateTimer = setTimeout(async () => {
       const result = await api('POST', '/admin/api/profiles/validate', draft.spec).catch(error => ({ ok: false, path: '', reason: error.message }))
@@ -486,14 +511,6 @@ export async function renderDetail(ctx, id, tab = 'config') {
     return set
   }, new Set())
 
-  const normalizedTab = tab === 'config' || tab === 'core' ? 'models' : tab === 'history' || tab === 'json' ? 'advanced' : tab
-  const tabItems = [
-    { id: 'models', label: t('模型'), href: scope + '/models', dirty: isDirty() },
-    { id: 'tools', label: t('工具权限'), href: scope + '/tools', dirty: isDirty() },
-    { id: 'extensions', label: t('插件、Skill 与 MCP'), href: scope + '/extensions', dirty: isDirty() },
-    { id: 'assign', label: t('分配与生效'), href: scope + '/assign', count: mine.length },
-    { id: 'advanced', label: t('高级与历史'), href: scope + '/advanced', count: profile.versions.length },
-  ]
   let body
   if (normalizedTab === 'assign') body = assignTab(ctx, profile, mine, departments, users, devices, reach)
   else if (normalizedTab === 'tools') body = toolsTab(draft, changed, writable)
@@ -504,14 +521,20 @@ export async function renderDetail(ctx, id, tab = 'config') {
     body = modelsTab(ctx, draft, changed, writable, catalog)
   }
 
-  ctx.render([{ label: t('场景包'), href: '#/profiles' }, { label: profile.name }], [
-    pageHead({
-      title: profile.name,
-      badges: [badge('v' + profile.current_version, 'plain'), mine.length === 0 ? badge(t('未分配'), 'warn') : badge(tf('影响 {n} 人', { n: reach.size }), 'accent plain')],
-      description: profile.description || undefined,
-      actions: writable ? [button(t('重命名'), { iconName: 'edit', onclick: () => renameDialog(draft, changed) })] : [],
-    }),
-    tabs(tabItems, normalizedTab),
+  const head = pageHead({
+    title: draft.name,
+    badges: [badge('v' + profile.current_version, 'plain'), mine.length === 0 ? badge(t('未分配'), 'warn') : badge(tf('影响 {n} 人', { n: reach.size }), 'plain')],
+    actions: writable ? [button(t('编辑名称'), { iconName: 'edit', onclick: () => renameDialog(draft, () => {
+      const h1 = head.querySelector('h1')
+      if (h1) h1.textContent = draft.name
+      const crumbHere = document.querySelector('.crumbs .here')
+      if (crumbHere) crumbHere.textContent = draft.name
+      changed()
+    }) })] : [],
+  })
+  ctx.render([{ label: t('场景包'), href: '#/profiles' }, { label: draft.name }], [
+    head,
+    tabsHost,
     body,
     savebar,
   ])
@@ -528,22 +551,33 @@ function inDepartment(userDepartment, target, departments) {
   return false
 }
 
-function renameDialog(draft, changed) {
-  const name = h('input', { value: draft.name })
-  const description = h('input', { value: draft.description })
+function renameDialog(draft, onUpdate) {
+  const nameError = h('div', { class: 'error', role: 'alert' })
+  const name = h('input', { value: draft.name, oninput: () => setFieldError(name, nameError, '') })
+  const description = h('input', { value: draft.description, placeholder: t('一句话说明给谁用') })
   return openDialog({
-    title: t('重命名场景包'),
+    title: t('编辑名称与说明'),
+    compact: true,
     isDirty: () => name.value !== draft.name || description.value !== draft.description,
-    build: (close) => ({
-      body: [field(t('名称'), name), field(t('说明'), description)],
-      actions: [button(t('取消'), { onclick: () => close() }), button(t('完成'), { kind: 'primary', onclick: () => {
-        draft.name = name.value.trim() || draft.name
-        draft.description = description.value
-        changed()
+    build: (close) => {
+      const apply = button(t('确定'), { kind: 'primary', onclick: () => {
+        const trimmed = name.value.trim()
+        if (setFieldError(name, nameError, trimmed === '' ? t('请填写场景包名称') : '')) {
+          name.focus()
+          return
+        }
+        draft.name = trimmed
+        draft.description = description.value.trim()
+        onUpdate()
         close(true)
-        toast(t('保存场景包后生效'))
-      } })],
-    }),
+        toast(t('已更新名称，点底部保存后生效'))
+      } })
+      name.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); apply.click() } })
+      return {
+        body: [field(t('名称'), name, null, nameError), field(t('说明'), description)],
+        actions: [button(t('取消'), { onclick: () => close() }), apply],
+      }
+    },
   })
 }
 
@@ -599,12 +633,12 @@ function modelsTab(ctx, draft, changed, writable, catalog) {
     defaultInput.disabled = !writable
     return panel({
       title: t('模型'),
-      description: t('从服务商目录选择员工可用的模型，并设置新会话默认模型。'),
+      description: t('从服务商目录选择员工可用的模型，并设置新会话默认模型'),
       actions: writable && ctx.me.gateway === 'direct'
-        ? [button(t('按服务商选择模型'), { kind: 'small primary', iconName: 'cpu', onclick: () => busy(null, () => pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw)) })]
+        ? [button(t('选择模型'), { kind: 'small', iconName: 'cpu', onclick: () => busy(null, () => pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw)) })]
         : [],
       body: [
-        ctx.me.gateway !== 'direct' && callout('info', t('从服务商目录选模需要启用内置网关。已有模型配置仍可查看和移除。')),
+        ctx.me.gateway !== 'direct' && callout('info', t('从服务商目录选模需要启用内置网关；已有模型配置仍可查看和移除')),
         rows.length === 0
           ? h('p', { class: 'muted' }, t('未指定模型，员工需自行配置'))
           : [
@@ -618,7 +652,7 @@ function modelsTab(ctx, draft, changed, writable, catalog) {
                 redraw()
               } }) },
             ], rows),
-            h('div', { class: 'section-title' }, field(t('新会话默认模型'), defaultInput)),
+            h('div', { class: 'subsection' }, field(t('新会话默认模型'), defaultInput)),
           ],
       ],
     })
@@ -711,7 +745,7 @@ function extensionsTab(draft, changed, writable) {
       title: 'Skill',
       description: t('随场景包自动下发，不覆盖同名个人 Skill'),
       actions: writable ? [
-        button(t('从 Skill 库选择'), { kind: 'small primary', iconName: 'book', onclick: () => pickSkillFromLibrary(spec, redraw) }),
+        button(t('从 Skill 库选择'), { kind: 'small', iconName: 'book', onclick: () => pickSkillFromLibrary(spec, redraw) }),
         button(t('新建内嵌 Skill'), { kind: 'small', iconName: 'plus', onclick: () => {
           spec.skills ??= []
           let name = 'new-skill'
@@ -849,6 +883,29 @@ function pasteMcpToProfile(spec, redraw) {
 }
 
 function advancedTab(ctx, profile, users, draft, changed, writable, openJson = false) {
+  const graceError = h('div', { class: 'error', role: 'alert' })
+  const graceInput = h('input', {
+    type: 'number', min: '0', max: '365', step: '1',
+    value: draft.spec.offline?.graceDays ?? '', placeholder: '7', disabled: !writable,
+    oninput: (event) => {
+      const current = draft.spec
+      const raw = event.target.value.trim()
+      if (raw === '') {
+        delete current.offline
+        setFieldError(graceInput, graceError, '')
+        changed()
+        return
+      }
+      const n = Number(raw)
+      if (!Number.isInteger(n) || n < 0 || n > 365) {
+        setFieldError(graceInput, graceError, t('请输入 0–365 之间的整数'))
+        return
+      }
+      setFieldError(graceInput, graceError, '')
+      current.offline = { graceDays: n }
+      changed()
+    },
+  })
   return h('div', {},
     panel({
       title: t('更新与离线'),
@@ -859,19 +916,15 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
           if (event.target.value === '') delete current.updates.feedUrl; else current.updates.feedUrl = event.target.value
           if (Object.keys(current.updates).length === 0) delete current.updates
           changed()
-        } }), t('内网镜像的 latest.json 地址。')),
+        } }), t('内网镜像的 latest.json 地址')),
         field(t('自动检查更新'), select([['', t('跟随客户端默认')], ['on', t('开启')], ['off', t('关闭')]], draft.spec.updates?.autoCheck === undefined ? '' : draft.spec.updates.autoCheck ? 'on' : 'off', (value) => {
           const current = draft.spec
           current.updates ??= {}
           if (value === '') delete current.updates.autoCheck; else current.updates.autoCheck = value === 'on'
           if (Object.keys(current.updates).length === 0) delete current.updates
           changed()
-        }, t('自动检查更新')), t('关闭后由 IT 统一推送新版本。')),
-        field(t('离线宽限（天）'), h('input', { type: 'number', min: '0', max: '365', value: draft.spec.offline?.graceDays ?? '', placeholder: '7', disabled: !writable, oninput: (event) => {
-          const current = draft.spec
-          if (event.target.value === '') delete current.offline; else current.offline = { graceDays: Number(event.target.value) }
-          changed()
-        } }), t('连不上服务端时，继续用上次配置的天数。'))),
+        }, t('自动检查更新')), t('关闭后由 IT 统一推送新版本')),
+        field(t('离线宽限（天）'), graceInput, t('连不上服务端时继续使用上次配置的天数'), graceError)),
     }),
     historyTab(ctx, profile, users),
     panel({
@@ -1034,15 +1087,16 @@ function assignTab(ctx, profile, mine, departments, users, devices, reach) {
     panel({
       title: t('分配给'),
       description: t('下级部门自动继承上级分配'),
-      actions: writable ? [button(mine.length > 0 ? t('调整分配') : t('添加分配'), { kind: 'primary small', iconName: 'plus', onclick: () => assignDialog(ctx, profile, departments, users, mine) })] : [],
+      actions: writable ? [button(mine.length > 0 ? t('编辑分配') : t('添加分配'), { kind: 'primary small', iconName: 'plus', onclick: () => assignDialog(ctx, profile, departments, users, mine) })] : [],
       flush: true,
       body: table([
         { label: t('对象'), cell: binding => h('div', { class: 'title-line' }, icon(binding.target_type === 'tenant' ? 'overview' : binding.target_type === 'department' ? 'tree' : 'user'), renderTarget(binding)) },
         { label: t('类型'), cell: binding => ({ tenant: t('全员'), department: t('部门'), user: t('个人') })[binding.target_type] },
-        { label: '', className: 'right', cell: binding => writable && button(t('取消分配'), { kind: 'small ghost', onclick: async () => {
-          if (!await confirmAction({ title: t('取消分配'), text: tf('「{target}」将不再收到「{profile}」，在线设备几秒内就会移除对应配置。', { target: targetLabel(binding, departments, users), profile: profile.name }), confirmLabel: t('取消分配') })) return
-          await busy(null, async () => { await api('DELETE', '/admin/api/bindings/' + binding.id); toast(t('已取消分配')); ctx.refresh() })
-        } }) },
+        { label: '', className: 'right', cell: binding => writable && button(t('移除'), { kind: 'small ghost', onclick: (event) => busy(event.currentTarget, async () => {
+          await api('DELETE', '/admin/api/bindings/' + binding.id)
+          toast(t('已取消分配'))
+          ctx.refresh()
+        }) }) },
       ], mine, { emptyState: empty({ iconName: 'layers', title: t('暂未分配'), text: t('分配给全员、部门或个人后生效') }) }),
     }),
     panel({
@@ -1167,10 +1221,11 @@ function historyTab(ctx, profile, users) {
       { label: t('时间'), cell: version => timeCell(version.created_at) },
       { label: '', className: 'right', cell: version => h('div', { class: 'row-actions' },
         button(t('对比'), { kind: 'small', onclick: () => compareDialog(versions, version) }),
-        writable && version.version !== profile.current_version && button(t('回滚到此版本'), { kind: 'small', onclick: async () => {
-          if (!await confirmAction({ title: tf('回滚到 v{n}', { n: version.version }), text: tf('会把 v{from} 的内容保存成 v{to}，在线设备几秒内就会用上。', { from: version.version, to: profile.current_version + 1 }), confirmLabel: t('回滚'), danger: false })) return
-          await busy(null, async () => { await api('POST', '/admin/api/profiles/' + profile.id + '/rollback', { version: version.version }); toast(t('已回滚')); ctx.refresh() })
-        } })) },
+        writable && version.version !== profile.current_version && button(t('回滚到此版本'), { kind: 'small', onclick: (event) => busy(event.currentTarget, async () => {
+          await api('POST', '/admin/api/profiles/' + profile.id + '/rollback', { version: version.version })
+          toast(tf('已回滚至 v{from}（生成 v{to}）', { from: version.version, to: profile.current_version + 1 }))
+          ctx.refresh()
+        }) })) },
     ], versions),
   })
 }
