@@ -361,6 +361,33 @@ try {
   assert.equal((await admin('GET', '/admin/api/me', undefined, adaCookie)).status, 200)
   assert.equal(consoleCookie.includes('bootstrap-secret'), false, 'the token itself never sits in a cookie')
   console.log('✓ the bootstrap token opens a short session, never sits in a cookie, and closes once an administrator signs in')
+
+  // CSV import preserves existing fields when columns are blank and counts actual changes.
+  {
+    const emp001 = (await admin('POST', '/admin/api/users', { name: 'Emp1', email: 'emp001@acme.example', departmentId: finance.id, role: 'member' }, adaCookie)).body
+    const admin2 = (await admin('POST', '/admin/api/users', { name: 'Admin2', email: 'admin2@acme.example', departmentId: finance.id, role: 'admin' }, adaCookie)).body
+    const csv = [
+      'name,email,department,role',
+      'Admin2,admin2@acme.example,,',
+      'Emp1,EMP001@ACME.EXAMPLE,,',
+      ',emp001@acme.example,,auditor',
+      'NewUser,newuser@acme.example,Sales,',
+      'Bad,not-an-email,,member',
+    ].join('\n') + '\n'
+    const res = await admin('POST', '/admin/api/users/import', csv, adaCookie)
+    assert.equal(res.status, 200)
+    assert.deepEqual([res.body.created, res.body.updated, res.body.errors.length], [1, 1, 1])
+    const admin2After = await app.store.user(admin2.id)
+    assert.equal(admin2After?.role, 'admin')
+    assert.equal(admin2After?.department_id, finance.id)
+    const emp001After = await app.store.user(emp001.id)
+    assert.equal(emp001After?.name, 'Emp1')
+    assert.equal(emp001After?.department_id, finance.id)
+    assert.equal(emp001After?.role, 'auditor')
+    const newUser = await app.store.userByEmail('newuser@acme.example')
+    assert.equal(newUser?.role, 'member')
+    console.log('✓ CSV import preserves existing fields when columns are blank and counts actual changes')
+  }
   // ---- joining from the client's settings, as a new member ----
   assert.equal((await admin('POST', '/admin/api/users', { name: 'Jo', email: 'jo@acme.example' }, adaCookie)).status, 200)
   assert.equal((await admin('PUT', '/admin/api/skills/review', { title: 'Review', distribution: 'optional', files: { 'SKILL.md': '# Review\n' } }, adaCookie)).status, 200)

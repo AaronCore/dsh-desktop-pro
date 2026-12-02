@@ -455,7 +455,7 @@ export async function renderList(ctx) {
     pageHead({
       title: t('成员与组织'),
       actions: writable ? [
-        button(t('导入 CSV'), { iconName: 'upload', onclick: () => importDialog(ctx) }),
+        button(t('导入 CSV'), { iconName: 'upload', onclick: () => importDialog(ctx, users, path) }),
         button(t('添加成员'), { kind: 'primary', iconName: 'plus', onclick: () => memberDialog(ctx, departments, path, undefined, selectedNode.type === 'department' ? selectedNode.id : '') }),
       ] : [],
     }),
@@ -559,22 +559,45 @@ function parseCsv(text) {
   return rows
 }
 
-function importDialog(ctx) {
+function importDialog(ctx, users = [], deptPath = () => '') {
   const text = h('textarea', { class: 'code', rows: 8, placeholder: t('name,email,department,role\n张三,zhangsan@example.com,财务部/应付组,member') })
   text.style.minHeight = '140px'
   const preview = h('div')
   const file = h('input', { type: 'file', accept: '.csv,text/csv', class: 'hidden' })
+  const existingMap = new Map()
+  for (const user of users) {
+    if (user.email) {
+      existingMap.set(user.email.toLowerCase(), {
+        name: user.name,
+        role: user.role,
+        department: deptPath(user.department_id) || '',
+        source: user.source,
+      })
+    }
+  }
+  let pendingDemotions = []
   return openDialog({
     title: t('导入成员'),
     wide: true,
     isDirty: () => text.value !== '',
     build: (close) => {
-      const run = button(t('导入'), { kind: 'primary', disabled: true, onclick: () => busy(run, async () => {
-        const result = await api('POST', '/admin/api/users/import', text.value)
-        toast(tf('新增 {created} 人，更新 {updated} 人', { created: result.created, updated: result.updated }) + (result.errors.length ? tf('，{n} 行没有导入', { n: result.errors.length }) : ''), result.errors.length ? 'bad' : '')
-        close(true)
-        ctx.refresh()
-      }) })
+      const run = button(t('导入'), { kind: 'primary', disabled: true, onclick: async () => {
+        if (pendingDemotions.length > 0) {
+          const names = pendingDemotions.map(item => item.name).join('、')
+          const confirmed = await confirmAction({
+            title: t('确认降级管理员'),
+            text: tf('本次导入将把 {names} 从管理员改为其他角色，确认继续吗？', { names }),
+            confirmLabel: t('确认导入'),
+          })
+          if (!confirmed) return
+        }
+        await busy(run, async () => {
+          const result = await api('POST', '/admin/api/users/import', text.value)
+          toast(tf('新增 {created} 人，更新 {updated} 人', { created: result.created, updated: result.updated }) + (result.errors.length ? tf('，{n} 行没有导入', { n: result.errors.length }) : ''), result.errors.length ? 'bad' : '')
+          close(true)
+          ctx.refresh()
+        })
+      } })
       const downloadTemplate = () => {
         const csv = '\uFEFF' + t('name,email,department,role\n张三,zhangsan@example.com,财务部/应付组,member') + '\n'
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
@@ -587,37 +610,122 @@ function importDialog(ctx) {
         const rows = parseCsv(text.value.replace(/^\uFEFF/, ''))
         const header = (rows[0] ?? []).map(cell => cell.trim().toLowerCase())
         const col = (name) => header.indexOf(name)
-        if (rows.length === 0) { preview.replaceChildren(); run.disabled = true; return }
+        if (rows.length === 0) { preview.replaceChildren(); run.disabled = true; run.textContent = t('导入'); pendingDemotions = []; return }
         if (col('name') < 0 || col('email') < 0) {
           preview.replaceChildren(callout('bad', t('第一行必须是列名，至少包含 name 和 email')))
           run.disabled = true
+          run.textContent = t('导入')
+          pendingDemotions = []
           return
         }
         const body = rows.slice(1)
-        const rowIssue = (row) => {
-          if ((row[col('name')] ?? '').trim() === '') return t('缺少姓名')
-          if (!EMAIL_RE.test((row[col('email')] ?? '').trim())) return t('邮箱无效')
-          if (!['', 'member', 'admin', 'auditor'].includes((row[col('role')] ?? '').trim().toLowerCase())) return t('角色无效')
-          return ''
+        const simulated = new Map(Array.from(existingMap.entries(), ([email, info]) => [email, { ...info }]))
+        const badRows = []
+        const addRows = []
+        const updateRows = []
+        const unchangedRows = []
+        for (const [index, row] of body.entries()) {
+          const rowNum = index + 2
+          const name = (row[col('name')] ?? '').trim()
+          const rawEmail = (row[col('email')] ?? '').trim()
+          const email = rawEmail.toLowerCase()
+          const rawDept = col('department') >= 0 ? (row[col('department')] ?? '').trim() : ''
+          const rawRole = col('role') >= 0 ? (row[col('role')] ?? '').trim().toLowerCase() : ''
+          let issue = ''
+          if (!EMAIL_RE.test(email)) issue = t('邮箱无效')
+          else if (rawRole !== '' && !['member', 'admin', 'auditor'].includes(rawRole)) issue = t('角色无效')
+          else if (!simulated.has(email) && name === '') issue = t('缺少姓名')
+          if (issue !== '') {
+            badRows.push({ rowNum, name, email: rawEmail, department: rawDept, role: rawRole, issue })
+            continue
+          }
+          const existing = simulated.get(email)
+          if (existing === undefined) {
+            const role = rawRole || 'member'
+            simulated.set(email, { name, role, department: rawDept, source: null })
+            addRows.push({ rowNum, name, email: rawEmail, department: rawDept, role })
+            continue
+          }
+          const changes = []
+          if (existing.source === null) {
+            if (name !== '' && name !== existing.name) {
+              changes.push(tf('姓名：{from} → {to}', { from: existing.name, to: name }))
+              existing.name = name
+            }
+            if (rawDept !== '' && rawDept !== existing.department) {
+              changes.push(tf('部门：{from} → {to}', { from: existing.department || '—', to: rawDept }))
+              existing.department = rawDept
+            }
+          }
+          let demotesAdmin = false
+          if (rawRole !== '' && rawRole !== existing.role) {
+            if (existing.role === 'admin' && rawRole !== 'admin') demotesAdmin = true
+            changes.push(tf('角色：{from} → {to}', { from: ROLE_LABEL[existing.role] ?? existing.role, to: ROLE_LABEL[rawRole] ?? rawRole }))
+            existing.role = rawRole
+          }
+          if (changes.length > 0) {
+            updateRows.push({ rowNum, name: existing.name, email: rawEmail, changes, demotesAdmin })
+          } else {
+            unchangedRows.push({ rowNum, name: existing.name, email: rawEmail })
+          }
         }
-        const bad = body.filter(row => rowIssue(row) !== '').length
-        run.disabled = body.length === bad
-        run.textContent = tf('导入 {n} 人', { n: body.length - bad })
-        preview.replaceChildren(
-          bad > 0 ? callout('warn', tf('{n} 行格式有误，将自动跳过', { n: bad })) : callout('info', tf('共 {n} 行，已存在的邮箱将更新姓名、部门和角色', { n: body.length })),
-          table([
-            { label: t('姓名'), cell: row => row[col('name')] ?? '' },
-            { label: t('邮箱'), cell: row => row[col('email')] ?? '' },
-            { label: t('部门'), cell: row => (col('department') >= 0 ? row[col('department')] : '') || '—' },
-            { label: t('角色'), cell: row => ROLE_LABEL[(row[col('role')] ?? '').trim().toLowerCase() || 'member'] ?? row[col('role')] },
-            { label: '', cell: row => { const issue = rowIssue(row); return issue ? badge(issue, 'bad') : '' } },
-          ], body.slice(0, 50)))
+        pendingDemotions = updateRows.filter(item => item.demotesAdmin)
+        const actionTotal = addRows.length + updateRows.length
+        run.disabled = actionTotal === 0
+        if (addRows.length > 0 && updateRows.length > 0) run.textContent = tf('新增 {add} 人，更新 {update} 人', { add: addRows.length, update: updateRows.length })
+        else if (addRows.length > 0) run.textContent = tf('新增 {n} 人', { n: addRows.length })
+        else if (updateRows.length > 0) run.textContent = tf('更新 {n} 人', { n: updateRows.length })
+        else run.textContent = t('导入')
+
+        const children = []
+        if (badRows.length > 0) children.push(callout('warn', tf('{n} 行格式有误，将自动跳过', { n: badRows.length })))
+        if (pendingDemotions.length > 0) {
+          children.push(callout('warn', tf('将降级 {n} 位管理员：{names}（提交时需二次确认）', {
+            n: pendingDemotions.length,
+            names: pendingDemotions.map(item => item.name).join('、'),
+          })))
+        }
+        children.push(callout('info', tf('共 {total} 行：新增 {add} 人，更新 {update} 人，无变更 {same} 人（已有成员的空列保持原值）', {
+          total: body.length, add: addRows.length, update: updateRows.length, same: unchangedRows.length,
+        })))
+
+        if (badRows.length > 0) {
+          children.push(h('h4', {}, tf('以下 {n} 行格式有误（将跳过）', { n: badRows.length })))
+          children.push(table([
+            { label: t('行号'), className: 'num', cell: item => String(item.rowNum) },
+            { label: t('姓名'), cell: item => item.name || '—' },
+            { label: t('邮箱'), cell: item => item.email || '—' },
+            { label: t('问题'), cell: item => badge(item.issue, 'bad') },
+          ], badRows))
+        }
+        if (updateRows.length > 0) {
+          children.push(h('h4', {}, tf('将更新 {n} 位已有成员', { n: updateRows.length })))
+          children.push(table([
+            { label: t('行号'), className: 'num', cell: item => String(item.rowNum) },
+            { label: t('成员'), cell: item => h('div', {}, h('div', { class: 'cell-title' }, item.name), h('div', { class: 'cell-sub' }, item.email)) },
+            { label: t('变更内容'), className: 'wrap', cell: item => h('div', { class: 'title-line' }, item.changes.join('；'), item.demotesAdmin && badge(t('降级管理员'), 'warn')) },
+          ], updateRows))
+        }
+        if (addRows.length > 0) {
+          children.push(h('h4', {}, tf('将新增 {n} 位成员', { n: addRows.length })))
+          children.push(table([
+            { label: t('行号'), className: 'num', cell: item => String(item.rowNum) },
+            { label: t('姓名'), cell: item => item.name },
+            { label: t('邮箱'), cell: item => item.email },
+            { label: t('部门'), cell: item => item.department || '—' },
+            { label: t('角色'), cell: item => ROLE_LABEL[item.role] ?? item.role },
+          ], addRows.slice(0, 50)))
+          if (addRows.length > 50) {
+            children.push(h('p', { class: 'muted' }, tf('另有 {n} 行新增未展开', { n: addRows.length - 50 })))
+          }
+        }
+        preview.replaceChildren(...children)
       }
       text.addEventListener('input', check)
       file.addEventListener('change', async () => { text.value = await file.files[0].text(); check() })
       return {
         body: [
-          h('p', { class: 'muted' }, t('首行为列名（name, email, department, role），部门以 / 分级并自动创建，role 默认 member')),
+          h('p', { class: 'muted' }, t('首行为列名（name, email, department, role），部门以 / 分级并自动创建；已有成员仅更新非空列，留空保持原值，新成员 role 默认 member')),
           h('div', { class: 'inline-add' },
             button(t('选择 CSV 文件'), { iconName: 'upload', onclick: () => file.click() }),
             button(t('下载 CSV 模板'), { kind: 'ghost', iconName: 'download', onclick: downloadTemplate }),
