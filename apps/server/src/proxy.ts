@@ -219,9 +219,9 @@ export function installProxy(router: Router, store: Store, config: ServerConfig,
         try {
           for await (const chunk of Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream<Uint8Array>)) {
             ttftMs ??= Date.now() - startedAt
+            tail = (tail + Buffer.from(chunk as Uint8Array).toString('utf8')).slice(-24_000)
             // A reader slower than the upstream holds the upstream back instead of growing our buffer.
             if (!ctx.res.write(chunk)) await new Promise<void>((resolve) => { ctx.res.once('drain', resolve); ctx.res.once('close', resolve) })
-            tail = (tail + Buffer.from(chunk as Uint8Array).toString('utf8')).slice(-24_000)
           }
         } catch {
           // The person cancelled or the upstream dropped; nothing more to send.
@@ -230,9 +230,10 @@ export function installProxy(router: Router, store: Store, config: ServerConfig,
       }
       const reply = readReply(tail, type)
       const tokens = tokensFrom(reply.usage)
-      const ok = upstream.ok && !cut
+      const interrupted = cut && !reply.done
+      const ok = upstream.ok && !interrupted
       await recorded({
-        ...record, status: ok ? 'ok' : 'error', httpStatus: upstream.status, error: ok ? null : cut ? 'stream_interrupted' : reply.error ?? 'upstream_' + String(upstream.status),
+        ...record, status: ok ? 'ok' : 'error', httpStatus: upstream.status, error: ok ? null : interrupted ? 'stream_interrupted' : reply.error ?? 'upstream_' + String(upstream.status),
         servedModel: reply.model ?? null, stopReason: reply.stop ?? null, tokens, costMicros: entry === undefined ? null : costOf(tokens, {
           input: entry.prices.input === null ? null : Math.round(entry.prices.input * 1_000_000),
           output: entry.prices.output === null ? null : Math.round(entry.prices.output * 1_000_000),
@@ -242,13 +243,13 @@ export function installProxy(router: Router, store: Store, config: ServerConfig,
       })
       if (ok) await countDaily(found.id, tokens.input + tokens.cacheRead, tokens.output).catch(() => undefined)
       // Ended only after the request is recorded, so the next request already sees it against the limits.
-      ctx.res.end()
+      if (!ctx.res.writableEnded) ctx.res.end()
     }
   }
 }
 
-/** Usage, served model, end reason and error type from a JSON body or the last SSE events that carry them. */
-function readReply(tail: string, type: string): { usage?: Record<string, unknown>; model?: string; stop?: string; error?: string } {
+/** Usage, served model, end reason, error type and SSE completion from a JSON body or the last SSE events that carry them. */
+function readReply(tail: string, type: string): { usage?: Record<string, unknown>; model?: string; stop?: string; error?: string; done: boolean } {
   const out: { usage?: Record<string, unknown>; model?: string; stop?: string; error?: string } = {}
   const take = (value: unknown): void => {
     const record = value as { usage?: unknown; model?: unknown; choices?: Array<{ finish_reason?: unknown }>; response?: { usage?: unknown; model?: unknown; status?: unknown }; error?: { type?: unknown; code?: unknown } } | null
@@ -264,11 +265,29 @@ function readReply(tail: string, type: string): { usage?: Record<string, unknown
   }
   if (!type.includes('event-stream')) {
     try { take(JSON.parse(tail)) } catch { /* not JSON */ }
-    return out
+    return { ...out, done: false }
   }
-  const events = tail.split('\n').filter(line => line.startsWith('data:') && line.trim() !== 'data: [DONE]').reverse()
-  for (const line of events) {
-    try { take(JSON.parse(line.slice(5).trim())) } catch { /* a partial line at the start of the tail */ }
+  let done = false
+  const events: string[] = []
+  for (const rawLine of tail.split('\n')) {
+    const trimmed = rawLine.trim()
+    if (!trimmed.startsWith('data:')) continue
+    const data = trimmed.slice(5).trim()
+    if (data === '[DONE]') {
+      done = true
+      continue
+    }
+    if (data !== '') events.push(data)
   }
-  return out
+  for (const data of events.reverse()) {
+    try {
+      const parsed = JSON.parse(data) as unknown
+      take(parsed)
+      if (!done && parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+        && (parsed as { type?: unknown }).type === 'response.completed') {
+        done = true
+      }
+    } catch { /* a partial line at the start of the tail */ }
+  }
+  return { ...out, done }
 }
