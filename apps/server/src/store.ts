@@ -33,7 +33,7 @@ export interface Department { id: string; parent_id: string | null; name: string
 
 const USER_COLUMNS = 'id, name, email, role, status, department_id, source, disabled_by'
 
-export interface Profile { id: string; name: string; description: string | null; current_version: number; updated_at: number }
+export interface Profile { id: string; name: string; description: string | null; current_version: number; updated_at: number; archived_at: number | null }
 
 export interface Binding { id: string; profile_id: string; target_type: 'tenant' | 'department' | 'user'; target_id: string; priority: number }
 
@@ -186,9 +186,10 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   // ---- profiles ----
 
   /** The list always carries the current spec: console list pages need every profile's content, and one join beats one request per profile. */
-  async function profiles(): Promise<Array<Profile & { spec: ProfileSpec }>> {
+  async function profiles(options: { includeArchived?: boolean } = {}): Promise<Array<Profile & { spec: ProfileSpec }>> {
+    const clause = options.includeArchived === true ? '' : ' AND p.archived_at IS NULL'
     const rows = await db.all<Profile & { spec: string }>(
-      'SELECT p.id, p.name, p.description, p.current_version, p.updated_at, v.spec FROM profiles p JOIN profile_versions v ON v.tenant_id = p.tenant_id AND v.profile_id = p.id AND v.version = p.current_version WHERE p.tenant_id = $1 ORDER BY p.name', [tenantId])
+      'SELECT p.id, p.name, p.description, p.current_version, p.updated_at, p.archived_at, v.spec FROM profiles p JOIN profile_versions v ON v.tenant_id = p.tenant_id AND v.profile_id = p.id AND v.version = p.current_version WHERE p.tenant_id = $1' + clause + ' ORDER BY p.name', [tenantId])
     return rows.map(({ spec, ...row }) => ({ ...row, spec: JSON.parse(spec) as ProfileSpec }))
   }
 
@@ -211,7 +212,7 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   }
 
   async function profile(id: string): Promise<Profile | undefined> {
-    return db.get<Profile>('SELECT id, name, description, current_version, updated_at FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+    return db.get<Profile>('SELECT id, name, description, current_version, updated_at, archived_at FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
   }
 
   async function profileVersions(id: string): Promise<Array<{ version: number; spec: ProfileSpec; note: string | null; created_by: string | null; created_at: number }>> {
@@ -224,9 +225,10 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   async function updateProfile(id: string, input: { spec: unknown; note?: string; name?: string; description?: string }, actor: string): Promise<Profile> {
     const spec = checkSpec(input.spec)
     await db.transaction(async (tx) => {
-      const current = await tx.get<{ current_version: number; name: string; description: string | null }>(
-        'SELECT current_version, name, description FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+      const current = await tx.get<{ current_version: number; name: string; description: string | null; archived_at: number | null }>(
+        'SELECT current_version, name, description, archived_at FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
       if (current === undefined) throw new HttpError(404, 'profile_not_found')
+      if (current.archived_at !== null) throw new HttpError(409, 'profile_archived', 'profile is archived')
       const version = current.current_version + 1
       const now = Date.now()
       await tx.run('INSERT INTO profile_versions (tenant_id, profile_id, version, spec, note, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)', [tenantId, id, version, JSON.stringify(spec), input.note ?? null, actor, now])
@@ -237,9 +239,43 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     return (await profile(id)) as Profile
   }
 
+  async function archiveProfile(id: string): Promise<Profile> {
+    let changed = false
+    await db.transaction(async (tx) => {
+      const current = await tx.get<{ archived_at: number | null }>('SELECT archived_at FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+      if (current === undefined) throw new HttpError(404, 'profile_not_found')
+      if (current.archived_at !== null) return
+      const bound = await tx.get<{ n: number }>('SELECT COUNT(*) AS n FROM profile_bindings WHERE tenant_id = $1 AND profile_id = $2', [tenantId, id])
+      if (Number(bound?.n ?? 0) > 0) throw new HttpError(409, 'profile_in_use', 'profile still has active bindings')
+      const now = Date.now()
+      await tx.run('UPDATE profiles SET archived_at = $1, updated_at = $1 WHERE tenant_id = $2 AND id = $3', [now, tenantId, id])
+      changed = true
+    })
+    if (changed) await bumpRevision()
+    return (await profile(id)) as Profile
+  }
+
+  async function restoreProfile(id: string): Promise<Profile> {
+    let changed = false
+    await db.transaction(async (tx) => {
+      const current = await tx.get<{ name: string; archived_at: number | null }>('SELECT name, archived_at FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+      if (current === undefined) throw new HttpError(404, 'profile_not_found')
+      if (current.archived_at === null) return
+      const targetName = current.name.trim().toLowerCase()
+      const siblings = await tx.all<{ id: string; name: string }>('SELECT id, name FROM profiles WHERE tenant_id = $1 AND id <> $2 AND archived_at IS NULL', [tenantId, id])
+      if (siblings.some(row => row.name.trim().toLowerCase() === targetName)) {
+        throw new HttpError(409, 'profile_name_taken', 'another active profile already uses this name')
+      }
+      await tx.run('UPDATE profiles SET archived_at = NULL, updated_at = $1 WHERE tenant_id = $2 AND id = $3', [Date.now(), tenantId, id])
+      changed = true
+    })
+    if (changed) await bumpRevision()
+    return (await profile(id)) as Profile
+  }
+
   async function currentSpec(id: string): Promise<{ version: number; spec: ProfileSpec } | undefined> {
     const row = await db.get<{ version: number; spec: string }>(
-      'SELECT v.version AS version, v.spec AS spec FROM profiles p JOIN profile_versions v ON v.profile_id = p.id AND v.version = p.current_version WHERE p.tenant_id = $1 AND p.id = $2',
+      'SELECT v.version AS version, v.spec AS spec FROM profiles p JOIN profile_versions v ON v.profile_id = p.id AND v.version = p.current_version WHERE p.tenant_id = $1 AND p.id = $2 AND p.archived_at IS NULL',
       [tenantId, id])
     return row === undefined ? undefined : { version: row.version, spec: JSON.parse(row.spec) as ProfileSpec }
   }
@@ -249,7 +285,9 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   }
 
   async function bind(input: { profileId: string; targetType: Binding['target_type']; targetId: string; priority?: number }): Promise<Binding> {
-    if ((await profile(input.profileId)) === undefined) throw new HttpError(404, 'profile_not_found')
+    const target = await profile(input.profileId)
+    if (target === undefined) throw new HttpError(404, 'profile_not_found')
+    if (target.archived_at !== null) throw new HttpError(409, 'profile_archived', 'profile is archived')
     if (!['tenant', 'department', 'user'].includes(input.targetType)) throw new HttpError(400, 'invalid_target_type')
     const id = newId('bnd')
     await db.run('INSERT INTO profile_bindings (id, tenant_id, profile_id, target_type, target_id, priority, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)',
@@ -287,7 +325,7 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     db, tenantId, audit, bumpRevision, ensureTenant, updateTenantName, tenant, signingKey, publicKeys,
     users, user, userByEmail, userByIdentity, linkIdentity, createUser, updateUser,
     departments, createDepartment, departmentByPath,
-    profiles, profile, profileVersions, createProfile, updateProfile, bindings, bind, unbind, profilesFor,
+    profiles, profile, profileVersions, createProfile, updateProfile, archiveProfile, restoreProfile, bindings, bind, unbind, profilesFor,
   }
 }
 

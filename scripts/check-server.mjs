@@ -280,6 +280,29 @@ try {
   assert.equal((await admin('GET', '/admin/api/profiles/' + financeProfile.id)).body.versions.length, 3)
   const preview = (await admin('GET', '/admin/api/users/' + alice.id + '/desired-state')).body
   assert.equal(preview.credentials.DSH_ORG_GATEWAY_KEY, '••••••', 'previews never show keys')
+
+  // ---- profile archive and restore (FIX-011) ----
+  const tempProfile = (await admin('POST', '/admin/api/profiles', { name: 'Temp Archive', spec: { tools: { deny: ['bash'] } } })).body
+  const tempBinding = (await admin('POST', '/admin/api/bindings', { profileId: tempProfile.id, targetType: 'tenant' })).body
+  const archiveBusy = await admin('POST', '/admin/api/profiles/' + tempProfile.id + '/archive', {})
+  assert.deepEqual([archiveBusy.status, archiveBusy.body.error], [409, 'profile_in_use'], 'FIX-011: bound profile cannot be archived')
+  await admin('DELETE', '/admin/api/bindings/' + tempBinding.id)
+  const archivedRes = await admin('POST', '/admin/api/profiles/' + tempProfile.id + '/archive', {})
+  assert.equal(archivedRes.status, 200)
+  assert.ok(archivedRes.body.archived_at > 0)
+  assert.equal((await admin('GET', '/admin/api/profiles')).body.some(p => p.id === tempProfile.id), false, 'FIX-011: archived profile is hidden from default list')
+  assert.ok((await admin('GET', '/admin/api/profiles?includeArchived=1')).body.find(p => p.id === tempProfile.id)?.archived_at > 0, 'FIX-011: archived profile is returned with includeArchived=1')
+  assert.deepEqual([
+    (await admin('PUT', '/admin/api/profiles/' + tempProfile.id, { spec: {} })).status,
+    (await admin('POST', '/admin/api/bindings', { profileId: tempProfile.id, targetType: 'tenant' })).status,
+  ], [409, 409], 'FIX-011: archived profile rejects edits and bindings')
+  const restoredRes = await admin('POST', '/admin/api/profiles/' + tempProfile.id + '/restore', {})
+  assert.equal(restoredRes.status, 200)
+  assert.equal(restoredRes.body.archived_at, null)
+  assert.equal((await admin('GET', '/admin/api/profiles')).body.some(p => p.id === tempProfile.id), true, 'FIX-011: restored profile returns to default list')
+  assert.equal((await admin('GET', '/admin/api/profiles/' + tempProfile.id)).body.versions.length, 1, 'restored profile keeps history')
+  await admin('POST', '/admin/api/profiles/' + tempProfile.id + '/archive', {})
+
   console.log('✓ edits bump the revision; rollback is a new version; previews mask credentials')
 
   // ---- up to date is decided per device ----

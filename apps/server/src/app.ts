@@ -657,7 +657,10 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, department)
   })
 
-  router.get('/admin/api/profiles', async (ctx) => { await admin(ctx, false); sendJson(ctx.res, 200, await store.profiles()) })
+  router.get('/admin/api/profiles', async (ctx) => {
+    await admin(ctx, false)
+    sendJson(ctx.res, 200, await store.profiles({ includeArchived: ctx.url.searchParams.get('includeArchived') === '1' }))
+  })
   router.post('/admin/api/profiles', async (ctx) => {
     const me = await admin(ctx)
     const body = await readJson(ctx.req) as { name?: unknown; description?: unknown; spec?: unknown }
@@ -690,6 +693,18 @@ export async function createApp(options: AppOptions): Promise<App> {
     if (target === undefined) throw new HttpError(404, 'version_not_found')
     const profile = await store.updateProfile(ctx.params['id'] ?? '', { spec: target.spec, note: 'rollback to v' + String(target.version) }, me.id)
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'profile.rolled-back', target: profile.id, detail: { to: target.version, version: profile.current_version } })
+    sendJson(ctx.res, 200, profile)
+  })
+  router.post('/admin/api/profiles/:id/archive', async (ctx) => {
+    const me = await admin(ctx)
+    const profile = await store.archiveProfile(ctx.params['id'] ?? '')
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'profile.archived', target: profile.id, detail: { name: profile.name } })
+    sendJson(ctx.res, 200, profile)
+  })
+  router.post('/admin/api/profiles/:id/restore', async (ctx) => {
+    const me = await admin(ctx)
+    const profile = await store.restoreProfile(ctx.params['id'] ?? '')
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'profile.restored', target: profile.id, detail: { name: profile.name } })
     sendJson(ctx.res, 200, profile)
   })
   router.post('/admin/api/profiles/validate', async (ctx) => {
