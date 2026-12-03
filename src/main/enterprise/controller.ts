@@ -91,6 +91,8 @@ export interface EnterpriseStatus {
   joinable?: boolean
   /** The person joined this organisation themselves; leaving returns the client to personal use. */
   joined?: boolean
+  /** Summary of cached company policy (models and denied tools). */
+  policy?: { models: string[]; defaultModel?: string; deniedTools: string[] }
 }
 
 export type JoinResult =
@@ -618,12 +620,36 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     return fixed
   }
 
+  function summarizePolicy(state: DesiredState | undefined): EnterpriseStatus['policy'] {
+    if (state === undefined) return undefined
+    const models: string[] = []
+    let defaultModel: string | undefined
+    if (state.models !== undefined) {
+      for (const [providerKey, route] of Object.entries(state.models.providers)) {
+        for (const model of route.models) {
+          const label = typeof model.name === 'string' && model.name !== '' ? model.name : model.id
+          if (!models.includes(label)) models.push(label)
+          if (state.models.default !== undefined && state.models.default.provider === providerKey && state.models.default.model === model.id) {
+            defaultModel = label
+          }
+        }
+      }
+      if (state.models.default !== undefined && defaultModel === undefined) defaultModel = state.models.default.model
+    }
+    return {
+      models,
+      ...defaultModel !== undefined && { defaultModel },
+      deniedTools: [...(state.tools?.deny ?? [])],
+    }
+  }
+
   function status(): EnterpriseStatus {
     if (personalChosen) return { mode: 'personal', problems: [], ...personalOption() !== undefined && { available: personalOption() }, ...joined && { joined: true } }
     if (source.kind === 'personal') return { mode: 'personal', problems: [], joinable: true }
     const cached = readCache()
     const organization = source.kind === 'server' ? source.enrollment.organization.name
       : source.kind === 'file' ? source.state.organization.name : undefined
+    const policy = summarizePolicy(cached?.state)
     return {
       mode: source.kind,
       ...organization !== undefined && { organization },
@@ -637,6 +663,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       ...source.kind === 'file' && { managedFile: join(source.dir, 'managed.json') },
       ...personalAllowed && { personalAllowed: true },
       ...joined && { joined: true },
+      ...policy !== undefined && { policy },
       ...cached?.state.updates !== undefined && { updates: {
         feedManaged: cached.state.updates.feedUrl !== undefined,
         ...cached.state.updates.autoCheck !== undefined && { autoCheck: cached.state.updates.autoCheck },
