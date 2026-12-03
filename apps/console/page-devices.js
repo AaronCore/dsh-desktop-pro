@@ -5,6 +5,12 @@ import { absolute, badge, busy, button, callout, confirmAction, empty, h, icon, 
 
 const OS = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
 
+function formatProfiles(device) {
+  if (device.status !== 'active' || device.mode === 'personal') return ''
+  if (!Array.isArray(device.profiles) || device.profiles.length === 0) return ''
+  return device.profiles.map(p => `${p.name} v${p.version}`).join('、')
+}
+
 export async function render(ctx) {
   const [devices, users] = await Promise.all([api('GET', '/admin/api/devices'), api('GET', '/admin/api/users').catch(() => [])])
   const userName = new Map(users.map(user => [user.id, user.name]))
@@ -28,7 +34,12 @@ export async function render(ctx) {
       { label: t('设备'), cell: device => h('div', {}, h('div', { class: 'cell-title' }, device.hostname || t('未命名设备')), h('div', { class: 'cell-sub' }, (OS[device.platform] ?? device.platform) + ' ' + device.arch)) },
       { label: t('成员'), cell: device => h('a', { href: '#/members/' + device.user_id }, device.user_name ?? device.user_id) },
       { label: t('配置'), cell: device => { const state = DEVICE_STATE[deviceState(device)]; return badge(state.label, state.tone) } },
-      { label: t('已用版本'), cell: device => h('span', { class: 'num', title: device.applied_revision === null ? '' : 'r' + device.applied_revision }, device.applied_revision === null ? '—' : tf('版本 {n}', { n: device.applied_revision })) },
+      { label: t('配置修订'), cell: device => {
+        const profileText = formatProfiles(device)
+        return h('div', {},
+          h('span', { class: 'num', title: device.applied_revision === null ? '' : 'r' + device.applied_revision }, device.applied_revision === null ? '—' : 'r' + device.applied_revision),
+          profileText !== '' && h('div', { class: 'cell-sub cell-profiles', title: profileText }, profileText))
+      } },
       { label: t('客户端'), cell: device => h('span', { class: 'num' }, device.client_version || '—') },
       { label: t('最后在线'), cell: device => timeCell(device.last_seen_at) },
     ], rows, {
@@ -78,13 +89,20 @@ function deviceDrawer(ctx, device, revision) {
           await busy(revoke, async () => { await api('POST', '/admin/api/devices/' + device.id + '/revoke'); toast(t('已吊销')); close(true); ctx.refresh() })
         } })
         : null
+      const profileText = formatProfiles(device)
+      const profileDisplay = profileText === ''
+        ? '—'
+        : device.in_sync === true
+          ? profileText
+          : profileText + t('（待同步）')
       return {
         body: [
           device.applied_problems?.length > 0 && callout('bad', device.applied_problems.join('；')),
           h('dl', { class: 'props' },
             h('dt', {}, t('配置')), h('dd', {}, badge(state.label, state.tone)),
-            h('dt', {}, t('已用版本')), h('dd', { class: 'num' }, device.applied_revision === null ? t('尚未上报') : tf('版本 {applied}（最新 {current}）', { applied: device.applied_revision, current: revision })),
-            h('dt', {}, t('最近拉取')), h('dd', { class: 'num' }, device.served_revision === null ? '—' : tf('版本 {n}', { n: device.served_revision })),
+            h('dt', {}, t('配置修订')), h('dd', { class: 'num' }, device.applied_revision === null ? t('尚未上报') : tf('r{applied}（组织最新 r{current}）', { applied: device.applied_revision, current: revision })),
+            h('dt', {}, t('已分配场景包')), h('dd', {}, profileDisplay),
+            h('dt', {}, t('最近拉取')), h('dd', { class: 'num' }, device.served_revision === null ? '—' : 'r' + device.served_revision),
             h('dt', {}, t('上报时间')), h('dd', {}, absolute(device.applied_at)),
             h('dt', {}, t('成员')), h('dd', {}, h('a', { href: '#/members/' + device.user_id, onclick: () => close() }, device.user_name ?? device.user_id)),
             h('dt', {}, t('系统')), h('dd', {}, (OS[device.platform] ?? device.platform) + ' ' + device.arch),

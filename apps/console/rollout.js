@@ -42,7 +42,7 @@ export function rolloutPanel(devices, revision, { compact = false, caption } = {
     !compact && h('div', { class: 'rollout-top' },
       h('div', { class: 'rollout-figure' }, percent, h('small', {}, '%')),
       h('div', { class: 'rollout-caption' }, caption ?? tf('{n} / {total} 台设备已生效', { n: counts.current, total })),
-      h('div', { class: 'rollout-revision', title: 'r' + revision }, h('span', {}, t('配置版本')), h('b', {}, String(revision)))),
+      h('div', { class: 'rollout-revision', title: 'r' + revision }, h('span', {}, t('配置修订')), h('b', {}, 'r' + revision))),
     compact && h('div', { class: 'muted' }, caption ?? tf('已生效 {n} / {total} 台', { n: counts.current, total })),
     bar, legend)
 }

@@ -183,6 +183,7 @@ dialog table.data td.right:last-child { background: var(--dsw-alias-bg-layer-2);
 }
 .cell-title { font-weight: 500; color: var(--dsw-alias-label-primary); line-height: 22px; }
 .cell-sub { font-size: 13px; line-height: 20px; color: var(--console-ink-secondary); }
+.cell-profiles { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .row-actions { display: flex; gap: 4px; justify-content: flex-end; align-items: center; }
 .row-chevron { color: var(--console-ink-muted); display: inline-flex; align-items: center; }
 

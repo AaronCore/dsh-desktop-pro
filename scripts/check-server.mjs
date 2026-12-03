@@ -281,6 +281,7 @@ try {
   await session.reportStatus({ revision: state.revision, result: 'partial', problems: ['could not install dsh-im@1.2.3'], clientVersion: '1.0.0', appliedAt: new Date().toISOString() })
   const device = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === session.deviceId())
   assert.deepEqual([device.applied_revision, device.applied_result, device.applied_problems[0]], [state.revision, 'partial', 'could not install dsh-im@1.2.3'])
+  assert.deepEqual(device.profiles, [{ id: company.id, name: 'Company', version: 1 }, { id: financeProfile.id, name: 'Finance', version: 1 }], 'FIX-032: devices endpoint includes active profile versions')
   await session.sendAudit([{ at: new Date().toISOString(), action: 'tool.denied', target: 'bash' }])
   console.log('✓ status reports and client audit events reach the console')
 
@@ -343,6 +344,8 @@ try {
   assert.equal(await inSync(), true, 'adding someone else moves the revision but does not put this device behind')
   await admin('PUT', '/admin/api/profiles/' + financeProfile.id, { spec: { tools: { deny: ['web_search'] } }, note: 'finance only' })
   assert.equal(await inSync(), false, 'a change to its own configuration does')
+  const updatedDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === session.deviceId())
+  assert.deepEqual(updatedDevice.profiles, [{ id: company.id, name: 'Company', version: 1 }, { id: financeProfile.id, name: 'Finance', version: 4 }], 'devices endpoint reflects latest profile versions even before device syncs')
   console.log('✓ a device is up to date when it holds what its person should have, whatever else changed')
 
   // ---- console writes come from the console's own pages ----
@@ -413,8 +416,15 @@ try {
 
   // ---- off-boarding and device revocation ----
   const bobSession = client('bob@acme.example', enrollment.value, 'bob')
-  const bobDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === bobSession.deviceId())
+  await bobSession.sendAudit([{ at: new Date().toISOString(), action: 'mode.personal' }])
+  const bobPersonalDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === bobSession.deviceId())
+  assert.equal(bobPersonalDevice.mode, 'personal')
+  assert.deepEqual(bobPersonalDevice.profiles, [], 'personal-mode devices return empty profiles')
+  const bobDevice = bobPersonalDevice
   await admin('POST', '/admin/api/devices/' + bobDevice.id + '/revoke')
+  const bobRevokedDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === bobDevice.id)
+  assert.equal(bobRevokedDevice.status, 'revoked')
+  assert.deepEqual(bobRevokedDevice.profiles, [], 'revoked devices return empty profiles')
   await assert.rejects(bobSession.fetchDesiredState(), error => error instanceof SessionError && error.kind === 'device-revoked')
 
   await admin('PATCH', '/admin/api/users/' + alice.id, { status: 'disabled' })

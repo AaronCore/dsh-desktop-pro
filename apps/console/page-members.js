@@ -873,7 +873,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
       body: table([
         { label: t('设备'), cell: device => h('div', {}, h('div', { class: 'cell-title' }, device.hostname || t('未命名设备')), h('div', { class: 'cell-sub' }, platformLabel(device))) },
         { label: t('配置'), cell: device => { const state = DEVICE_STATE[deviceState(device)]; return badge(state.label, state.tone) } },
-        { label: t('版本'), cell: device => h('span', { class: 'num', title: device.applied_revision === null ? '' : 'r' + device.applied_revision }, device.applied_revision === null ? '—' : tf('版本 {n}', { n: device.applied_revision })) },
+        { label: t('配置修订'), cell: device => h('span', { class: 'num', title: device.applied_revision === null ? '' : 'r' + device.applied_revision }, device.applied_revision === null ? '—' : 'r' + device.applied_revision) },
         { label: t('最后在线'), cell: device => timeCell(device.last_seen_at) },
       ], mine, { onRow: () => { location.hash = '#/devices?user=' + encodeURIComponent(id) }, emptyState: empty({ iconName: 'device', title: t('暂无设备') }) }),
     })

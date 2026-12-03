@@ -149,7 +149,7 @@ export function renderSettingsPageScript(chinese: boolean): string {
     + '$("ent-sync").hidden=e.mode!=="server";$("ent-sign-out").hidden=e.mode!=="server";'
     + 'const facts=[];'
     + 'if(e.user)facts.push([' + t('账号', 'Account') + ',e.user]);'
-    + 'if(e.revision!==undefined)facts.push([' + t('配置版本', 'Revision') + ',"r"+e.revision]);'
+    + 'if(e.revision!==undefined)facts.push([' + t('配置修订', 'Config revision') + ',"r"+e.revision]);'
     + 'if(e.mode==="server")facts.push([' + t('上次同步', 'Last sync') + ',ago(e.lastCheckedAt)]);'
     + 'if(e.mode==="file")facts.push([' + t('配置文件', 'File') + ',(e.managedFile||"")+(e.signed?' + t('（已签名）', ' (signed)') + ':"")]);'
     + 'if(e.mode==="invalid")facts.push([' + t('状态', 'Status') + ',' + t('配置无效，客户端不会启动运行时', 'invalid; the runtime will not start') + ']);'

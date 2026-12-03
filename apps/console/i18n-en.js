@@ -2074,4 +2074,8 @@ export const EN = {
   '已禁止已接入设备切换至个人模式，在线设备几秒内同步': 'Personal mode disallowed; online devices sync within seconds.',
   '当前允许员工改用个人模式；若要强制公司设备全程执行企业策略（禁用工具、网关额度），请在此设为禁止，或通过 MDM 下发锁定配置。注：自助加入的员工仍可在客户端主动「离开组织」解除关联。': 'Members can currently switch to personal mode. Disable this to enforce company policies on enrolled devices (self-joined members can still explicitly leave the organisation).',
   '当前已通过组织策略禁止切换至个人模式；在线设备几秒内自动同步锁定。': 'Personal mode is disallowed by organisation policy; online devices lock within seconds.',
+  '配置修订': 'Config revision',
+  '已分配场景包': 'Assigned profiles',
+  '（待同步）': ' (pending sync)',
+  'r{applied}（组织最新 r{current}）': 'r{applied} (org latest r{current})',
 }
