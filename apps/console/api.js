@@ -180,6 +180,7 @@ const ACTIONS = {
   'skill.deleted': t('删除了 Skill'),
   'skill.installed': t('安装了公司 Skill'),
   'skill.removed': t('移除了公司 Skill'),
+  'office-skills.seeded': t('启用了内置办公 Skill 核心包'),
   'mcp.created': t('添加了 MCP 服务'),
   'mcp.updated': t('编辑了 MCP 服务'),
   'mcp.deleted': t('删除了 MCP 服务'),

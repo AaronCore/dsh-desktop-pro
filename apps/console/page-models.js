@@ -516,6 +516,7 @@ function modelDialog(ctx, catalog, model, upstreamId) {
   cachePriceEl.addEventListener('input', (event) => { manualPrice = true; draft.prices.cacheRead = num(event.target.value); clearPriceError() })
   ctxInput.addEventListener('input', (event) => { draft.contextWindow = num(event.target.value); setFieldError(ctxInput, ctxError, '') })
 
+  const pickerButton = h('button', {}, h('selectedcontent'))
   const picker = h('select', { 'aria-label': t('从服务商选择'), disabled: true, onchange: (event) => {
     const picked = event.target.value
     if (picked === '') return
@@ -523,30 +524,30 @@ function modelDialog(ctx, catalog, model, upstreamId) {
     draft.upstreamModel = picked
     upstreamModelInput.value = picked
     applyGuessed(picked)
-  } })
+  } }, pickerButton)
   const pickerHelp = document.createTextNode(t('正在获取服务商模型列表…'))
   let offeredGeneration = 0
   const loadOffered = async () => {
     const generation = ++offeredGeneration
     picker.disabled = true
-    picker.replaceChildren(h('option', { value: '' }, t('正在获取服务商模型列表…')))
+    picker.replaceChildren(pickerButton, h('option', { value: '' }, t('正在获取服务商模型列表…')))
     pickerHelp.data = t('正在获取服务商模型列表…')
     let result
     try {
       result = await api('POST', '/admin/api/catalog/upstreams/' + encodeURIComponent(draft.upstreamId) + '/test')
     } catch (error) {
       if (generation !== offeredGeneration) return
-      picker.replaceChildren(h('option', { value: '' }, t('获取失败，可手动填写')))
+      picker.replaceChildren(pickerButton, h('option', { value: '' }, t('获取失败，可手动填写')))
       pickerHelp.data = error instanceof Error ? error.message : String(error)
       return
     }
     if (generation !== offeredGeneration) return
     if (result.models.length > 0) {
-      picker.replaceChildren(h('option', { value: '' }, t('从服务商提供的模型里选择…')), ...result.models.map(id => h('option', { value: id }, id)))
+      picker.replaceChildren(pickerButton, h('option', { value: '' }, t('从服务商提供的模型里选择…')), ...result.models.map(id => h('option', { value: id }, id)))
       picker.disabled = false
       pickerHelp.data = tf('提供 {n} 个模型，选择后自动填充名称与参考单价', { n: result.models.length })
     } else {
-      picker.replaceChildren(h('option', { value: '' }, t('获取失败，可手动填写')))
+      picker.replaceChildren(pickerButton, h('option', { value: '' }, t('获取失败，可手动填写')))
       pickerHelp.data = result.ok ? t('服务商未返回模型列表，请手动填写') : tf('无法连接服务商（{reason}），请手动填写', { reason: result.error ?? 'HTTP ' + String(result.status) })
     }
   }

@@ -42,8 +42,8 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     await appendAudit(db, tenantId, input)
   }
 
-  async function bumpRevision(): Promise<void> {
-    await db.run('UPDATE tenants SET config_revision = config_revision + 1 WHERE id = $1', [tenantId])
+  async function bumpRevision(inner: Db = db): Promise<void> {
+    await inner.run('UPDATE tenants SET config_revision = config_revision + 1 WHERE id = $1', [tenantId])
   }
 
   async function ensureTenant(name: string): Promise<void> {

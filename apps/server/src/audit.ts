@@ -46,25 +46,33 @@ function eventHash(tenantId: string, event: Omit<StoredEvent, 'hash'>): string {
   }))
 }
 
+async function writeAudit(db: Db, tenantId: string, input: AuditInput): Promise<void> {
+  const tip = await db.get<{ seq: number; hash: string }>(
+    'SELECT seq, hash FROM audit_events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [tenantId])
+  const event: Omit<StoredEvent, 'hash'> = {
+    seq: (tip?.seq ?? 0) + 1,
+    at: input.at ?? Date.now(),
+    actor_type: input.actorType,
+    actor_id: input.actorId ?? null,
+    action: input.action,
+    target: input.target ?? null,
+    detail: input.detail === undefined ? null : JSON.stringify(input.detail),
+    source: input.source ?? 'server',
+    prev_hash: tip?.hash ?? GENESIS,
+  }
+  await db.run(
+    'INSERT INTO audit_events (seq, tenant_id, at, actor_type, actor_id, action, target, detail, source, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+    [event.seq, tenantId, event.at, event.actor_type, event.actor_id, event.action, event.target, event.detail, event.source, event.prev_hash, eventHash(tenantId, event)],
+  )
+}
+
+export async function appendAuditInTransaction(db: Db, tenantId: string, input: AuditInput): Promise<void> {
+  await writeAudit(db, tenantId, input)
+}
+
 export async function appendAudit(db: Db, tenantId: string, input: AuditInput): Promise<void> {
   await db.transaction(async (tx) => {
-    const tip = await tx.get<{ seq: number; hash: string }>(
-      'SELECT seq, hash FROM audit_events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [tenantId])
-    const event: Omit<StoredEvent, 'hash'> = {
-      seq: (tip?.seq ?? 0) + 1,
-      at: input.at ?? Date.now(),
-      actor_type: input.actorType,
-      actor_id: input.actorId ?? null,
-      action: input.action,
-      target: input.target ?? null,
-      detail: input.detail === undefined ? null : JSON.stringify(input.detail),
-      source: input.source ?? 'server',
-      prev_hash: tip?.hash ?? GENESIS,
-    }
-    await tx.run(
-      'INSERT INTO audit_events (seq, tenant_id, at, actor_type, actor_id, action, target, detail, source, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-      [event.seq, tenantId, event.at, event.actor_type, event.actor_id, event.action, event.target, event.detail, event.source, event.prev_hash, eventHash(tenantId, event)],
-    )
+    await writeAudit(tx, tenantId, input)
   })
 }
 

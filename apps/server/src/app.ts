@@ -12,7 +12,7 @@ import {
   API, checkDeviceProof, DEVICE_ID_HEADER, DEVICE_PROOF_HEADER, DEVICE_PROOF_WINDOW_MS, ENROLLMENT_SCHEMA, keyFingerprint, PROTOCOL_HEADER, PROTOCOL_VERSION,
   validateProfileSpec, type AuditBatch, type DiscoveryResponse, type ManagedMcpServer, type McpListResponse, type QuotaListResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
 } from '@dsh-desktop-pro/protocol'
-import { queryAudit, verifyAudit } from './audit.ts'
+import { appendAuditInTransaction, queryAudit, verifyAudit } from './audit.ts'
 import { createAuth, isLoopbackRedirect, type Auth } from './auth.ts'
 import { messagePage, pageLanguage, signInPage, type MessageAction, type PageLanguage } from './pages.ts'
 import { createComposer, type Composer } from './compose.ts'
@@ -24,11 +24,12 @@ import { createGateway } from './gateway.ts'
 import { createIdentitySources } from './identity/index.ts'
 import { createDirectorySync, type DirectorySync } from './identity/sync.ts'
 import {
-  bearer, cookies, createRouter, HttpError, readForm, readJson, readText, redirect, securityHeaders, sendHtml, sendJson, setCookie, type Context,
+  bearer, cookies, createRouter, HttpError, readForm, readJson, readText, redirect, securityHeaders, sendHtml, sendJson, sendJsonCompressed, setCookie, type Context,
 } from './http.ts'
 import { migrate } from './migrations.ts'
 import { createMarket, MCP_SECRET_MASK, type LibraryMcp, type Market } from './market.ts'
 import { createMetering, localDay, type Metering } from './metering.ts'
+import { OFFICE_SKILLS_CATALOG_VERSION, OFFICE_SKILLS_SOURCE, OFFICE_STARTER_SKILLS, officeCatalogEntries } from './office-catalog.ts'
 import { startRetention } from './retention.ts'
 import { installMcpProxy, MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
@@ -441,7 +442,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     if (served?.served_fingerprint !== fingerprint) {
       await store.audit({ actorType: 'device', actorId: person.id, action: 'desired-state.served', target: deviceId, detail: { revision: signed.payload.revision } })
     }
-    sendJson(ctx.res, 200, signed)
+    await sendJsonCompressed(ctx.req, ctx.res, 200, signed)
   })
 
   /**
@@ -875,7 +876,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const state = await composer.compose(person)
     if (state.credentials !== undefined) state.credentials = Object.fromEntries(Object.keys(state.credentials).map(name => [name, MCP_SECRET_MASK]))
     if (state.mcp !== undefined) state.mcp = state.mcp.map(redactMcpConfig)
-    sendJson(ctx.res, 200, state)
+    await sendJsonCompressed(ctx.req, ctx.res, 200, state)
   })
 
   router.get('/admin/api/devices', async (ctx) => {
@@ -1524,6 +1525,64 @@ export async function createApp(options: AppOptions): Promise<App> {
     await store.bumpRevision()
     await store.audit({ actorType: 'admin', actorId: me.id, action: previous?.status === 'blocked' ? 'market.plugin.unblocked' : 'market.plugin.removed', target: name })
     sendJson(ctx.res, 200, { ok: true })
+  })
+
+  async function officeCatalogPayload() {
+    return {
+      catalogVersion: OFFICE_SKILLS_CATALOG_VERSION,
+      source: OFFICE_SKILLS_SOURCE,
+      skills: officeCatalogEntries(await market.skills()),
+    }
+  }
+
+  router.get('/admin/api/office-skills', async (ctx) => {
+    await admin(ctx, false)
+    sendJson(ctx.res, 200, await officeCatalogPayload())
+  })
+  async function seedOfficeSkills(actor: string): Promise<{ created: string[]; skipped: string[] }> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await db.transaction(async (transaction) => {
+          const txMarket = createMarket(transaction, store.tenantId, config, fetchImpl, sealer)
+          const existing = new Set((await txMarket.skills()).map(item => item.id))
+          const created: string[] = []
+          const skipped: string[] = []
+          for (const item of OFFICE_STARTER_SKILLS) {
+            // Existing IDs are never overwritten: they may be an administrator's own
+            // skill, a deliberate customization, or a previously edited seeded copy.
+            if (existing.has(item.id)) {
+              skipped.push(item.id)
+              continue
+            }
+            const inserted = await txMarket.createSkill(item.id, {
+              title: item.title,
+              description: item.description,
+              distribution: item.distribution,
+              files: item.files,
+            }, actor)
+            if (inserted) created.push(item.id)
+            else skipped.push(item.id)
+          }
+          if (created.length > 0) {
+            await store.bumpRevision(transaction)
+            await appendAuditInTransaction(transaction, store.tenantId, { actorType: 'admin', actorId: actor, action: 'office-skills.seeded', detail: {
+              catalogVersion: OFFICE_SKILLS_CATALOG_VERSION, created, skipped,
+            } })
+          }
+          return { created, skipped }
+        })
+      } catch (error) {
+        const serializationFailure = typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '40001'
+        if (attempt === 1 || !serializationFailure) throw error
+      }
+    }
+    throw new Error('office skill seeding did not complete')
+  }
+
+  router.post('/admin/api/office-skills/seed', async (ctx) => {
+    const me = await admin(ctx)
+    const { created, skipped } = await seedOfficeSkills(me.id)
+    sendJson(ctx.res, 200, { created, skipped, ...(await officeCatalogPayload()) })
   })
 
   router.get('/admin/api/skills', async (ctx) => {

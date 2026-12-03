@@ -230,7 +230,8 @@ select:disabled { color: var(--console-ink-secondary); background-color: var(--d
 @media (pointer: fine) and (forced-colors: none) {
   @supports (appearance: base-select) and selector(select::picker(select)) {
     select, select::picker(select) { appearance: base-select; }
-    select { align-items: center; gap: 8px; background-image: none; padding-inline-end: 10px; }
+    select { align-items: center; gap: 8px; background-image: none; padding-inline-end: 10px; overflow: clip; white-space: nowrap; }
+    select > button > selectedcontent { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     select::picker-icon {
       content: "";
       width: 16px;
@@ -240,7 +241,7 @@ select:disabled { color: var(--console-ink-secondary); background-color: var(--d
       mask: var(--chevron-down) center / contain no-repeat;
     }
     select:open::picker-icon { transform: rotate(180deg); }
-    select::picker(select) {
+    select:open::picker(select) {
       width: max-content;
       min-width: max(anchor-size(width), 160px);
       max-width: min(380px, calc(100vw - 24px));

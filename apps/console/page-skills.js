@@ -2,7 +2,7 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
 import { full } from './format.js'
-import { badge, busy, button, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, setFieldError, timeCell, toast } from './ui.js'
+import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, setFieldError, timeCell, toast } from './ui.js'
 
 export const DISTRIBUTION = {
   profile: { label: t('按场景包下发'), help: t('保存在 Skill 库中，仅下发给引用它的场景包，修改后自动同步') },
@@ -19,7 +19,11 @@ function starter(id, title) {
 }
 
 export async function renderList(ctx) {
-  const [skills, profiles] = await Promise.all([api('GET', '/admin/api/skills'), api('GET', '/admin/api/profiles')])
+  const [skills, profiles, office] = await Promise.all([
+    api('GET', '/admin/api/skills'),
+    api('GET', '/admin/api/profiles'),
+    api('GET', '/admin/api/office-skills'),
+  ])
   const writable = ctx.canWrite()
   const usedIn = new Map()
   for (const profile of profiles) {
@@ -33,11 +37,57 @@ export async function renderList(ctx) {
     }
   }
 
+  const missingOffice = office.skills.filter(item => item.status === 'missing')
+  const customizedOffice = office.skills.filter(item => item.status === 'customized')
+  const officeStatus = {
+    missing: [t('未启用'), 'plain'],
+    installed: [t('已启用'), 'ok'],
+    customized: [t('同名自定义'), 'warn'],
+  }
+  let officePanel = null
+  if (missingOffice.length > 0 || customizedOffice.length > 0) {
+    const seed = missingOffice.length > 0 && writable
+      ? button(tf('启用 {n} 个办公 Skill', { n: missingOffice.length }), { kind: 'primary', iconName: 'plus', onclick: () => busy(seed, async () => {
+        const names = missingOffice.map(item => item.title).join('、')
+        const confirmed = await confirmAction({
+          title: t('启用内置办公安全核心包？'),
+          text: tf('将把 {names} 以「全员下发」写入 Skill 库。已有同名 Skill 会保留，不会被覆盖；在线设备将在下次同步后自动安装。', { names }),
+          confirmLabel: t('启用'),
+          danger: false,
+        })
+        if (!confirmed) return
+        const result = await api('POST', '/admin/api/office-skills/seed')
+        toast(result.created.length > 0
+          ? tf('已启用 {n} 个办公 Skill，在线设备将自动同步', { n: result.created.length })
+          : t('没有可启用的缺失办公 Skill'))
+        ctx.refresh()
+      }) })
+      : null
+    officePanel = panel({
+      title: t('内置办公安全核心包'),
+      description: tf('Anthropic 官方 Word、Excel、PowerPoint、PDF Skill，快照固定到上游提交 {commit} 并随服务端分发；启用时只创建缺失项，不覆盖同名 Skill。Skill 内脚本以文本下发，实际执行仍受场景包工具权限约束。', { commit: office.source.commit.slice(0, 8) }),
+      actions: seed === null ? [] : [seed],
+      body: [
+        customizedOffice.length > 0 && callout('warn', tf('以下同名 Skill 已存在且与内置快照或默认分发设置不同，seed 不会覆盖：{names}', { names: customizedOffice.map(item => item.id).join('、') })),
+        h('div', { class: 'state-grid' }, office.skills.map(item => h('div', { class: 'state-card' },
+          h('div', { class: 'state-card-head' }, item.title, badge(officeStatus[item.status][0], officeStatus[item.status][1])),
+          h('p', { class: 'muted' }, item.description),
+          h('p', { class: 'muted' }, h('span', { class: 'mono' }, item.id), ' · ', tf('{n} 个文件', { n: full(item.fileCount) }),
+            item.currentDistribution !== undefined && item.currentDistribution !== item.distribution && ' · ' + tf('当前：{distribution}', { distribution: DISTRIBUTION[item.currentDistribution]?.label ?? item.currentDistribution })),
+        ))),
+        h('p', { class: 'muted' },
+          h('a', { href: office.source.repository + '/tree/' + office.source.commit, target: '_blank', rel: 'noreferrer' }, t('查看上游快照')),
+          ' · ', tf('许可证：{license}', { license: office.source.license }), ' · ', h('span', { class: 'mono' }, office.catalogVersion)),
+      ],
+    })
+  }
+
   ctx.render([{ label: t('Skill 库') }], [
     pageHead({
       title: t('Skill 库'),
       actions: writable && skills.length > 0 ? [button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } })] : [],
     }),
+    officePanel,
     panel({
       body: cardGrid(skills, skill => resourceCard({
         leading: h('span', { class: 'plugin-icon letter' }, icon('book')),

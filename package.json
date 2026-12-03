@@ -69,7 +69,8 @@
     "check:server": "node scripts/check-server.mjs",
     "check:gateway": "node scripts/check-gateway.mjs",
     "check:mcp-gateway": "node scripts/check-mcp-gateway.mjs",
-    "check:market": "node scripts/check-market.mjs",
+    "check:market": "node scripts/check-market.mjs && node scripts/check-office-catalog.mjs",
+    "check:office-catalog": "node scripts/check-office-catalog.mjs",
     "check:oidc": "node scripts/check-oidc.mjs",
     "check:directory": "node scripts/check-directory.mjs",
     "check:enterprise-file": "node scripts/check-enterprise-file.mjs",
@@ -94,7 +95,7 @@
     "check:browser-admission": "node scripts/check-browser-admission.mjs",
     "check:lifecycle": "node scripts/check-lifecycle-races.cjs && node scripts/check-update-survivor.cjs && node scripts/check-quit-cancellation.cjs",
     "check:console-tokens": "node scripts/check-console-tokens.mjs",
-    "check:console": "node scripts/check-console-logic.mjs"
+    "check:console": "node scripts/check-console-logic.mjs && node scripts/check-console-select.mjs"
   },
   "devDependencies": {
     "@dsh-desktop-pro/protocol": "workspace:*",

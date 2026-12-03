@@ -180,6 +180,7 @@ export function searchBox(placeholder, oninput, value = '') {
 
 export function select(options, value, onchange, label) {
   return h('select', { onchange: (event) => onchange(event.target.value), 'aria-label': label },
+    h('button', {}, h('selectedcontent')),
     options.map(([optionValue, text]) => h('option', { value: optionValue, selected: optionValue === value ? true : null }, text)))
 }
 

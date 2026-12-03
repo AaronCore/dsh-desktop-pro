@@ -592,25 +592,41 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     return (await skills()).find(item => item.id === id)
   }
 
-  async function saveSkill(id: string, input: Record<string, unknown>, actor: string): Promise<{ skill: LibrarySkill; created: boolean; filesChanged: boolean }> {
+  function skillValues(id: string, input: Record<string, unknown>): { title: string; distribution: SkillDistribution; files: Record<string, string>; description: string | null } {
     const title = typeof input['title'] === 'string' && input['title'].trim() !== '' && input['title'].length <= 120 ? input['title'].trim() : undefined
     if (title === undefined) throw new HttpError(400, 'invalid_title')
     const distribution = input['distribution']
     if (!(SKILL_DISTRIBUTIONS as readonly unknown[]).includes(distribution)) throw new HttpError(400, 'invalid_distribution')
     const checked = validateProfileSpec({ skills: [{ name: id, files: input['files'] }] })
     if (!checked.ok) throw new HttpError(400, 'invalid_skill', checked.path.replace('$.skills[0]', 'skill') + ' ' + checked.reason)
-    const files = checked.value.skills?.[0]?.files ?? {}
-    const description = optionalText(input['description'], 'description', 500)
+    return {
+      title,
+      distribution: distribution as SkillDistribution,
+      files: checked.value.skills?.[0]?.files ?? {},
+      description: optionalText(input['description'], 'description', 500),
+    }
+  }
+
+  async function createSkill(id: string, input: Record<string, unknown>, actor: string): Promise<boolean> {
+    const values = skillValues(id, input)
+    const now = Date.now()
+    const inserted = await db.run('INSERT INTO market_skills (tenant_id, id, title, description, distribution, files, version, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $8) ON CONFLICT (tenant_id, id) DO NOTHING',
+      [tenantId, id, values.title, values.description, values.distribution, JSON.stringify(values.files), actor, now])
+    return inserted > 0
+  }
+
+  async function saveSkill(id: string, input: Record<string, unknown>, actor: string): Promise<{ skill: LibrarySkill; created: boolean; filesChanged: boolean }> {
+    const values = skillValues(id, input)
     const now = Date.now()
     const current = await db.get<SkillRow>('SELECT * FROM market_skills WHERE tenant_id = $1 AND id = $2', [tenantId, id])
-    const serialised = JSON.stringify(files)
+    const serialised = JSON.stringify(values.files)
     const filesChanged = current === undefined || current.files !== serialised
     if (current === undefined) {
       await db.run('INSERT INTO market_skills (tenant_id, id, title, description, distribution, files, version, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $8)',
-        [tenantId, id, title, description, distribution as string, serialised, actor, now])
+        [tenantId, id, values.title, values.description, values.distribution, serialised, actor, now])
     } else {
       await db.run('UPDATE market_skills SET title = $1, description = $2, distribution = $3, files = $4, version = $5, updated_at = $6 WHERE tenant_id = $7 AND id = $8',
-        [title, description, distribution as string, serialised, current.version + (filesChanged ? 1 : 0), now, tenantId, id])
+        [values.title, values.description, values.distribution, serialised, current.version + (filesChanged ? 1 : 0), now, tenantId, id])
     }
     const saved = await skill(id)
     if (saved === undefined) throw new Error('skill vanished after saving')
@@ -765,14 +781,26 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     return (await db.all<{ user_id: string }>('SELECT user_id FROM mcp_subscriptions WHERE tenant_id = $1 AND mcp_id = $2 ORDER BY created_at', [tenantId, id])).map(row => row.user_id)
   }
 
+  type LibrarySnapshot = { all: CompanyPlugin[]; allSkills: LibrarySkill[]; mcpLibrary: LibraryMcp[] }
+  let libraryCache: { key: string; snapshot: Promise<LibrarySnapshot> } | undefined
+
+  async function librarySnapshot(cacheKey: string | undefined): Promise<LibrarySnapshot> {
+    if (cacheKey !== undefined && libraryCache?.key === cacheKey) return libraryCache.snapshot
+    const snapshot = Promise.all([plugins(), skills(), mcps()]).then(([all, allSkills, mcpLibrary]) => ({ all, allSkills, mcpLibrary }))
+    if (cacheKey !== undefined) {
+      libraryCache = { key: cacheKey, snapshot }
+      snapshot.catch(() => {
+        if (libraryCache?.key === cacheKey && libraryCache.snapshot === snapshot) libraryCache = undefined
+      })
+    }
+    return snapshot
+  }
+
   /** The market's part of one person's desired state. */
-  async function forPerson(person: User) {
-    const all = await plugins()
-    const mine = await subscribed(person.id)
-    const allSkills = await skills()
+  async function forPerson(person: User, cacheKey?: string) {
+    const [snapshot, mine, mineMcp] = await Promise.all([librarySnapshot(cacheKey), subscribed(person.id), subscribedMcps(person.id)])
+    const { all, allSkills, mcpLibrary } = snapshot
     const library = allSkills.filter(item => item.distribution === 'everyone' || (item.distribution === 'optional' && mine.has(item.id)))
-    const mineMcp = await subscribedMcps(person.id)
-    const mcpLibrary = await mcps()
     return {
       ...all.some(item => item.status === 'approved') && { indexUrl: indexUrl(person.id) },
       blocked: all.filter(item => item.status === 'blocked').map(item => item.name),
@@ -788,7 +816,7 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     sources, addSource, refreshSource, deleteSource, browse,
     plugins, plugin, approve, update, block, remove,
     tokenBucket, tokenUser, indexUrl, index,
-    skills, skill, saveSkill, deleteSkill, skillsForClient, subscribe, subscribers,
+    skills, skill, createSkill, saveSkill, deleteSkill, skillsForClient, subscribe, subscribers,
     mcps, mcp, saveMcp, deleteMcp, mcpsForClient, subscribeMcp, mcpSubscribers, isSubscribedMcp, sealMcpConfigsAtRest,
     forPerson,
   }

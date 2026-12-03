@@ -127,18 +127,24 @@ export function createComposer(
 ): Composer {
   /** One entry per person, valid for one tenant revision and market-token rotation bucket. */
   const cache = new Map<string, { revision: number; marketBucket: number; content: Content }>()
+  let cacheScope = ''
 
   /** The person's configuration without credentials. Pure: nothing is issued or written. */
   async function content(person: User, includeMcp: boolean): Promise<Content> {
     const tenant = await store.tenant()
     const marketBucket = market === undefined ? 0 : market.tokenBucket()
+    const scope = String(tenant.config_revision) + '|' + String(marketBucket)
+    if (scope !== cacheScope) {
+      cache.clear()
+      cacheScope = scope
+    }
     const cacheKey = person.id + '|' + (includeMcp ? 'mcp' : 'legacy')
     const cached = cache.get(cacheKey)
     if (cached !== undefined && cached.revision === tenant.config_revision && cached.marketBucket === marketBucket) return cached.content
     const layers = await store.profilesFor(person)
     // The market goes under every profile: a profile's skill of the same name
     // wins, and its blocked plugins only add to the market's.
-    const fromMarket = market === undefined ? undefined : await market.forPerson(person)
+    const fromMarket = market === undefined ? undefined : await market.forPerson(person, scope)
     const base: ProfileSpec = {}
     if (fromMarket !== undefined) {
       if (fromMarket.indexUrl !== undefined || fromMarket.blocked.length > 0) {

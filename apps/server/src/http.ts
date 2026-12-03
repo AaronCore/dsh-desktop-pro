@@ -5,6 +5,10 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
+
+const gzipAsync = promisify(gzip)
 
 export class HttpError extends Error {
   readonly status: number
@@ -72,6 +76,35 @@ export function securityHeaders(res: ServerResponse): void {
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(body))
+}
+
+function acceptsGzip(req: IncomingMessage): boolean {
+  const header = req.headers['accept-encoding']
+  if (typeof header !== 'string') return false
+  return header.split(',').some((part) => {
+    const pieces = part.split(';').map(item => item.trim())
+    if (pieces[0] !== 'gzip' && pieces[0] !== '*') return false
+    const quality = pieces.slice(1).find(item => item.startsWith('q='))
+    return quality === undefined || Number(quality.slice(2)) !== 0
+  })
+}
+
+export async function sendJsonCompressed(req: IncomingMessage, res: ServerResponse, status: number, body: unknown, minimumBytes = 1024): Promise<void> {
+  const text = JSON.stringify(body)
+  const size = Buffer.byteLength(text)
+  if (size < minimumBytes || !acceptsGzip(req)) {
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': String(size), vary: 'accept-encoding' })
+    res.end(text)
+    return
+  }
+  const compressed = await gzipAsync(Buffer.from(text, 'utf8'))
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-encoding': 'gzip',
+    'content-length': String(compressed.length),
+    vary: 'accept-encoding',
+  })
+  res.end(compressed)
 }
 
 export function sendHtml(res: ServerResponse, status: number, html: string): void {
