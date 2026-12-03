@@ -1,5 +1,5 @@
 import { imConfigDialog, oidcConfigDialog, SOURCE_LABEL } from './page-identity.js'
-import { assignTargetProfilesDialog, createProfileDialog, effectiveProfilesForUser } from './page-profiles.js'
+import { assignTargetProfilesDialog, createProfileDialog, effectiveProfilesForUser, toolLabel } from './page-profiles.js'
 import { t, tf } from './i18n.js'
 import { actionLabel, actionTone, api, DEVICE_STATE, deviceState, ROLE_LABEL } from './api.js'
 import {
@@ -393,9 +393,12 @@ export async function renderList(ctx) {
     })
     result.textContent = tf('{n} 人', { n: rows.length })
     tableHost.replaceChildren(table([
-      { label: t('成员'), cell: user => h('div', { class: 'title-line' }, h('span', { class: 'avatar' }, initials(user.name)),
-        h('div', {}, h('div', { class: 'cell-title' }, user.name, user.source && [' ', badge(SOURCE_LABEL[user.source] ?? user.source, 'plain')]), h('div', { class: 'cell-sub' }, user.email ?? '—'))) },
-      { label: t('部门'), cell: user => path(user.department_id) || h('span', { class: 'faint' }, '—') },
+      { label: t('成员'), className: 'cell-member', cell: user => h('div', { class: 'title-line' }, h('span', { class: 'avatar' }, initials(user.name)),
+        h('div', {}, h('div', { class: 'cell-title', title: user.name }, user.name, user.source && [' ', badge(SOURCE_LABEL[user.source] ?? user.source, 'plain')]), h('div', { class: 'cell-sub', title: user.email ?? '' }, user.email ?? '—'))) },
+      { label: t('部门'), className: 'cell-clip', cell: user => {
+        const deptFull = path(user.department_id)
+        return deptFull ? h('span', { title: deptFull }, deptFull) : h('span', { class: 'faint' }, '—')
+      } },
       { label: t('场景包'), cell: user => {
         const applied = effectiveByUser.get(user.id) ?? []
         if (applied.length === 0) return user.status === 'active' ? badge(t('未分配'), 'warn') : h('span', { class: 'faint' }, '—')
@@ -1056,7 +1059,7 @@ export function summarizeState(state, memberId = '') {
             : badge(tf('禁用 {n} 项', { n: deniedTools.length }), 'warn')),
         deniedTools.length === 0
           ? h('p', { class: 'muted' }, t('未限制工具调用'))
-          : h('div', { class: 'state-chips' }, deniedTools.map(name => h('span', { class: 'state-chip warn mono' }, name)))),
+          : h('div', { class: 'state-chips' }, deniedTools.map(name => h('span', { class: 'state-chip warn', title: name }, toolLabel(name))))),
       h('section', { class: 'state-card wide' },
         h('div', { class: 'state-card-head' },
           icon('plug'),

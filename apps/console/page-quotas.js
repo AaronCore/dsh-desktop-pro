@@ -239,11 +239,17 @@ export function quotaDialog(ctx, { users, departments, catalog, mcps = [] }, quo
             ? field(t('周期'), select(Object.entries(PERIOD_LABEL), draft.period, (value) => { draft.period = value }, t('周期')))
             : h('div', { class: 'field-row' },
               field(t('统计'), select(Object.entries(METRIC_LABEL), draft.metric, (value) => { draft.metric = value; setFieldError(amountInput, amountError, ''); draw() }, t('统计'))),
-              field(t('周期'), select(Object.entries(PERIOD_LABEL), draft.period, (value) => { draft.period = value }, t('周期')))),
+              field(t('周期'), select(Object.entries(PERIOD_LABEL), draft.period, (value) => { draft.period = value; draw() }, t('周期')))),
           field(tf('上限（{u}）', { u: unit() }), amountInput,
             isMcp
               ? t('超出次数上限后，将拒绝本次工具调用并向模型返回明确超限提示')
-              : draft.metric === 'cost' ? t('按模型目录价格计算；未定价模型不计费用') : draft.metric === 'tokens' ? t('输入（含缓存命中）加输出的 Token 总量') : t('每分钟请求数适合防止脚本刷接口'), amountError),
+              : draft.metric === 'cost'
+                ? t('按模型目录价格计算；未定价模型不计费用')
+                : draft.metric === 'tokens'
+                  ? t('输入（含缓存命中）加输出的 Token 总量')
+                  : draft.period === 'minute'
+                    ? t('每分钟请求数适合防止脚本刷接口')
+                    : t('按所选周期内向模型网关发起的请求总次数统计'), amountError),
           !isMcp && field(t('用完后'), select([['block', t('拦截请求，提示额度已用完')], ['fallback', t('改用指定的模型继续')]], draft.action, (value) => { draft.action = value; setFieldError(fallbackSelect, fallbackError, ''); draw() }, t('用完后'))),
           !isMcp && draft.action === 'fallback' && field(t('改用的模型'), fallbackSelect,
             catalog.models.length === 0 ? t('请先在模型目录里添加模型') : t('建议选择更经济的模型，让员工额度用完后仍可继续工作'), fallbackError),
