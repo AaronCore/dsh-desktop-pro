@@ -644,19 +644,30 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   router.patch('/admin/api/users/:id', async (ctx) => {
     const me = await admin(ctx)
-    const body = await readJson(ctx.req) as { role?: unknown; status?: unknown; departmentId?: unknown; name?: unknown }
+    const id = ctx.params['id'] ?? ''
+    const before = await store.user(id)
+    if (before === undefined) throw new HttpError(404, 'user_not_found')
+    const body = await readJson(ctx.req) as { role?: unknown; status?: unknown; departmentId?: unknown; name?: unknown; email?: unknown }
     const patch: Parameters<Store['updateUser']>[1] = {}
     if (body.role !== undefined) { if (!(ROLES as readonly unknown[]).includes(body.role)) throw new HttpError(400, 'invalid_role'); patch.role = body.role as Role }
     if (body.status !== undefined) { if (body.status !== 'active' && body.status !== 'disabled') throw new HttpError(400, 'invalid_status'); patch.status = body.status }
     if (body.departmentId !== undefined) patch.departmentId = typeof body.departmentId === 'string' && body.departmentId !== '' ? body.departmentId : null
     if (body.name !== undefined) patch.name = str(body.name, 'name')
-    const targetId = ctx.params['id'] ?? ''
-    const current = await store.user(targetId)
-    if (current === undefined) throw new HttpError(404, 'user_not_found')
-    await assertAdminChangeAllowed(me.id, current, patch.role ?? current.role, patch.status ?? current.status)
-    const person = await store.updateUser(targetId, patch)
+    if (body.email !== undefined) {
+      if (typeof body.email !== 'string') throw new HttpError(400, 'invalid_email')
+      const normalized = body.email.trim().toLowerCase()
+      if (normalized === '' || normalized.length > 254 || !EMAIL.test(normalized)) throw new HttpError(400, 'invalid_email')
+      patch.email = normalized
+    }
+    await assertAdminChangeAllowed(me.id, before, patch.role ?? before.role, patch.status ?? before.status)
+    const person = await store.updateUser(id, patch)
+    const emailChanged = patch.email !== undefined && patch.email !== before.email
+    if (emailChanged) await auth.revokeUserSessions(person.id)
     if (patch.status === 'disabled') await offboard(person.id)
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'user.updated', target: person.id, detail: patch as Record<string, unknown> })
+    await store.audit({
+      actorType: 'admin', actorId: me.id, action: 'user.updated', target: person.id,
+      detail: { ...patch, ...emailChanged && before.email !== null && { oldEmail: before.email } },
+    })
     sendJson(ctx.res, 200, person)
   })
 

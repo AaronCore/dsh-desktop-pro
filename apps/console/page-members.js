@@ -485,7 +485,7 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
   const nameError = h('div', { class: 'error', role: 'alert' })
   const emailError = h('div', { class: 'error', role: 'alert' })
   const name = h('input', { value: person?.name ?? '', autocomplete: 'off', disabled: managed !== null, oninput: () => setFieldError(name, nameError, '') })
-  const email = h('input', { type: 'email', value: person?.email ?? '', autocomplete: 'off', disabled: person !== undefined, oninput: () => setFieldError(email, emailError, '') })
+  const email = h('input', { type: 'email', value: person?.email ?? '', autocomplete: 'off', disabled: managed !== null, oninput: () => setFieldError(email, emailError, '') })
   const initialDept = person?.department_id ?? initialDepartmentId ?? ''
   let selectedDepartmentId = initialDept
   const departmentControl = managed !== null
@@ -518,13 +518,17 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
         if (managed === null) {
           let firstInvalid = null
           if (setFieldError(name, nameError, name.value.trim() === '' ? t('请填写姓名') : '')) firstInvalid ??= name
-          if (!person && setFieldError(email, emailError, !EMAIL_RE.test(email.value.trim()) ? t('请填写正确的邮箱地址，例如 name@example.com') : '')) firstInvalid ??= email
+          if (setFieldError(email, emailError, !EMAIL_RE.test(email.value.trim()) ? t('请填写正确的邮箱地址，例如 name@example.com') : '')) firstInvalid ??= email
           if (firstInvalid) { firstInvalid.focus(); return }
         }
-        const body = managed !== null ? { role: role.value } : { name: name.value.trim(), role: role.value, departmentId: selectedDepartmentId }
+        const trimmedEmail = email.value.trim().toLowerCase()
+        const emailChanged = person !== undefined && managed === null && trimmedEmail !== (person.email ?? '').toLowerCase()
+        const body = managed !== null
+          ? { role: role.value }
+          : { name: name.value.trim(), role: role.value, departmentId: selectedDepartmentId, ...(emailChanged ? { email: trimmedEmail } : {}) }
         if (person) await api('PATCH', '/admin/api/users/' + person.id, body)
         else await api('POST', '/admin/api/users', { ...body, email: email.value.trim() })
-        toast(person ? t('已保存') : tf('已添加 {name}', { name: name.value.trim() }))
+        toast(person ? (emailChanged ? t('已保存，该成员需使用新邮箱重新登录') : t('已保存')) : tf('已添加 {name}', { name: name.value.trim() }))
         close(true)
         ctx.refresh()
       }) })
@@ -532,7 +536,7 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
         body: [
           managed !== null && callout('info', tf('姓名、邮箱与部门由{source}通讯录同步，此处仅可调整角色', { source: managed })),
           field(t('姓名'), name, null, nameError),
-          field(t('邮箱'), email, managed !== null ? null : person ? t('创建后不可修改') : t('需与企业登录邮箱一致'), emailError),
+          field(t('邮箱'), email, managed !== null ? null : person ? t('修改邮箱后，该成员当前的桌面端和控制台登录会话将立即失效，需用新邮箱重新登录') : t('需与企业登录邮箱一致'), emailError),
           field(t('部门'), departmentControl, t('决定适用的部门场景包')),
           field(t('角色'), role, roleLocked ? roleLockReason : t('管理员可编辑配置，审计员仅可查看')),
         ],

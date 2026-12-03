@@ -2048,4 +2048,7 @@ export const EN = {
   '归档场景包 {name}': 'Archive profile {name}',
   '归档后场景包将从常规列表隐藏且不可再修改或分配，历史版本与审计记录会保留，可随时恢复。': 'Archiving hides this profile from active lists and locks edits and assignments, while keeping version history and audit links. You can restore it any time.',
   '此场景包已归档：内容、分配和版本回滚均已锁定，点击右上角「恢复场景包」即可重新启用。': 'This profile is archived: editing, assigning and rolling back are locked. Click "Restore profile" to make it active again.',
+  '姓名、邮箱和部门来自公司通讯录，请在通讯录里修改。': 'Name, e-mail and department come from the company directory. Change them in the directory.',
+  '修改邮箱后，该成员当前的桌面端和控制台登录会话将立即失效，需用新邮箱重新登录': 'Changing e-mail signs this member out of desktop and console immediately; they must sign in again with the new address.',
+  '已保存，该成员需使用新邮箱重新登录': 'Saved; this member must sign in again with the new e-mail address.',
 }
