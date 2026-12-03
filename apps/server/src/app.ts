@@ -279,12 +279,17 @@ export async function createApp(options: AppOptions): Promise<App> {
   }
 
   router.get(API.discovery, async ({ req, res }) => {
-    const tenant = await store.tenant()
+    const [tenant, publicKeys] = await Promise.all([store.tenant(), store.publicKeys()])
     // Answer with the highest version both sides know. A protocol-2 client can
     // keep working because the server filters newer optional document sections;
     // a newer client still rejects a lower answer when it needs newer semantics.
     const protocol = Math.min(requestedProtocol(req.headers[PROTOCOL_HEADER], PROTOCOL_VERSION), PROTOCOL_VERSION)
-    const body: DiscoveryResponse = { protocol, organization: { id: tenant.id, name: tenant.name }, signIn: auth.signInMethods() }
+    const body: DiscoveryResponse = {
+      protocol,
+      organization: { id: tenant.id, name: tenant.name },
+      signIn: auth.signInMethods(),
+      keyFingerprint: keyFingerprint(publicKeys),
+    }
     sendJson(res, 200, body)
   })
 
@@ -416,6 +421,15 @@ export async function createApp(options: AppOptions): Promise<App> {
         String(body.hostname ?? '').slice(0, 200), String(body.clientVersion ?? '').slice(0, 40), 'active', now, protocol])
     await store.audit({ actorType: 'user', actorId: person.id, action: 'device.enrolled', target: id, detail: { platform: String(body.platform ?? ''), hostname: String(body.hostname ?? '') } })
     sendJson(ctx.res, 200, { deviceId: id })
+  })
+
+  router.post(API.leaveDevice, async (ctx) => {
+    const { person, deviceId } = await device(ctx)
+    await db.run("UPDATE devices SET status = 'left', last_seen_at = $1 WHERE tenant_id = $2 AND id = $3 AND status = 'active'",
+      [Date.now(), store.tenantId, deviceId])
+    await composer.revokeDeviceKey(deviceId)
+    await store.audit({ actorType: 'device', actorId: person.id, action: 'device.left', target: deviceId })
+    sendJson(ctx.res, 200, { ok: true })
   })
 
   router.get(API.desiredState, async (ctx) => {
@@ -645,7 +659,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   async function offboard(userId: string): Promise<void> {
     await auth.revokeUserSessions(userId)
     await composer.revokeGatewayKey(userId)
-    await db.run("UPDATE devices SET status = 'revoked' WHERE tenant_id = $1 AND user_id = $2", [store.tenantId, userId])
+    await db.run("UPDATE devices SET status = 'revoked' WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'", [store.tenantId, userId])
   }
 
   /** CSV columns: name,email,department[,role] — department as a path like Finance/Payables. */

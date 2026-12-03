@@ -19,6 +19,7 @@ export const API = {
   token: '/v1/auth/token',
   logout: '/v1/auth/logout',
   devices: '/v1/devices',
+  leaveDevice: '/v1/devices/current/leave',
   desiredState: '/v1/desired-state',
   /** Long poll: answers when the document may have changed, or after about a minute. */
   watch: '/v1/desired-state/watch',
@@ -49,6 +50,8 @@ export interface DiscoveryResponse {
   organization: { id: string; name: string }
   /** Sign-in methods the server offers, for the client's first screen. */
   signIn: Array<{ id: string; label: string }>
+  /** Public key fingerprint so a join flow can detect a check-code mismatch before opening a browser. */
+  keyFingerprint?: string
 }
 
 export interface TokenResponse {

@@ -238,7 +238,12 @@ export async function discoverServer(server: string, fetchImpl: typeof fetch = f
       '企业服务器版本与这个客户端不兼容。请联系管理员/IT 检查服务器和客户端版本。',
       'The organisation server version is not compatible with this client. Contact your administrator/IT to check the server and client versions.'), 'protocol ' + String(body.protocol) + ' is not supported by this client (expects ' + String(PROTOCOL_VERSION) + ')'))
   }
-  return { protocol: body.protocol, organization: { id: organization.id, name: organization.name.slice(0, 200) }, signIn: Array.isArray(body.signIn) ? body.signIn : [] }
+  return {
+    protocol: body.protocol,
+    organization: { id: organization.id, name: organization.name.slice(0, 200) },
+    signIn: Array.isArray(body.signIn) ? body.signIn : [],
+    ...typeof body.keyFingerprint === 'string' && body.keyFingerprint !== '' && { keyFingerprint: body.keyFingerprint },
+  }
 }
 
 export class ServerSession {
@@ -618,6 +623,12 @@ export class ServerSession {
 
   async sendAudit(events: AuditEventInput[]): Promise<void> {
     if (events.length > 0) await this.call('POST', API.audit, { events })
+  }
+
+  /** Tell the server this device is leaving the organisation before forgetting credentials. */
+  async leave(): Promise<void> {
+    if (this.readSession() === undefined) return
+    await this.call('POST', API.leaveDevice).catch(() => undefined)
   }
 
   /** Revoke the refresh token on the server (best effort) and forget it locally. */

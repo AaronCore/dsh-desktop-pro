@@ -465,9 +465,11 @@ try {
   mkdirSync(noSystem)
   const policyPlugin = join(work, 'policy-plugin.mjs')
   writeFileSync(policyPlugin, 'export default {}\n')
+  let joinBrowsersOpened = 0
   const controllerFor = (managedDir = noSystem, email = 'jo@acme.example') => createEnterpriseController({
     clientHome: joinHome, managedDir, clientVersion: '1.0.0', chinese: () => false, policyPluginPath: () => policyPlugin,
-    secrets: () => PLAIN_CODEC, openBrowser: browserFor(email), runPluginCommand: async () => ({ ok: true }),
+    secrets: () => PLAIN_CODEC, openBrowser: async (url) => { joinBrowsersOpened += 1; await browserFor(email)(url) },
+    runPluginCommand: async () => ({ ok: true }),
     dshVersion: () => undefined, log: () => {},
   })
   const joinedFile = join(joinHome, 'enterprise', 'enrollment.json')
@@ -480,9 +482,14 @@ try {
   const asked = []
   assert.deepEqual(await personal.joinOrganisation(joining.address, async (name, server, check) => { asked.push([name, server, check]); return false }), { ok: false, cancelled: true })
   assert.deepEqual(asked, [['Acme', base, { checked: true, plainHttp: true }]], 'the confirmation names the organisation, its server and how the keys are checked')
+  const joUserBeforeWrong = (await admin('GET', '/admin/api/users', undefined, adaCookie)).body.find(u => u.email === 'jo@acme.example')
+  const loginsBeforeWrong = (await admin('GET', '/admin/api/audit?action=login.succeeded', undefined, adaCookie)).body.length
   const wrong = await personal.joinOrganisation(base + '/#key=0000-0000-0000-0000-0000-0000-0000-0000', async () => true)
   assert.equal(wrong.ok, false)
   assert.match(wrong.error, /check code/, 'keys that do not match the code are refused')
+  assert.equal(joinBrowsersOpened, 0, 'FIX-017: a check-code mismatch stops before opening the browser')
+  assert.equal((await admin('GET', '/admin/api/audit?action=login.succeeded', undefined, adaCookie)).body.length, loginsBeforeWrong, 'FIX-017: a check-code mismatch writes no login.succeeded audit')
+  assert.equal((await admin('GET', '/admin/api/devices', undefined, adaCookie)).body.filter(d => d.user_id === joUserBeforeWrong.id).length, 0, 'FIX-017: a check-code mismatch leaves no device behind')
   assert.equal(existsSync(joinedFile), false, 'a mismatch writes nothing')
   assert.equal(existsSync(join(joinHome, 'enterprise', 'session.json')), false, 'and leaves no session behind')
   assert.equal(existsSync(join(joinHome, 'enterprise', 'device.json')), false, 'nor a device identity')
@@ -571,9 +578,19 @@ try {
   assert.equal(overridden.status().organization, 'Other', 'what IT installs wins over an organisation the person joined')
   assert.equal(overridden.status().joined, undefined)
   assert.equal((await overridden.joinOrganisation(base, async () => true)).ok, false, 'a managed computer cannot join another organisation')
+  const joUserJoined = (await admin('GET', '/admin/api/users', undefined, adaCookie)).body.find(u => u.email === 'jo@acme.example')
+  const joDeviceBeforeLeave = (await admin('GET', '/admin/api/devices', undefined, adaCookie)).body.find(d => d.user_id === joUserJoined.id && d.status === 'active')
+  assert.ok(joDeviceBeforeLeave !== undefined)
+  assert.equal((await app.store.db.get('SELECT COUNT(*) AS n FROM device_keys WHERE tenant_id = $1 AND device_id = $2', [app.store.tenantId, joDeviceBeforeLeave.id])).n, 1)
   await member.signOut()
   assert.equal(existsSync(joinedFile), false, 'leaving removes the enrollment')
   assert.equal(controllerFor().status().joinable, true, 'and the next start is personal use again')
+  const joDevicesAfterLeave = (await admin('GET', '/admin/api/devices', undefined, adaCookie)).body.filter(d => d.user_id === joUserJoined.id)
+  assert.equal(joDevicesAfterLeave.length, 1)
+  assert.equal(joDevicesAfterLeave[0].status, 'left', 'FIX-010: leaving marks the device as left on the server')
+  assert.equal(joDevicesAfterLeave[0].in_sync, false, 'FIX-010: a left device is not counted as active/in_sync')
+  assert.equal((await app.store.db.get('SELECT COUNT(*) AS n FROM device_keys WHERE tenant_id = $1 AND device_id = $2', [app.store.tenantId, joDevicesAfterLeave[0].id])).n, 0, 'FIX-010: leaving revokes the device gateway key')
+  assert.ok((await admin('GET', '/admin/api/audit?action=device.left', undefined, adaCookie)).body.some(e => e.target === joDevicesAfterLeave[0].id), 'FIX-010: leaving records a device.left audit event')
   console.log('✓ joining from settings: the server is named first, keys arrive only after sign-in, IT wins, and leaving is clean')
 
   // FIX-016: an employee whose account was disabled/revoked while signed in keeps seeing the reason after restart, until re-sign-in succeeds.
