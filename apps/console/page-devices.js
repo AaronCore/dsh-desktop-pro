@@ -1,7 +1,7 @@
 import { t, tf } from './i18n.js'
 import { api, DEVICE_STATE, deviceState } from './api.js'
 import { rolloutPanel } from './rollout.js'
-import { absolute, badge, busy, button, callout, confirmAction, empty, h, icon, openDialog, pageHead, panel, searchBox, select, table, tabs, timeCell, toast } from './ui.js'
+import { absolute, badge, busy, button, callout, confirmAction, empty, h, openDialog, pageHead, panel, searchBox, select, table, tabs, timeCell, toast } from './ui.js'
 
 const OS = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
 
@@ -55,7 +55,6 @@ export async function render(ctx) {
   ctx.render([{ label: t('设备与接入') }], [
     pageHead({
       title: t('设备与接入'),
-      actions: devices.length > 0 ? [h('a', { class: 'btn primary', href: '#/distribution' }, icon('download'), t('接入新设备'))] : [],
     }),
     tabs([
       { id: 'devices', label: t('已接入设备'), href: '#/devices', count: active.length },
@@ -77,7 +76,7 @@ export async function render(ctx) {
   draw()
 }
 
-function deviceDrawer(ctx, device, revision) {
+export function deviceDrawer(ctx, device, revision) {
   const state = DEVICE_STATE[deviceState(device)]
   return openDialog({
     title: device.hostname || t('未命名设备'),

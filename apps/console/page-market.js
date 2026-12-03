@@ -1,7 +1,6 @@
 // Plugin market: plugins IT has reviewed for employees' Discover page, blocked plugins, and the public indexes they come from.
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { addResourceToProfileDialog, installSpec } from './page-profiles.js'
 import { loc } from './localized.js'
 import { full } from './format.js'
 import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, select, setFieldError, tabs, timeCell, toast } from './ui.js'
@@ -48,19 +47,6 @@ export async function render(ctx, section = 'approved') {
       requiredBy.get(req.name).push(profile)
     }
   }
-  const pushToProfile = (plugin) => addResourceToProfileDialog(ctx, {
-    title: tf('将「{name}」设为场景包必装', { name: loc(plugin.title) || plugin.name }),
-    summary: t('已上架插件默认供员工在发现页自选安装；加入场景包后，将按当前审核版本自动强制安装到对应成员设备'),
-    note: 'require plugin ' + plugin.name + '@' + plugin.version.version,
-    alreadyIn: spec => (spec.plugins?.required ?? []).some(item => item.name === plugin.name),
-    apply: spec => {
-      spec.plugins ??= {}
-      const list = (spec.plugins.required ?? []).filter(item => item.name !== plugin.name)
-      list.push({ name: plugin.name, spec: installSpec(plugin) })
-      spec.plugins.required = list
-    },
-    createExtra: { summary: tf('将自动设为必装插件：{name} {v}', { name: loc(plugin.title) || plugin.name, v: plugin.version.version }) },
-  })
 
   const feature = (plugin, node) => busy(node, async () => {
     await api('PATCH', '/admin/api/market/plugins/' + encodeURIComponent(plugin.name), { featured: !plugin.featured })
@@ -81,7 +67,6 @@ export async function render(ctx, section = 'approved') {
 
   const views = {
     approved: panel({
-      actions: approved.length > 0 ? [h('a', { class: 'btn small ghost', href: '/admin/api/market/index', target: '_blank', rel: 'noopener' }, t('预览索引'))] : [],
       title: approved.length > 0 ? t('已上架插件') : undefined,
       body: cardGrid(approved, plugin => resourceCard({
         leading: pluginIcon(plugin),
@@ -97,7 +82,6 @@ export async function render(ctx, section = 'approved') {
             : requiredBy.get(plugin.name).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
         ],
         actions: writable ? [
-          plugin.version && button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushToProfile(plugin) }),
           h('span', { title: plugin.featured ? t('取消后恢复默认排序，员工仍可自行安装') : t('置顶显示在员工发现页的「公司精选插件」中') },
             button(plugin.featured ? t('取消推荐') : t('推荐'), { kind: 'small ghost', onclick: (event) => feature(plugin, event.currentTarget) })),
           button(t('编辑版本'), { kind: 'small ghost', onclick: () => changeVersion(plugin) }),

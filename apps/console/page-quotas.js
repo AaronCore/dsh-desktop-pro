@@ -76,7 +76,7 @@ export async function render(ctx) {
     if (quota.scopeType === 'user' && quota.scopeId) return h('a', { class: 'cell-title', href: '#/members/' + encodeURIComponent(quota.scopeId) }, label)
     return h('div', { class: 'cell-title' }, label)
   }
-  const quotaPresets = writable && ctx.me.gateway === 'direct' && rows.length < 3 && h('div', { class: 'flow-banner' },
+  const quotaPresets = writable && ctx.me.gateway === 'direct' && rows.length === 0 && h('div', { class: 'flow-banner' },
     h('div', { class: 'flow-banner-text' },
       h('div', { class: 'flow-banner-title' }, t('推荐起步配置')),
       h('div', { class: 'flow-banner-sub' }, t('建议先设置人均月度预算，再按需添加全公司预算或请求频率限制'))),
@@ -85,7 +85,7 @@ export async function render(ctx) {
     button(t('全公司 ¥5,000 / 月'), { kind: 'small', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, undefined, { scopeType: 'tenant', period: 'month', metric: 'cost', amount: 5000, action: 'block' }) }),
     button(t('限流 30 次 / 分钟'), { kind: 'small', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, undefined, { scopeType: 'member_default', period: 'minute', metric: 'requests', amount: 30, action: 'block' }) })))
 
-  ctx.render([{ label: t('用量与额度'), href: '#/usage' }, { label: t('额度管控') }], [
+  ctx.render([{ label: t('用量与额度') }], [
     pageHead({
       title: t('用量与额度'),
       actions: writable && rows.length > 0 ? [button(t('新建额度'), { kind: 'primary', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }) })] : [],

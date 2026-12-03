@@ -1,7 +1,6 @@
 // MCP library: company MCP servers synced to employees' DSH mcp-manager (official presets + mcpServers JSON smart paste).
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { addResourceToProfileDialog } from './page-profiles.js'
 import { loc } from './localized.js'
 import { parseMcpJson } from './mcp-json.js'
 import { full } from './format.js'
@@ -97,17 +96,6 @@ export async function render(ctx) {
       usedIn.get(id).push(profile)
     }
   }
-  const pushMcpToProfile = (item) => addResourceToProfileDialog(ctx, {
-    title: tf('将 MCP「{name}」加入场景包', { name: item.title }),
-    summary: t('按部门或岗位通过场景包定向配置此 MCP；若需全员生效，直接设为「全员下发」即可'),
-    note: 'add mcp ' + item.id,
-    alreadyIn: spec => (spec.mcpLibrary ?? []).includes(item.id) || (spec.mcp ?? []).some(server => server.name === item.id),
-    apply: spec => {
-      spec.mcpLibrary = [...new Set([...(spec.mcpLibrary ?? []), item.id])]
-    },
-    createExtra: { summary: tf('将自动挂载 MCP「{name}」', { name: item.title }) },
-  })
-
   const remove = (item) => busy(null, async () => {
     const copies = (await api('GET', '/admin/api/profiles')).filter(profile => (profile.spec?.mcp ?? []).some(server => server.name === item.id))
     const text = copies.length > 0
@@ -147,14 +135,10 @@ export async function render(ctx) {
             : usedIn.get(item.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
           { label: t('更新时间'), value: [h('span', { class: 'num' }, 'v' + String(item.version)), lang === 'en' ? ', ' : '，', timeCell(item.updatedAt)] },
         ].filter(Boolean),
-        actions: [
-          item.proxy && h('a', { class: 'btn small ghost', href: '#/usage/mcp?mcp=' + encodeURIComponent(item.id) }, t('用量')),
-          ...(writable ? [
-            button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushMcpToProfile(item) }),
-            button(t('编辑'), { kind: 'small ghost', onclick: () => mcpDialog(ctx, { item }) }),
-            button(t('删除'), { kind: 'small ghost', onclick: () => remove(item) }),
-          ] : []),
-        ].filter(Boolean),
+        actions: writable ? [
+          button(t('编辑'), { kind: 'small ghost', onclick: () => mcpDialog(ctx, { item }) }),
+          button(t('删除'), { kind: 'small ghost', onclick: () => remove(item) }),
+        ] : [],
         onclick: writable ? () => mcpDialog(ctx, { item }) : undefined,
       }), {
         emptyState: empty({

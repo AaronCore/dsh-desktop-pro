@@ -1,7 +1,6 @@
 // Skill library: the organisation's skills, installed for everyone or chosen by each person in the client.
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { addResourceToProfileDialog } from './page-profiles.js'
 import { full } from './format.js'
 import { badge, busy, button, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, setFieldError, timeCell, toast } from './ui.js'
 
@@ -17,19 +16,6 @@ function starter(id, title) {
   return lang === 'en'
     ? '---\nname: ' + id + '\ndescription: One sentence on when to use this skill\n---\n\n# ' + title + '\n\n'
     : '---\nname: ' + id + '\ndescription: 一句话说明什么时候用它\n---\n\n# ' + title + '\n\n'
-}
-
-function pushSkillToProfile(ctx, skill) {
-  return addResourceToProfileDialog(ctx, {
-    title: tf('将 Skill「{name}」加入场景包', { name: skill.title }),
-    summary: t('按部门或岗位通过场景包定向下发此 Skill（含参考文件），在 Skill 库更新后会自动同步；若需全员安装，请直接设为「全员下发」'),
-    note: 'add skill ' + skill.id,
-    alreadyIn: spec => (spec.skillLibrary ?? []).includes(skill.id) || (spec.skills ?? []).some(item => item.name === skill.id),
-    apply: spec => {
-      spec.skillLibrary = [...new Set([...(spec.skillLibrary ?? []), skill.id])]
-    },
-    createExtra: { summary: tf('将自动引用 Skill「{name}」', { name: skill.title }), apply: spec => { spec.skillLibrary = [skill.id] } },
-  })
 }
 
 export async function renderList(ctx) {
@@ -67,7 +53,6 @@ export async function renderList(ctx) {
             : usedIn.get(skill.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
           { label: t('更新时间'), value: [h('span', { class: 'num' }, 'v' + String(skill.version)), lang === 'en' ? ', ' : '，', timeCell(skill.updatedAt)] },
         ],
-        actions: writable ? [button(t('加入场景包'), { kind: 'small ghost', onclick: () => pushSkillToProfile(ctx, skill) })] : [],
         onclick: () => { location.hash = '#/skills/' + encodeURIComponent(skill.id) },
       }), {
         emptyState: empty({ iconName: 'book', title: t('暂无 Skill'), text: t('将团队规范与工作流写成 SKILL.md，按全员、场景包或员工自选方式分发'), action: writable && button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } }) }),
@@ -107,7 +92,7 @@ export async function renderDetail(ctx, rawId) {
       ? draft.distribution === 'everyone'
         ? t('已新建 Skill，在线设备将自动同步')
         : draft.distribution === 'profile'
-          ? t('已新建 Skill，可在「加入场景包」或场景包扩展页引用下发')
+          ? t('已新建 Skill，可在场景包的「插件、Skill 与 MCP」页签中引用下发')
           : t('已新建 Skill，员工可在客户端「设置 → 公司 Skill」中按需安装')
       : tf('已保存，当前版本 v{n}', { n: saved.version }))
     if (creating) location.hash = '#/skills/' + encodeURIComponent(saved.id)
@@ -312,7 +297,6 @@ export async function renderDetail(ctx, rawId) {
     pageHead({
       title: creating ? t('新建 Skill') : skill.title,
       badges: skill ? [badge(DISTRIBUTION[skill.distribution].label, 'plain')] : [],
-      actions: writable && skill ? [button(t('加入场景包'), { iconName: 'layers', onclick: () => pushSkillToProfile(ctx, skill) })] : [],
     }),
     host,
   ])

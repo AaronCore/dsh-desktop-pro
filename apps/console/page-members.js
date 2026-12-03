@@ -1,9 +1,10 @@
-import { imConfigDialog, oidcConfigDialog, SOURCE_LABEL } from './page-identity.js'
-import { assignTargetProfilesDialog, createProfileDialog, effectiveProfilesForUser, toolLabel } from './page-profiles.js'
+import { SOURCE_LABEL } from './page-identity.js'
+import { deviceDrawer } from './page-devices.js'
+import { assignTargetProfilesDialog, effectiveProfilesForUser, toolLabel } from './page-profiles.js'
 import { t, tf } from './i18n.js'
 import { actionLabel, actionTone, api, DEVICE_STATE, deviceState, ROLE_LABEL } from './api.js'
 import {
-  badge, busy, button, callout, confirmAction, copyButton, empty, field, h, icon, initials, openDialog, orgDisplayName, pageHead, panel, relative, searchBox, select, setFieldError,
+  absolute, badge, busy, button, callout, confirmAction, copyButton, empty, field, h, icon, initials, openDialog, orgDisplayName, pageHead, panel, relative, searchBox, select, setFieldError,
   table, tabs, timeCell, toast,
 } from './ui.js'
 import { buildOrgTree, openFloatingMenu, orgTreePicker } from './org-tree.js'
@@ -20,8 +21,7 @@ function departmentPaths(departments) {
 
 export function orgTabs(active) {
   return tabs([
-    { id: 'members', label: t('成员'), href: '#/members' },
-    { id: 'departments', label: t('部门与权限'), href: '#/departments' },
+    { id: 'members', label: t('成员与部门'), href: '#/members' },
     { id: 'identity', label: t('登录与通讯录'), href: '#/identity' },
   ], active)
 }
@@ -32,9 +32,9 @@ const UNASSIGNED_NODE = '__unassigned__'
 const MAX_INLINE_LEAVES = 50
 
 export async function renderList(ctx) {
-  const [users, departments, devices, identityInfo, profiles, bindings, quotas, catalog, mcps] = await Promise.all([
+  const [users, departments, devices, profiles, bindings, quotas, catalog, mcps] = await Promise.all([
     api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/devices'),
-    api('GET', '/admin/api/identity').catch(() => null), api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'),
+    api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'),
     ctx.me.gateway === 'direct' ? api('GET', '/admin/api/quotas').catch(() => []) : Promise.resolve([]),
     ctx.me.gateway === 'direct' ? api('GET', '/admin/api/catalog').catch(() => ({ models: [] })) : Promise.resolve({ models: [] }),
     ctx.me.gateway === 'direct' ? api('GET', '/admin/api/mcps').catch(() => []) : Promise.resolve([]),
@@ -81,7 +81,6 @@ export async function renderList(ctx) {
     lastSeen.set(device.user_id, Math.max(lastSeen.get(device.user_id) ?? 0, device.last_seen_at))
   }
   const effectiveByUser = new Map(users.map(user => [user.id, effectiveProfilesForUser(user, profiles, bindings, departments)]))
-  const unassignedActive = users.filter(user => user.status === 'active' && (effectiveByUser.get(user.id)?.length ?? 0) === 0).length
 
   const treeHost = h('div', {
     class: 'org-nav-tree',
@@ -111,14 +110,6 @@ export async function renderList(ctx) {
     selectedNode = next
     if (next.type === 'department') {
       for (const ancId of tree.ancestorIds(next.id)) expanded.add(ancId)
-    } else if (next.type === 'user') {
-      const person = tree.userById.get(next.id)
-      if (person?.department_id && tree.deptById.has(person.department_id)) {
-        expanded.add(person.department_id)
-        for (const ancId of tree.ancestorIds(person.department_id)) expanded.add(ancId)
-      } else {
-        expanded.add(UNASSIGNED_NODE)
-      }
     }
     drawTree()
     drawMain()
@@ -193,9 +184,9 @@ export async function renderList(ctx) {
     const rows = []
 
     const makeIndent = (depth) => {
-      const span = h('span', { class: 'org-nav-indent' })
-      span.style.width = String(depth * 14) + 'px'
-      return span
+      if (depth <= 0) return null
+      return h('span', { class: 'org-nav-guides', 'aria-hidden': 'true' },
+        Array.from({ length: depth }, () => h('span', { class: 'org-nav-guide' })))
     }
 
     const makeToggle = (key, hasChildren, isExpanded) => {
@@ -215,30 +206,26 @@ export async function renderList(ctx) {
     if (q === '' || t('全员').toLowerCase().includes(q)) {
       const isActive = selectedNode.type === 'all'
       rows.push(h('div', {
-        class: 'org-nav-row' + (isActive ? ' active' : ''),
+        class: 'org-nav-row org-nav-top' + (isActive ? ' active' : ''),
         role: 'treeitem',
         'aria-selected': isActive ? 'true' : 'false',
         tabindex: '0',
         onclick: () => selectNode({ type: 'all' }),
         onkeydown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectNode({ type: 'all' }) } },
       },
-      h('span', { class: 'org-nav-toggle-gap' }),
       icon('people'),
       h('span', { class: 'org-nav-label' }, t('全员')),
-      h('span', { class: 'org-nav-count' }, activeTree.allUsers.length)))
+      h('span', { class: 'org-nav-end' }, h('span', { class: 'org-nav-count' }, activeTree.allUsers.length))))
     }
 
     const renderLeaf = (user, depth) => {
       if (filter && !filter.visibleUsers.has(user.id)) return
-      const isActive = selectedNode.type === 'user' && selectedNode.id === user.id
       rows.push(h('div', {
-        class: 'org-nav-row org-nav-leaf' + (isActive ? ' active' : ''),
+        class: 'org-nav-row org-nav-leaf',
         role: 'treeitem',
-        'aria-selected': isActive ? 'true' : 'false',
         tabindex: '0',
-        onclick: () => selectNode({ type: 'user', id: user.id }),
-        ondblclick: () => { location.hash = '#/members/' + user.id },
-        onkeydown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectNode({ type: 'user', id: user.id }) } },
+        onclick: () => { location.hash = '#/members/' + user.id },
+        onkeydown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); location.hash = '#/members/' + user.id } },
       },
       makeIndent(depth),
       h('span', { class: 'org-nav-toggle-gap' }),
@@ -246,6 +233,7 @@ export async function renderList(ctx) {
       h('span', { class: 'org-nav-label' }, user.name)))
     }
 
+    const deptRows = []
     const renderDept = (dep, depth) => {
       if (filter && !filter.visibleDepts.has(dep.id)) return
       const childDepts = (activeTree.childrenByParent.get(dep.id) ?? []).filter(child => !filter || filter.visibleDepts.has(child.id))
@@ -254,8 +242,8 @@ export async function renderList(ctx) {
       const isExpanded = activeExpanded.has(dep.id)
       const isActive = selectedNode.type === 'department' && selectedNode.id === dep.id
 
-      rows.push(h('div', {
-        class: 'org-nav-row' + (isActive ? ' active' : ''),
+      deptRows.push(h('div', {
+        class: 'org-nav-row' + (isActive ? ' active' : '') + (writable ? ' has-actions' : ''),
         role: 'treeitem',
         'aria-expanded': hasChildren ? (isExpanded ? 'true' : 'false') : null,
         'aria-selected': isActive ? 'true' : 'false',
@@ -267,23 +255,37 @@ export async function renderList(ctx) {
       makeToggle(dep.id, hasChildren, isExpanded),
       icon('folder'),
       h('span', { class: 'org-nav-label', title: dep.name }, dep.name),
-      h('span', { class: 'org-nav-count' }, activeTree.totalUserCount(dep.id)),
-      writable && button('', {
-        kind: 'ghost icon-only small org-nav-more',
-        iconName: 'more',
-        title: tf('「{name}」操作', { name: dep.name }),
-        onclick: (event) => {
-          event.stopPropagation()
-          openDeptMenu(event.currentTarget, dep)
-        },
-      })))
+      h('span', { class: 'org-nav-end' },
+        h('span', { class: 'org-nav-count' }, activeTree.totalUserCount(dep.id)),
+        writable && button('', {
+          kind: 'ghost icon-only small org-nav-more',
+          iconName: 'more',
+          title: tf('「{name}」操作', { name: dep.name }),
+          onclick: (event) => {
+            event.stopPropagation()
+            openDeptMenu(event.currentTarget, dep)
+          },
+        }))))
 
       if (hasChildren && isExpanded) {
         for (const child of childDepts) renderDept(child, depth + 1)
         const shownUsers = directUsers.slice(0, MAX_INLINE_LEAVES)
-        for (const user of shownUsers) renderLeaf(user, depth + 1)
+        for (const user of shownUsers) {
+          if (filter && !filter.visibleUsers.has(user.id)) continue
+          deptRows.push(h('div', {
+            class: 'org-nav-row org-nav-leaf',
+            role: 'treeitem',
+            tabindex: '0',
+            onclick: () => { location.hash = '#/members/' + user.id },
+            onkeydown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); location.hash = '#/members/' + user.id } },
+          },
+          makeIndent(depth + 1),
+          h('span', { class: 'org-nav-toggle-gap' }),
+          h('span', { class: 'avatar org-nav-avatar' }, initials(user.name)),
+          h('span', { class: 'org-nav-label' }, user.name)))
+        }
         if (directUsers.length > MAX_INLINE_LEAVES) {
-          rows.push(h('div', { class: 'org-nav-more-hint' },
+          deptRows.push(h('div', { class: 'org-nav-more-hint' },
             makeIndent(depth + 1),
             h('span', { class: 'org-nav-toggle-gap' }),
             tf('其余 {n} 人请在右侧列表查看', { n: directUsers.length - MAX_INLINE_LEAVES })))
@@ -293,10 +295,19 @@ export async function renderList(ctx) {
 
     for (const rootDep of activeTree.childrenByParent.get('') ?? []) renderDept(rootDep, 0)
 
+    if (deptRows.length > 0 || (q === '' && writable)) {
+      rows.push(h('div', { class: 'org-nav-section' },
+        h('span', { class: 'org-nav-section-title' }, t('部门')),
+        writable && button('', { kind: 'ghost icon-only small', iconName: 'plus', title: t('新建部门'), onclick: () => departmentDialog(ctx) })))
+      if (deptRows.length > 0) rows.push(...deptRows)
+      else rows.push(h('div', { class: 'org-nav-empty' }, t('暂无部门')))
+    }
+
     const unassignedVisible = activeTree.unassignedUsers.filter(user => !filter || filter.visibleUsers.has(user.id))
     if (unassignedVisible.length > 0 && (!filter || filter.showUnassigned)) {
       const isExpanded = activeExpanded.has(UNASSIGNED_NODE)
       const isActive = selectedNode.type === 'unassigned'
+      if (rows.length > 0) rows.push(h('div', { class: 'org-nav-divider', role: 'separator' }))
       rows.push(h('div', {
         class: 'org-nav-row' + (isActive ? ' active' : ''),
         role: 'treeitem',
@@ -309,7 +320,7 @@ export async function renderList(ctx) {
       makeToggle(UNASSIGNED_NODE, true, isExpanded),
       icon('user'),
       h('span', { class: 'org-nav-label muted' }, t('未分配部门')),
-      h('span', { class: 'org-nav-count' }, unassignedVisible.length)))
+      h('span', { class: 'org-nav-end' }, h('span', { class: 'org-nav-count' }, unassignedVisible.length))))
 
       if (isExpanded) {
         const shownUsers = unassignedVisible.slice(0, MAX_INLINE_LEAVES)
@@ -335,23 +346,6 @@ export async function renderList(ctx) {
       contextHost.replaceChildren(h('div', { class: 'org-context-bar' },
         h('span', { class: 'org-context-title' }, icon('user'), t('未分配部门')),
         h('span', { class: 'muted' }, t('以下成员尚未归属部门，点击成员可设置所属部门'))))
-      return
-    }
-    if (selectedNode.type === 'user') {
-      const person = tree.userById.get(selectedNode.id)
-      if (!person) { contextHost.replaceChildren(); return }
-      const deptText = tree.deptPath(person.department_id) || t('未分配部门')
-      contextHost.replaceChildren(h('div', { class: 'org-context-bar' },
-        h('div', { class: 'org-context-info' },
-          h('span', { class: 'org-context-title' }, h('span', { class: 'avatar org-nav-avatar' }, initials(person.name)), person.name),
-          h('span', { class: 'muted' }, deptText)),
-        h('div', { class: 'org-context-actions' },
-          person.department_id && tree.deptById.has(person.department_id) && button(t('查看所属部门'), {
-            kind: 'small ghost',
-            onclick: () => selectNode({ type: 'department', id: person.department_id }),
-          }),
-          button(t('查看全员'), { kind: 'small ghost', onclick: () => selectNode({ type: 'all' }) }),
-          h('a', { class: 'btn small', href: '#/members/' + person.id }, t('成员详情')))))
       return
     }
     const dep = tree.deptById.get(selectedNode.id)
@@ -386,7 +380,6 @@ export async function renderList(ctx) {
     const rows = users.filter(user => {
       if (selectedNode.type === 'department' && (!user.department_id || !scopedDepts.has(user.department_id))) return false
       if (selectedNode.type === 'unassigned' && user.department_id && tree.deptById.has(user.department_id)) return false
-      if (selectedNode.type === 'user' && user.id !== selectedNode.id) return false
       return (text === '' || user.name.toLowerCase().includes(text) || (user.email ?? '').toLowerCase().includes(text))
         && (filters.role === '' || user.role === filters.role)
         && (filters.status === '' || user.status === filters.status)
@@ -417,30 +410,12 @@ export async function renderList(ctx) {
     }))
   }
 
-  const hasDirectory = identityInfo?.directory !== null && identityInfo?.directory !== undefined
-  const imQuickBanner = writable && !hasDirectory && h('div', { class: 'im-banner' },
-    h('div', { class: 'im-banner-text' },
-      h('div', { class: 'im-banner-title' }, t('接入企业通讯录，自动同步组织架构与员工登录'))),
-    h('div', { class: 'im-banner-actions' },
-      button(t('接入飞书'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'feishu', identityInfo) }),
-      button(t('接入钉钉'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'dingtalk', identityInfo) }),
-      button(t('接入企业微信'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'wecom', identityInfo) }),
-      button('OIDC', { kind: 'small ghost', onclick: () => oidcConfigDialog(ctx, identityInfo) })))
-  const unassignedBanner = writable && unassignedActive > 0 && h('div', { class: 'flow-banner' },
-    h('div', { class: 'flow-banner-text' },
-      h('div', { class: 'flow-banner-title' }, tf('有 {n} 位在职成员尚未分配场景包', { n: unassignedActive })),
-      h('div', { class: 'flow-banner-sub' }, t('分配场景包后，员工登录即自动获得公司模型与工具策略'))),
-    h('div', { class: 'flow-banner-actions' }, profiles.length === 0
-      ? button(t('新建全员场景包'), { kind: 'small', iconName: 'layers', onclick: () => createProfileDialog(ctx, { initialName: t('通用办公'), initialTarget: { type: 'tenant' }, stay: true }) })
-      : h('a', { class: 'btn small', href: '#/profiles' }, icon('layers'), t('去分配场景包'))))
-
   const sidebar = h('aside', { class: 'org-sidebar' },
     h('div', { class: 'org-sidebar-head' },
       icon('building'),
       h('span', { class: 'org-sidebar-title', title: orgDisplayName(ctx.me.organization.name) }, orgDisplayName(ctx.me.organization.name)),
       writable && h('div', { class: 'org-sidebar-actions' },
-        button('', { kind: 'ghost icon-only small', iconName: 'edit', title: t('编辑组织名称'), onclick: () => ctx.editOrganization() }),
-        button('', { kind: 'ghost icon-only small', iconName: 'plus', title: t('新建部门'), onclick: () => departmentDialog(ctx) }))),
+        button('', { kind: 'ghost icon-only small', iconName: 'edit', title: t('编辑组织名称'), onclick: () => ctx.editOrganization() }))),
     departments.length > 6 && h('div', { class: 'org-sidebar-search' },
       searchBox(t('搜索部门或成员'), value => { treeQuery = value; drawTree() })),
     treeHost)
@@ -463,8 +438,6 @@ export async function renderList(ctx) {
       ] : [],
     }),
     orgTabs('members'),
-    imQuickBanner,
-    unassignedBanner,
     panel({
       flush: true,
       body: h('div', { class: 'org-browser' }, sidebar, mainPane),
@@ -845,7 +818,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
       h('div', { class: 'member-stat' },
         h('div', { class: 'member-stat-label' }, t('最后在线')),
         h('div', { class: 'member-stat-value' }, latestSeen ? timeCell(latestSeen) : t('从未')),
-        h('div', { class: 'member-stat-sub' }, latestSeen ? t('最近一次设备活跃') : t('尚未登录客户端'))),
+        h('div', { class: 'member-stat-sub' }, latestSeen ? absolute(latestSeen) : t('尚未登录客户端'))),
       isDirect
         ? h('div', { class: 'member-stat' },
           h('div', { class: 'member-stat-label' }, t('近 30 天费用')),
@@ -868,14 +841,13 @@ export async function renderDetail(ctx, id, tab = 'config') {
     body = panel({
       title: t('设备'),
       description: t('该成员名下已接入的客户端设备与配置同步状态'),
-      actions: mine.length > 0 ? [h('a', { class: 'btn small ghost', href: '#/devices?user=' + encodeURIComponent(id) }, t('在设备页查看'))] : [],
       flush: true,
       body: table([
         { label: t('设备'), cell: device => h('div', {}, h('div', { class: 'cell-title' }, device.hostname || t('未命名设备')), h('div', { class: 'cell-sub' }, platformLabel(device))) },
         { label: t('同步状态'), cell: device => { const state = DEVICE_STATE[deviceState(device)]; return badge(state.label, state.tone) } },
         { label: t('配置版本'), cell: device => h('span', { class: 'num', title: device.applied_revision === null ? '' : 'r' + device.applied_revision }, device.applied_revision === null ? '—' : 'r' + device.applied_revision) },
         { label: t('最后在线'), cell: device => timeCell(device.last_seen_at) },
-      ], mine, { onRow: () => { location.hash = '#/devices?user=' + encodeURIComponent(id) }, emptyState: empty({ iconName: 'device', title: t('暂无设备') }) }),
+      ], mine, { onRow: device => deviceDrawer(ctx, device, ctx.me.organization.revision), emptyState: empty({ iconName: 'device', title: t('暂无设备') }) }),
     })
   } else if (activeTab === 'usage') {
     body = usageHost
@@ -1088,112 +1060,6 @@ export function summarizeState(state, memberId = '') {
 }
 
 // ---------- departments ----------
-
-export async function renderDepartments(ctx) {
-  const [departments, users, bindings, profiles, quotas, catalog, mcps] = await Promise.all([
-    api('GET', '/admin/api/departments'), api('GET', '/admin/api/users'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/profiles'),
-    ctx.me.gateway === 'direct' ? api('GET', '/admin/api/quotas').catch(() => []) : Promise.resolve([]),
-    ctx.me.gateway === 'direct' ? api('GET', '/admin/api/catalog').catch(() => ({ models: [] })) : Promise.resolve({ models: [] }),
-    ctx.me.gateway === 'direct' ? api('GET', '/admin/api/mcps').catch(() => []) : Promise.resolve([]),
-  ])
-  const mcpName = new Map(mcps.map(item => [item.id, item.title]))
-  const tree = buildOrgTree(departments, users, { onlyActive: true })
-  const profileById = new Map(profiles.map(profile => [profile.id, profile]))
-  const deptProfiles = new Map()
-  const tenantProfiles = []
-  for (const binding of bindings) {
-    const profile = profileById.get(binding.profile_id)
-    if (!profile) continue
-    if (binding.target_type === 'tenant') tenantProfiles.push(profile)
-    else if (binding.target_type === 'department') deptProfiles.set(binding.target_id, [...(deptProfiles.get(binding.target_id) ?? []), profile])
-  }
-  const deptQuotas = new Map()
-  for (const item of quotas) {
-    if (item.quota.scopeType !== 'department' || !item.quota.scopeId) continue
-    deptQuotas.set(item.quota.scopeId, [...(deptQuotas.get(item.quota.scopeId) ?? []), item.quota])
-  }
-
-  const expanded = new Set(departments.filter(dep => (tree.childrenByParent.get(dep.id) ?? []).length > 0).map(dep => dep.id))
-  const writable = ctx.canWrite()
-  const listHost = h('div')
-
-  const drawTree = () => {
-    const rows = []
-    const makeIndent = (depth) => {
-      const indent = h('span', { class: 'org-nav-indent' })
-      indent.style.width = String(depth * 20) + 'px'
-      return indent
-    }
-    const walk = (parent, depth) => {
-      for (const dep of tree.childrenByParent.get(parent) ?? []) {
-        const childDepts = tree.childrenByParent.get(dep.id) ?? []
-        const directUsers = tree.directUsersByDept.get(dep.id) ?? []
-        const hasChildren = childDepts.length > 0 || directUsers.length > 0
-        const isExpanded = expanded.has(dep.id)
-        const bound = deptProfiles.get(dep.id) ?? []
-        const depLimits = deptQuotas.get(dep.id) ?? []
-
-        rows.push(h('li', { class: 'tree-row' },
-          makeIndent(depth),
-          hasChildren
-            ? h('button', {
-              type: 'button',
-              class: 'org-nav-toggle' + (isExpanded ? ' expanded' : ''),
-              'aria-label': isExpanded ? t('收起') : t('展开'),
-              onclick: () => { if (expanded.has(dep.id)) expanded.delete(dep.id); else expanded.add(dep.id); drawTree() },
-            }, icon('chevron'))
-            : h('span', { class: 'org-nav-toggle-gap' }),
-          icon('folder'),
-          h('a', { href: '#/members?department=' + dep.id }, dep.name),
-          bound.length > 0 && h('span', { class: 'tree-badges' }, bound.map(profile => h('a', { class: 'badge plain', href: '#/profiles/' + profile.id }, profile.name))),
-          depLimits.length > 0 && h('span', { class: 'tree-badges' }, depLimits.map(q => h('button', {
-            type: 'button', class: 'badge-btn', title: t('编辑部门额度'),
-            onclick: () => writable && quotaDialog(ctx, { users, departments, catalog, mcps }, q, { scopeType: 'department', scopeId: dep.id }),
-          }, badge((q.targetType === 'mcp' ? quotaTargetLabel(q, mcpName) + ' · ' : '') + PERIOD_LABEL[q.period] + ' ' + quotaAmount(q.metric, q.amount), 'plain')))),
-          h('span', { class: 'count' }, tf('{n} 人', { n: tree.totalUserCount(dep.id) })),
-          writable && h('span', { class: 'tree-actions' },
-            button(t('场景包'), { kind: 'ghost small', iconName: 'layers', title: tf('为「{name}」分配场景包', { name: dep.name }), onclick: () => assignTargetProfilesDialog(ctx, { targetType: 'department', targetId: dep.id, targetName: dep.name }) }),
-            ctx.me.gateway === 'direct' && button(depLimits.length > 0 ? t('编辑额度') : t('设置额度'), { kind: 'ghost small', iconName: 'gauge', title: tf('为「{name}」设置部门额度', { name: dep.name }), onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, depLimits[0], { scopeType: 'department', scopeId: dep.id }) }),
-            button('', { kind: 'ghost icon-only small', iconName: 'plus', title: tf('在「{name}」下新建部门', { name: dep.name }), onclick: () => departmentDialog(ctx, dep) }))))
-
-        if (hasChildren && isExpanded) {
-          walk(dep.id, depth + 1)
-          for (const user of directUsers) {
-            rows.push(h('li', { class: 'tree-row tree-leaf' },
-              makeIndent(depth + 1),
-              h('span', { class: 'org-nav-toggle-gap' }),
-              h('span', { class: 'avatar org-nav-avatar' }, initials(user.name)),
-              h('a', { href: '#/members/' + user.id }, user.name),
-              user.email && h('span', { class: 'faint' }, user.email),
-              h('span', { class: 'tree-badges' }, roleBadge(user.role)),
-              h('span', { class: 'count' }, h('a', { class: 'faint', href: '#/members/' + user.id }, t('详情')))))
-          }
-        }
-      }
-    }
-    walk('', 0)
-    listHost.replaceChildren(rows.length === 0
-      ? empty({ iconName: 'tree', title: t('暂无部门'), text: t('新建部门或在导入成员 CSV 时自动创建'), action: writable ? button(t('新建部门'), { kind: 'primary', onclick: () => departmentDialog(ctx) }) : null })
-      : h('ul', { class: 'tree' }, rows))
-  }
-  drawTree()
-
-  ctx.render([{ label: t('成员与组织'), href: '#/members' }, { label: t('部门与权限') }], [
-    pageHead({
-      title: t('成员与组织'),
-      actions: writable && departments.length > 0 ? [button(t('新建部门'), { kind: 'primary', iconName: 'plus', onclick: () => departmentDialog(ctx) })] : [],
-    }),
-    orgTabs('departments'),
-    tenantProfiles.length > 0 && callout('info', h('span', {},
-      t('全员默认场景包：'),
-      ...tenantProfiles.flatMap((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]),
-      t('。下方可为各部门叠加专属场景包与部门额度'))),
-    panel({
-      flush: true,
-      body: listHost,
-    }),
-  ].filter(Boolean))
-}
 
 function departmentDialog(ctx, parent) {
   const nameError = h('div', { class: 'error', role: 'alert' })

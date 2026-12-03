@@ -288,7 +288,7 @@ export async function renderMcp(ctx) {
     return row.key === null ? h('span', { class: 'faint' }, t('未分配部门')) : h('a', { href: here({ department: row.key }) }, deptName.get(row.key) ?? row.key)
   }
 
-  ctx.render([{ label: t('用量与额度'), href: '#/usage' }, { label: t('MCP 用量') }], [
+  ctx.render([{ label: t('用量与额度') }], [
     pageHead({
       title: t('用量与额度'),
       actions: [h('a', { class: 'btn', href: '/admin/api/usage/mcp/export?' + params, download: '' }, icon('download'), t('导出 CSV'))],

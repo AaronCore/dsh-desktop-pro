@@ -407,7 +407,6 @@ export async function render(ctx) {
     title: tf('{source}通讯录同步', { source: sourceName }),
     description: tf('每 {n} 分钟自动全量同步组织架构与成员；单次停用超过 {p}% 时自动暂停以防误停', { n: directory.intervalMinutes, p: directory.maxDisablePercent }),
     actions: [
-      h('a', { class: 'btn small ghost', href: '#/departments' }, t('按部门分配场景包')),
       button(t('预览变更'), { kind: 'small', iconName: 'search', onclick: () => previewDialog(ctx, directory.source) }),
       writable && button(t('立即同步'), { kind: 'small primary', iconName: 'refresh', onclick: (event) => busy(event.currentTarget, () => syncNow(ctx, false)) }),
     ],
@@ -444,11 +443,10 @@ export async function render(ctx) {
     ], directory.runs, { emptyState: empty({ iconName: 'history', title: t('暂无同步记录') }) }),
   })
 
-  ctx.render([{ label: t('成员与组织'), href: '#/members' }, { label: t('登录与通讯录') }], [
+  ctx.render([{ label: t('成员与组织') }], [
     pageHead({ title: t('成员与组织') }),
     tabs([
-      { id: 'members', label: t('成员'), href: '#/members' },
-      { id: 'departments', label: t('部门与权限'), href: '#/departments' },
+      { id: 'members', label: t('成员与部门'), href: '#/members' },
       { id: 'identity', label: t('登录与通讯录'), href: '#/identity' },
     ], 'identity'),
     imCards,

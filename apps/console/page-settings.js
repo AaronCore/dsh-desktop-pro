@@ -144,7 +144,7 @@ export async function renderDistribution(ctx) {
     }),
   ]
 
-  ctx.render([{ label: t('设备与接入'), href: '#/devices' }, { label: t('员工接入') }], [
+  ctx.render([{ label: t('设备与接入') }], [
     pageHead({
       title: t('设备与接入'),
     }),

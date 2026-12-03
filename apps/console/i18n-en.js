@@ -2616,4 +2616,7 @@ export const EN = {
   '按模型库单价估算': 'Estimated from Model library pricing',
   '在服务端启用内置托管（DSH_GATEWAY=direct）并为 MCP 开启服务端代理后，工具调用次数、耗时与成功率将记录在此': 'With built-in hosting (DSH_GATEWAY=direct) and MCP server proxy enabled, tool calls, latency, and success rates are recorded here',
   '在「MCP 库」中为远程 MCP 开启服务端代理后，工具调用记录将显示在此': 'Enable server proxy on a remote MCP server in the MCP library to see tool calls here',
+  // IA & cross-link simplification
+  '成员与部门': 'Members & departments',
+  '已新建 Skill，可在场景包的「插件、Skill 与 MCP」页签中引用下发': 'Skill created; attach it under a profile\'s Plugins, skills & MCP tab',
 }

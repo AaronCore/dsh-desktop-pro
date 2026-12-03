@@ -286,7 +286,7 @@ export async function render(ctx) {
       actionLabel: t('查看额度'),
     })
   }
-  if (unassignedActive > 0 && profiles.length > 0) {
+  if (!setup && unassignedActive > 0 && profiles.length > 0) {
     issues.push({
       tone: 'warn',
       title: tf('{n} 位在职成员未分配场景包', { n: unassignedActive }),
@@ -405,7 +405,9 @@ export async function render(ctx) {
     title: t('工作区资源'),
     flush: true,
     body: h('ul', { class: 'stat-list' }, [
-      statRow(t('场景包覆盖'), activeUsers.length > 0 ? tf('{n} / {total} 人', { n: full(coveredActive), total: full(activeUsers.length) }) : tf('{n} 个', { n: full(profiles.length) }), '#/profiles'),
+      usage
+        ? statRow(t('场景包覆盖'), activeUsers.length > 0 ? tf('{n} / {total} 人', { n: full(coveredActive), total: full(activeUsers.length) }) : tf('{n} 个', { n: full(profiles.length) }), '#/profiles')
+        : statRow(t('场景包'), tf('{n} 个', { n: full(profiles.length) }), '#/profiles'),
       isDirect && statRow(t('可用模型'), tf('{n} 个已启用', { n: full(enabledModels.length) }), '#/models'),
       statRow(t('插件市场'), tf('{n} 个已上架', { n: full(approvedPlugins.length) }), '#/market'),
       statRow(t('Skill 库'), tf('{n} 个', { n: full((skills ?? []).length) }), '#/skills'),
@@ -417,10 +419,7 @@ export async function render(ctx) {
     ? panel({
       title: t('近 14 天用量趋势'),
       actions: [h('a', { class: 'btn small ghost', href: '#/usage' }, t('用量分析'))],
-      body: [
-        miniTrendChart(usage, ctx.me.today),
-        enterpriseTotal > 0 && h('div', { class: 'subsection' }, rolloutPanel(activeDevices, revision, { compact: true })),
-      ].filter(Boolean),
+      body: miniTrendChart(usage, ctx.me.today),
     })
     : panel({
       title: t('配置下发进度'),
@@ -466,8 +465,7 @@ export async function render(ctx) {
         toast(t('已复制员工加入地址'))
       },
     }))
-  }
-  if (ctx.canWrite()) {
+  } else if (ctx.canWrite()) {
     headerActions.push(h('a', { class: bootstrapBanner ? 'btn' : 'btn primary', href: '#/distribution' }, icon('download'), t('员工接入')))
   }
 

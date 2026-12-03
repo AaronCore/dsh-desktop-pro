@@ -46,7 +46,6 @@ const ROUTES = [
   [/^#\/overview$/, overview.render],
   [/^#\/members$/, members.renderList],
   [/^#\/members\/([^/]+)(?:\/([a-z-]+))?$/, members.renderDetail],
-  [/^#\/departments$/, members.renderDepartments],
   [/^#\/identity$/, identity.render],
   [/^#\/profiles$/, profiles.renderList],
   [/^#\/profiles\/([^/]+)(?:\/([a-z-]+))?$/, profiles.renderDetail],
@@ -144,7 +143,6 @@ function shell(crumbs, content) {
         h('div', { class: 'cell-sub' }, ROLE_LABEL[me.role] ?? me.role),
         me.serverVersion && h('div', { class: 'cell-sub mono' }, 'Console v' + me.serverVersion)),
       ctx.canWrite() && h('button', { role: 'menuitem', onclick: () => { dismissMenu(false); void editOrganizationDialog() } }, icon('edit'), t('编辑组织名称')),
-      h('a', { href: '#/distribution', role: 'menuitem', onclick: () => dismissMenu(false) }, icon('download'), t('员工接入')),
       h('a', { href: DOCS_ENTERPRISE_URL(), target: '_blank', rel: 'noreferrer', role: 'menuitem', onclick: () => dismissMenu(false) }, icon('book'), t('部署指南')),
       h('button', { role: 'menuitem', onclick: async () => { clearReturnHash(); await api('POST', '/admin/api/logout'); history.replaceState(null, '', location.pathname); location.reload() } }, icon('logout'), t('退出登录')))
     menuHost.replaceChildren(menu)
@@ -241,8 +239,12 @@ const ctx = {
 }
 
 async function route() {
-  if (location.hash.split('?')[0] === '#/gateway') {
+  const bareHash = location.hash.split('?')[0]
+  if (bareHash === '#/gateway') {
     lastHash = '#/models?section=gateway'
+    history.replaceState(null, '', lastHash)
+  } else if (bareHash === '#/departments') {
+    lastHash = '#/members'
     history.replaceState(null, '', lastHash)
   }
   const [hash, query = ''] = (location.hash || '#/overview').split('?')
