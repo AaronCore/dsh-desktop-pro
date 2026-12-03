@@ -520,6 +520,7 @@ function loadingPageUrl(): string {
 /** Reassure the user as a first launch moves beyond its usual 10–20 seconds. */
 function scheduleLoadingHints(): void {
   const generation = ++loadingHintGeneration
+  if (admission.kind === 'pending' && admission.interactive) return
   const chinese = localeChinese()
   const steps = chinese
     ? [
@@ -553,24 +554,37 @@ function scheduleLoadingHints(): void {
  * reveals the connection button instead — with no page, the official settings
  * dialog (which now owns the connection form) cannot be reached.
  */
-function updateLoadingStatus(chinese: string, english: string, state: 'busy' | 'failed' = 'busy'): void {
+function updateLoadingStatus(chinese: string, english: string, state: 'busy' | 'failed' | 'sign-in' = 'busy'): void {
   const window = mainWindow
   // Not webContents.getURL(): it stays empty until the data document commits,
   // which is exactly when the first status update is issued. Electron holds
   // the script until the page stops loading, so an early call still lands.
   if (mainSurface !== 'loading' || window === null || window.isDestroyed() || window.webContents.isDestroyed()) return
-  const message = localeChinese() ? chinese : english
-  const failed = String(state === 'failed')
+  const isChinese = localeChinese()
+  const message = isChinese ? chinese : english
+  const failed = state === 'failed'
+  const signInWait = state === 'sign-in'
+  const heading = signInWait
+    ? (isChinese ? '请在浏览器完成企业账号登录' : 'Sign in in your browser')
+    : (isChinese ? '正在启动 DSH Desktop Pro' : 'Starting DSH Desktop Pro')
+  const actionLabel = signInWait
+    ? (isChinese ? '取消登录' : 'Cancel sign-in')
+    : (isChinese ? 'Web UI 连接…' : 'Web UI connection…')
+  const actionScript = signInWait
+    ? '() => { window.desktop?.local?.cancelSignIn?.() }'
+    : '() => { window.desktop?.openConnectionSettings?.() }'
   void window.webContents.executeJavaScript(
-    `document.getElementById('loading-status')?.replaceChildren(${JSON.stringify(message)});`
-    + `document.getElementById('loading-status')?.toggleAttribute('hidden', ${state !== 'failed'});`
+    `document.querySelector('h1')?.replaceChildren(${JSON.stringify(heading)});`
+    + `document.getElementById('loading-status')?.replaceChildren(${JSON.stringify(message)});`
+    + `document.getElementById('loading-status')?.toggleAttribute('hidden', ${!failed && !signInWait});`
     + `document.querySelector('.activity')?.toggleAttribute('hidden', ${failed});`
-    + `document.querySelector('.hint')?.toggleAttribute('hidden', ${failed});`
+    + `document.querySelector('.hint')?.toggleAttribute('hidden', ${failed || signInWait});`
     // The page's own CSP forbids inline script, so the click seat is bound
     // from here. onclick (not addEventListener) keeps repeat calls idempotent.
     + `(() => { const b = document.getElementById('loading-action'); if (b === null) return;`
-    + ` b.hidden = !${failed};`
-    + ` b.onclick = () => { window.desktop?.openConnectionSettings?.() } })();`,
+    + ` b.textContent = ${JSON.stringify(actionLabel)};`
+    + ` b.hidden = ${!failed && !signInWait};`
+    + ` b.onclick = ${actionScript}; })();`,
     true,
   ).catch(() => {})
 }
@@ -1919,10 +1933,13 @@ type Admission =
   | { kind: 'refused'; readiness: Exclude<Readiness, { kind: 'ready' }> }
 let admission: Admission = enterprise.active() ? { kind: 'pending', interactive: false } : { kind: 'admitted' }
 
+let activeSignInAbort: AbortController | undefined
+
 function showAdmissionProgress(interactive: boolean): void {
   updateLoadingStatus(
-    interactive ? '请在浏览器中完成企业账号登录…' : '正在获取企业配置…',
+    interactive ? '请在浏览器中完成企业账号登录，完成后将自动返回…' : '正在获取企业配置…',
     interactive ? 'Finish signing in with your organisation account in the browser…' : 'Getting your organisation configuration…',
+    interactive ? 'sign-in' : 'busy',
   )
 }
 
@@ -1938,10 +1955,14 @@ async function startConnection(settings: ClientSettings, force: boolean, interac
       showAdmissionProgress(interactive)
     }
     let readiness: Readiness
+    const signInAbort = interactive ? new AbortController() : undefined
+    activeSignInAbort = signInAbort
     try {
-      readiness = await enterprise.prepare(interactive)
+      readiness = await enterprise.prepare(interactive, signInAbort?.signal)
     } catch (error) {
       readiness = { kind: 'blocked', title: localeChinese() ? '企业配置无法应用' : 'The organisation configuration could not be applied', reason: error instanceof Error ? error.message : String(error) }
+    } finally {
+      if (activeSignInAbort === signInAbort) activeSignInAbort = undefined
     }
     if (readiness.kind !== 'ready') {
       showEnterpriseGate(readiness)
@@ -2261,6 +2282,7 @@ const desktopIpc = createDesktopIpc({
   retryConnection,
   useSmartFromLocalDocument,
   completeOnboardingPersonal,
+  cancelSignInFromLocalDocument: () => { activeSignInAbort?.abort() },
   personalFromGate: () => { void switchPersonalMode(true) },
   diagnosticsFromGate: () => { void exportDiagnostics() },
   getDesktopUpdater: () => desktopUpdater,

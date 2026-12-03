@@ -349,7 +349,25 @@ export class ServerSession {
         server = createServer((req, res) => {
           const url = new URL(req.url ?? '/', 'http://127.0.0.1')
           if (url.pathname !== '/callback') { res.writeHead(404).end(); return }
-          const ok = url.searchParams.get('state') === state && url.searchParams.get('code') !== null
+          const stateMatched = url.searchParams.get('state') === state
+          const callbackError = stateMatched ? url.searchParams.get('error') : null
+          if (callbackError !== null) {
+            const errorCode = url.searchParams.get('error_description') ?? callbackError
+            const detail = errorCode === 'user_disabled'
+              ? zh(this.options.chinese, '你的账号已被管理员停用，请联系 IT 管理员。', 'Your account has been disabled by your administrator. Please contact IT.')
+              : errorCode === 'not_a_member' || errorCode === 'not_in_directory'
+                ? zh(this.options.chinese, '你的账号尚未开通本组织权限，请联系 IT 管理员。', 'Your account is not enabled for this organisation. Please contact IT.')
+                : errorCode === 'wrong_organization'
+                  ? zh(this.options.chinese, '请使用公司指定的组织账号登录。', 'Please sign in with your organisation account.')
+                  : signInRefusedMessage(this.options.chinese, errorCode)
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+            res.end(CALLBACK_HTML(false, copy.failed, detail, copy.lang))
+            clearTimeout(timer)
+            signal?.removeEventListener('abort', abort)
+            reject(new SessionError(errorCode === 'user_disabled' ? 'device-revoked' : 'sign-in-required', detail))
+            return
+          }
+          const ok = stateMatched && url.searchParams.get('code') !== null
           res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
           if (!ok) {
             res.end(CALLBACK_HTML(false, copy.failed, copy.failedDetail ?? '', copy.lang))

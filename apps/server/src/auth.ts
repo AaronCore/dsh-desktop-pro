@@ -122,21 +122,25 @@ export function createAuth(store: Store, config: ServerConfig, initialConnectors
   }
 
   /** The provider came back: let its connector establish who it is, then find the member. */
-  async function callback(idp: string, params: URLSearchParams): Promise<{ flow: Flow; person: User }> {
+  async function callback(idp: string, params: URLSearchParams): Promise<{ flow: Flow; person: User } | { flow: Flow; errorCode: string }> {
     const source = connector(idp)
     const current = await flow(params.get('state') ?? '')
     if (current.idp !== idp || current.idp_verifier === null || current.idp_nonce === null) throw new HttpError(400, 'login_state')
     let identity: SignedInIdentity
     try {
       identity = await source.complete(params, { nonce: current.idp_nonce, verifier: current.idp_verifier, redirectUri: callbackUrl(idp) })
+      return { flow: current, person: await resolvePerson(identity) }
     } catch (error) {
       if (error instanceof IdentityError) {
         if (error.code === 'wrong_organization') await store.audit({ actorType: 'system', action: 'login.refused', detail: { provider: idp, reason: 'wrong_organization' } })
+        if (current.kind === 'client' && current.client_redirect !== null) return { flow: current, errorCode: error.code }
         throw new HttpError(error.status, error.code, error.message)
+      }
+      if (error instanceof HttpError && current.kind === 'client' && current.client_redirect !== null && error.status === 403) {
+        return { flow: current, errorCode: error.code }
       }
       throw error
     }
-    return { flow: current, person: await resolvePerson(identity) }
   }
 
   async function resolvePerson(identity: SignedInIdentity): Promise<User> {
@@ -166,11 +170,29 @@ export function createAuth(store: Store, config: ServerConfig, initialConnectors
   }
 
   /** Development login: an e-mail form. Never enable it on a reachable deployment. */
-  async function devLogin(flowId: string, email: string): Promise<{ flow: Flow; person: User }> {
+  async function devLogin(flowId: string, email: string): Promise<{ flow: Flow; person: User } | { flow: Flow; errorCode: string }> {
     if (!config.devLogin) throw new HttpError(404, 'not_found')
     const current = await flow(flowId)
     const normalised = email.toLowerCase()
-    return { flow: current, person: await resolvePerson({ provider: 'dev', subject: normalised, name: normalised.split('@')[0] ?? normalised, email: normalised, emailVerified: true, directoryBound: false }) }
+    try {
+      return { flow: current, person: await resolvePerson({ provider: 'dev', subject: normalised, name: normalised.split('@')[0] ?? normalised, email: normalised, emailVerified: true, directoryBound: false }) }
+    } catch (error) {
+      if (error instanceof HttpError && current.kind === 'client' && current.client_redirect !== null && error.status === 403) {
+        return { flow: current, errorCode: error.code }
+      }
+      throw error
+    }
+  }
+
+  /** Finish a refused client flow by redirecting the error code back to the client's loopback callback. */
+  async function clientErrorRedirect(current: Flow, errorCode: string): Promise<string> {
+    if (current.client_redirect === null) throw new HttpError(400, 'login_state')
+    await store.db.run('DELETE FROM login_flows WHERE id = $1', [current.id])
+    const target = new URL(current.client_redirect)
+    target.searchParams.set('error', 'access_denied')
+    target.searchParams.set('error_description', errorCode)
+    target.searchParams.set('state', current.client_state ?? '')
+    return target.href
   }
 
   /** Finish a client flow: a one-time code for the loopback redirect. */
@@ -342,7 +364,7 @@ export function createAuth(store: Store, config: ServerConfig, initialConnectors
   }
 
   return {
-    setConnectors, signInMethods, callbackUrl, startFlow, flow, redirectTo, callback, devLogin, issueCode, token, logout, revokeUserSessions,
+    setConnectors, signInMethods, callbackUrl, startFlow, flow, redirectTo, callback, devLogin, issueCode, clientErrorRedirect, token, logout, revokeUserSessions,
     authenticate, consoleSession, consolePerson, consoleLogout, bootstrapSession, bootstrapValid, bootstrapOpen,
   }
 }

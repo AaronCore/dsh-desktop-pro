@@ -313,10 +313,35 @@ try {
   assert.equal(sameSite.status, 200)
   console.log('✓ cross-site writes to the console API are refused')
 
-  // ---- people the server does not know ----
+  // ---- people the server does not know & disabled users (FIX-005) ----
   const stranger = client('eve@evil.example', enrollment.value, 'eve')
-  await assert.rejects(stranger.signIn(), error => error instanceof SessionError && error.kind === 'cancelled')
+  await assert.rejects(stranger.signIn(), error => error instanceof SessionError && error.kind === 'sign-in-required')
   assert.equal(stranger.isSignedIn(), false)
+
+  // Disabled employee OAuth flow redirects back with error=access_denied&error_description=user_disabled
+  // so client signIn fails immediately (< 1s) with Chinese disabled copy instead of waiting for 5m timeout.
+  const dora = (await admin('POST', '/admin/api/users', { name: 'Dora', email: 'dora@acme.example' })).body
+  await admin('PATCH', '/admin/api/users/' + dora.id, { status: 'disabled' })
+  const doraSession = new ServerSession({
+    enrollment: enrollment.value, home: join(work, 'dora'), secrets: PLAIN_CODEC,
+    openBrowser: browserFor('dora@acme.example'), clientVersion: '1.0.0', chinese: () => true, signInTimeoutMs: 5000,
+  })
+  const disabledStarted = Date.now()
+  await assert.rejects(
+    doraSession.signIn(),
+    error => error instanceof SessionError && error.kind === 'device-revoked' && error.message.includes('停用'),
+  )
+  assert.ok(Date.now() - disabledStarted < 2000, 'disabled sign-in fails promptly via callback redirect, not timeout')
+
+  // Cancelling while waiting for browser login aborts immediately.
+  const cancelCtrl = new AbortController()
+  const slowSession = new ServerSession({
+    enrollment: enrollment.value, home: join(work, 'cancel-wait'), secrets: PLAIN_CODEC,
+    openBrowser: () => { setTimeout(() => cancelCtrl.abort(), 30) }, clientVersion: '1.0.0', chinese: () => true, signInTimeoutMs: 5000,
+  })
+  const cancelStarted = Date.now()
+  await assert.rejects(slowSession.signIn(cancelCtrl.signal), error => error instanceof SessionError && error.kind === 'cancelled')
+  assert.ok(Date.now() - cancelStarted < 1000, 'cancelling sign-in rejects immediately')
 
   // ---- auditors read, never write ----
   const audrey = users.find(user => user.email === 'audit@acme.example')

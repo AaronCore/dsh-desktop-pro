@@ -289,7 +289,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   }
 
   /** Decide whether the runtime may start, signing in first when asked to. */
-  async function prepare(interactive: boolean): Promise<Readiness> {
+  async function prepare(interactive: boolean, signal?: AbortSignal): Promise<Readiness> {
     problems = []
     backOnline()
     if (source.kind === 'personal' || !active()) return { kind: 'ready' }
@@ -316,7 +316,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       if (!current.isSignedIn()) {
         if (!interactive) return { kind: 'sign-in', ...gate }
         try {
-          await current.signIn()
+          await current.signIn(signal)
           options.focusApp?.()
         } catch (error) {
           return { kind: 'sign-in', ...gate, reason: error instanceof Error ? error.message : String(error) }

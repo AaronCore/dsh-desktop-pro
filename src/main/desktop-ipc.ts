@@ -32,6 +32,7 @@ interface Options {
   retryConnection: () => void
   useSmartFromLocalDocument: () => void
   completeOnboardingPersonal: () => void
+  cancelSignInFromLocalDocument?: () => void
   /** Organisation gate: opt out to personal mode (when allowed) / save a support bundle. */
   personalFromGate: () => void
   diagnosticsFromGate: () => void
@@ -191,6 +192,10 @@ export function createDesktopIpc(options: Options) {
     ipcMain.on('desktop:local:onboarding-personal', (event) => {
       if (!localDocumentCaller(event)) return
       options.completeOnboardingPersonal()
+    })
+    ipcMain.on('desktop:local:cancel-signin', (event) => {
+      if (!localDocumentCaller(event)) return
+      options.cancelSignInFromLocalDocument?.()
     })
     ipcMain.handle('desktop:local:onboarding-join', async (event, server: unknown) => {
       if (!localDocumentCaller(event)) throw bridgeDenied()

@@ -314,8 +314,12 @@ export async function createApp(options: AppOptions): Promise<App> {
     redirect(res, await auth.redirectTo(params['idp'] ?? '', await auth.flow(url.searchParams.get('flow') ?? '')))
   })
 
-  async function finishLogin(ctx: Context, done: { flow: Awaited<ReturnType<Auth['flow']>>; person: User }): Promise<void> {
+  async function finishLogin(ctx: Context, done: Awaited<ReturnType<Auth['callback']>>): Promise<void> {
     setCookie(ctx.res, AUTH_AUDIENCE_COOKIE, '', { secure: secureCookies, maxAge: 0 })
+    if ('errorCode' in done) {
+      redirect(ctx.res, await auth.clientErrorRedirect(done.flow, done.errorCode))
+      return
+    }
     if (done.flow.kind === 'console') {
       const cookie = await auth.consoleSession(done.person)
       setCookie(ctx.res, CONSOLE_COOKIE, cookie, { secure: secureCookies, maxAge: config.refreshTokenDays * 86_400 })
