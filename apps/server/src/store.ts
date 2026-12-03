@@ -199,11 +199,15 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   }
 
   async function createProfile(input: { name: string; description?: string; spec: unknown }, actor: string): Promise<Profile> {
+    const name = input.name.trim()
+    if (name === '') throw new HttpError(400, 'invalid_name')
     const spec = checkSpec(input.spec)
     const id = newId('prf')
     const now = Date.now()
     await db.transaction(async (tx) => {
-      await tx.run('INSERT INTO profiles (id, tenant_id, name, description, current_version, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, $5)', [id, tenantId, input.name, input.description ?? null, now])
+      const dup = await tx.get<{ id: string }>('SELECT id FROM profiles WHERE tenant_id = $1 AND LOWER(name) = LOWER($2)', [tenantId, name])
+      if (dup !== undefined) throw new HttpError(409, 'profile_name_taken')
+      await tx.run('INSERT INTO profiles (id, tenant_id, name, description, current_version, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, $5)', [id, tenantId, name, input.description ?? null, now])
       await tx.run('INSERT INTO profile_versions (tenant_id, profile_id, version, spec, note, created_by, created_at) VALUES ($1, $2, 1, $3, $4, $5, $6)', [tenantId, id, JSON.stringify(spec), 'created', actor, now])
     })
     await bumpRevision()
@@ -230,10 +234,16 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
       if (input.baseVersion !== undefined && input.baseVersion !== current.current_version) {
         throw new HttpError(409, 'profile_conflict', 'profile was modified by another administrator', { currentVersion: current.current_version })
       }
+      const nextName = input.name !== undefined ? input.name.trim() : current.name
+      if (nextName === '') throw new HttpError(400, 'invalid_name')
+      if (nextName.toLowerCase() !== current.name.toLowerCase()) {
+        const dup = await tx.get<{ id: string }>('SELECT id FROM profiles WHERE tenant_id = $1 AND LOWER(name) = LOWER($2) AND id <> $3', [tenantId, nextName, id])
+        if (dup !== undefined) throw new HttpError(409, 'profile_name_taken')
+      }
       const version = current.current_version + 1
       const now = Date.now()
       const updated = await tx.run('UPDATE profiles SET current_version = $1, name = $2, description = $3, updated_at = $4 WHERE tenant_id = $5 AND id = $6 AND current_version = $7',
-        [version, input.name ?? current.name, input.description ?? current.description, now, tenantId, id, current.current_version])
+        [version, nextName, input.description ?? current.description, now, tenantId, id, current.current_version])
       if (updated !== 1) {
         const latest = await tx.get<{ current_version: number }>('SELECT current_version FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
         throw new HttpError(409, 'profile_conflict', 'profile was modified by another administrator', { currentVersion: latest?.current_version ?? current.current_version })

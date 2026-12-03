@@ -148,36 +148,51 @@ export async function createProfileDialog(ctx, options = {}) {
     h('input', { type: 'radio', name: 'template', checked: item === template, onchange: () => { template = item; drawChoices() } }),
     h('div', {}, h('div', { class: 'check-title' }, item.label), h('div', { class: 'check-desc' }, item.desc)))))
   drawChoices()
+  let submitting = false
   return openDialog({
     title: t('新建场景包'),
     wide: true,
     isDirty: () => name.value !== (options.initialName ?? '') || description.value !== '' || template !== TEMPLATES[1],
     build: (close) => {
-      const save = button(assignMode === 'none' ? t('新建并编辑') : t('新建并分配'), { kind: 'primary', onclick: () => busy(save, async () => {
-        const trimmedName = name.value.trim()
-        if (setFieldError(name, nameError, trimmedName === '' ? t('请填写场景包名称') : '')) {
-          name.focus()
-          return
-        }
-        const spec = structuredClone(template.spec)
-        if (typeof options.applyExtra === 'function') await options.applyExtra(spec)
-        const created = await api('POST', '/admin/api/profiles', { name: trimmedName, description: description.value.trim(), spec })
-        if (assignMode === 'assign' && assignTargets.length > 0) {
-          for (const target of assignTargets) {
-            await api('POST', '/admin/api/bindings', {
-              profileId: created.id,
-              targetType: target.type,
-              targetId: target.type === 'tenant' ? '' : target.id,
-            })
+      const save = button(assignMode === 'none' ? t('新建并编辑') : t('新建并分配'), { kind: 'primary', onclick: () => {
+        if (submitting) return
+        submitting = true
+        void busy(save, async () => {
+          const trimmedName = name.value.trim()
+          if (setFieldError(name, nameError, trimmedName === '' ? t('请填写场景包名称') : '')) {
+            name.focus()
+            return
           }
-          toast(assignTargets.length === 1 && assignTargets[0].type === 'tenant'
-            ? t('已新建并分配给全员')
-            : tf('已新建并分配给 {n} 个对象', { n: assignTargets.length }))
-        }
-        close(created)
-        if (options.stay) ctx.refresh()
-        else location.hash = '#/profiles/' + created.id
-      }) })
+          const spec = structuredClone(template.spec)
+          if (typeof options.applyExtra === 'function') await options.applyExtra(spec)
+          let created
+          try {
+            created = await api('POST', '/admin/api/profiles', { name: trimmedName, description: description.value.trim(), spec })
+          } catch (error) {
+            if (error?.code === 'profile_name_taken') {
+              setFieldError(name, nameError, error.message)
+              name.focus()
+              return
+            }
+            throw error
+          }
+          if (assignMode === 'assign' && assignTargets.length > 0) {
+            for (const target of assignTargets) {
+              await api('POST', '/admin/api/bindings', {
+                profileId: created.id,
+                targetType: target.type,
+                targetId: target.type === 'tenant' ? '' : target.id,
+              })
+            }
+            toast(assignTargets.length === 1 && assignTargets[0].type === 'tenant'
+              ? t('已新建并分配给全员')
+              : tf('已新建并分配给 {n} 个对象', { n: assignTargets.length }))
+          }
+          close(created)
+          if (options.stay) ctx.refresh()
+          else location.hash = '#/profiles/' + created.id
+        }).finally(() => { submitting = false })
+      } })
       const assignHost = h('div')
       const updateSave = () => {
         save.textContent = assignMode === 'none' ? t('新建并编辑') : t('新建并分配')

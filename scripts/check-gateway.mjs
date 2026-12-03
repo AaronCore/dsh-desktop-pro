@@ -222,6 +222,19 @@ try {
   assert.match(csv, /Alice,alice@acme\.example,,company-chat,vendor-model-v2/)
   console.log('✓ each request is recorded with tokens, cache, cost and how it ended; usage exports as CSV')
 
+  // Toggling model enabled state records distinct disable/enable audit actions.
+  {
+    const disabled = await admin('PUT', '/admin/api/catalog/models/company-chat', { enabled: false })
+    assert.equal(disabled.status, 200)
+    const afterDisable = (await admin('GET', '/admin/api/audit?limit=5')).body[0]
+    assert.deepEqual([afterDisable.action, afterDisable.target], ['catalog.model.disabled', 'company-chat'])
+    const enabled = await admin('PUT', '/admin/api/catalog/models/company-chat', { enabled: true })
+    assert.equal(enabled.status, 200)
+    const afterEnable = (await admin('GET', '/admin/api/audit?limit=5')).body[0]
+    assert.deepEqual([afterEnable.action, afterEnable.target], ['catalog.model.enabled', 'company-chat'])
+    console.log('✓ model disable and enable record distinct audit actions')
+  }
+
   // ---- limits ----
   const person = (await admin('GET', '/admin/api/users')).body.find(user => user.email === 'alice@acme.example')
   const daily = (await admin('POST', '/admin/api/quotas', { scopeType: 'member_default', period: 'day', metric: 'tokens', amount: 1000, action: 'fallback', fallbackModel: 'cheap' })).body

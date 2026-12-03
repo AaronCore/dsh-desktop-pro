@@ -2011,4 +2011,10 @@ export const EN = {
   '你基于 v{base} 编辑，但服务端已更新到 v{latest}。重新载入会丢弃当前未保存修改，或取消以保留当前草稿并手动对比。': 'Your edits are based on v{base}, while the server is now at v{latest}. Reloading discards your unsaved edits, or keep your draft to review.',
   '保留当前修改': 'Keep my edits',
   '重新载入最新内容': 'Reload latest',
+  '已有同名的场景包，请换一个名称。': 'A profile with that name already exists.',
+  '停用了模型': 'Disabled a model',
+  '启用了模型': 'Enabled a model',
+  '停用模型 {name}': 'Disable model {name}',
+  '停用后，场景包「{profiles}」将无法继续使用该模型，预计影响 {n} 位在职成员。': 'After disabling, profiles "{profiles}" can no longer use this model, affecting {n} active member(s).',
+  '停用后，员工将无法通过网关调用该模型。': 'After disabling, members can no longer call this model through the gateway.',
 }
