@@ -473,9 +473,12 @@ export async function renderList(ctx) {
 
 // ---------- add / edit ----------
 
-function memberDialog(ctx, departments, path, person, initialDepartmentId = '') {
+function memberDialog(ctx, departments, path, person, initialDepartmentId = '', options = {}) {
   // Someone an upstream directory manages: name and department come from it (ADR-0008).
   const managed = person?.source ? SOURCE_LABEL[person.source] ?? person.source : null
+  const isSelf = person !== undefined && person.id === ctx.me.id
+  const roleLocked = person !== undefined && person.role === 'admin' && (isSelf || options.isLastActiveAdmin === true)
+  const roleLockReason = isSelf ? t('不能取消自己的管理员角色') : t('组织至少需要保留一位在职管理员')
   const nameError = h('div', { class: 'error', role: 'alert' })
   const emailError = h('div', { class: 'error', role: 'alert' })
   const name = h('input', { value: person?.name ?? '', autocomplete: 'off', disabled: managed !== null, oninput: () => setFieldError(name, nameError, '') })
@@ -499,6 +502,10 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '') 
       onChange: (items) => { selectedDepartmentId = items[0]?.id ?? '' },
     }).element
   const role = select([['member', t('成员')], ['admin', t('管理员')], ['auditor', t('审计员（只读）')]], person?.role ?? 'member', () => {}, t('角色'))
+  if (roleLocked) {
+    role.disabled = true
+    role.title = roleLockReason
+  }
   return openDialog({
     title: person ? tf('编辑 {name}', { name: person.name }) : t('添加成员'),
     drawer: true,
@@ -524,7 +531,7 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '') 
           field(t('姓名'), name, null, nameError),
           field(t('邮箱'), email, managed !== null ? null : person ? t('创建后不可修改') : t('需与企业登录邮箱一致'), emailError),
           field(t('部门'), departmentControl, t('决定适用的部门场景包')),
-          field(t('角色'), role, t('管理员可编辑配置，审计员仅可查看')),
+          field(t('角色'), role, roleLocked ? roleLockReason : t('管理员可编辑配置，审计员仅可查看')),
         ],
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }
@@ -645,6 +652,11 @@ export async function renderDetail(ctx, id, tab = 'config') {
   const latestSeen = mine.reduce((max, device) => Math.max(max, device.last_seen_at || 0), 0)
   const effectiveProfiles = effectiveProfilesForUser(person, profiles, bindings, departments)
   const writable = ctx.canWrite()
+  const isSelf = person.id === ctx.me.id
+  const activeAdminCount = users.filter(user => user.role === 'admin' && user.status === 'active').length
+  const isLastActiveAdmin = person.role === 'admin' && person.status === 'active' && activeAdminCount <= 1
+  const disableBlocked = isSelf || isLastActiveAdmin
+  const disableReason = isSelf ? t('不能停用自己的账号') : t('组织至少需要保留一位在职管理员')
   const isDirect = ctx.me.gateway === 'direct'
   const validTabs = ['config', 'devices', ...(isDirect ? ['usage'] : []), 'activity']
   const activeTab = validTabs.includes(tab) ? tab : 'config'
@@ -693,9 +705,11 @@ export async function renderDetail(ctx, id, tab = 'config') {
             icon('user'),
             person.email ? person.email : h('span', { class: 'faint' }, t('未设置邮箱'))))),
       writable && h('div', { class: 'member-hero-actions' },
-        button(t('编辑'), { iconName: 'edit', onclick: () => memberDialog(ctx, departments, path, person) }),
+        button(t('编辑'), { iconName: 'edit', onclick: () => memberDialog(ctx, departments, path, person, '', { isLastActiveAdmin }) }),
         person.status === 'active'
-          ? button(t('停用'), { kind: 'danger-outline', iconName: 'ban', onclick: (event) => toggleStatus(event.currentTarget) })
+          ? disableBlocked
+            ? button(t('停用'), { kind: 'danger-outline', iconName: 'ban', disabled: true, title: disableReason })
+            : button(t('停用'), { kind: 'danger-outline', iconName: 'ban', onclick: (event) => toggleStatus(event.currentTarget) })
           : button(t('恢复'), { iconName: 'refresh', onclick: (event) => toggleStatus(event.currentTarget) }))),
     h('div', { class: 'member-hero-stats' },
       h('div', { class: 'member-stat' },

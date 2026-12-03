@@ -1978,4 +1978,10 @@ export const EN = {
   '目标 MCP 服务不存在。': 'The target MCP server does not exist.',
   'MCP 额度仅支持按调用次数统计。': 'MCP quotas only support call-count limits.',
   'MCP 额度仅支持超限拦截。': 'MCP quotas only support blocking when exceeded.',
+  '不能停用自己的账号。': 'You cannot disable your own account.',
+  '不能取消自己的管理员角色。': 'You cannot remove your own administrator role.',
+  '组织至少需要保留一位在职管理员。': 'At least one active administrator must remain.',
+  '不能停用自己的账号': 'You cannot disable your own account',
+  '不能取消自己的管理员角色': 'You cannot remove your own administrator role',
+  '组织至少需要保留一位在职管理员': 'At least one active administrator must remain',
 }

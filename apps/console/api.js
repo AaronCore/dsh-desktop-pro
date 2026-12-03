@@ -78,6 +78,9 @@ function describeError(code, status) {
     invalid_identity_config: t('请完整填写接入所需的必填凭据。'),
     invalid_oidc_issuer: t('OIDC Issuer 必须使用 https://；仅本机开发 IdP 可使用 http:// 回环地址，且不能带凭据、查询或 fragment。'),
     identity_provider_switch: t('检测到旧通讯录服务商同步的成员或部门。为避免复制整套组织架构，不能直接切换服务商；请先按迁移流程清理或转移旧数据。'),
+    cannot_disable_self: t('不能停用自己的账号。'),
+    cannot_demote_self: t('不能取消自己的管理员角色。'),
+    last_admin: t('组织至少需要保留一位在职管理员。'),
   })[code] ?? tf('请求失败（HTTP {status}）', { status })
 }
 
