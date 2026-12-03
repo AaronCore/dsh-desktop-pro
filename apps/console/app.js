@@ -420,23 +420,12 @@ async function login(prefetchedInfo) {
 }
 
 document.title = t('DSH Desktop Pro 控制台')
-<<<<<<< HEAD
 setUnauthorizedHandler(() => {
   if (me === null) return
   me = null
   toast(t('登录已过期，请重新登录。'), 'bad')
   void login()
 })
-try {
-  me = await api('GET', '/admin/api/me')
-  const savedHash = consumeReturnHash()
-  if (!location.hash) history.replaceState(null, '', savedHash || '#/overview')
-  lastHash = location.hash
-  await route()
-} catch (error) {
-  if (error.status === 401) login()
-  else toast(error.message, 'bad')
-=======
 let initialBootstrap = null
 try { initialBootstrap = await api('GET', '/admin/api/bootstrap') } catch { initialBootstrap = null }
 if (initialBootstrap?.authenticated === false) {
@@ -452,5 +441,4 @@ if (initialBootstrap?.authenticated === false) {
     if (error.status === 401) await login(initialBootstrap)
     else toast(error.message, 'bad')
   }
->>>>>>> fix/batch-13-fix-031
 }

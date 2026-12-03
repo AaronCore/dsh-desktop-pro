@@ -239,9 +239,11 @@ try {
   feishu.signingIn = 'on-zhang'
   console.log('✓ feishu: sign-in matches the synced person by union_id; an outsider with a member\'s e-mail is refused')
 
-  // The directory owns name and department; the console owns role and status.
+  // The directory owns name and department; the console owns role and status (while keeping at least one active admin).
+  const li = await userByName(app, '李四')
   assert.equal((await fs1.admin('PATCH', '/admin/api/users/' + zhang.id, { name: 'Renamed' })).status, 409)
-  assert.equal((await fs1.admin('PATCH', '/admin/api/users/' + zhang.id, { role: 'auditor' })).status, 200)
+  assert.equal((await fs1.admin('PATCH', '/admin/api/users/' + zhang.id, { role: 'auditor' })).status, 409)
+  assert.equal((await fs1.admin('PATCH', '/admin/api/users/' + li.id, { role: 'auditor' })).status, 200)
   console.log('✓ feishu: names and departments of managed people are read-only in the console; roles are not')
 
   // Changes upstream: a rename, a move, a resignation, a removed department.

@@ -351,8 +351,8 @@ try {
   const revAfterDisable = (await admin('GET', '/admin/api/me')).body.organization.revision
   assert.ok(revAfterDisable > revBeforeDisable, 'disabling a model bumps config revision')
   const stateAfterDisable = await session.fetchDesiredState()
-  const listedIds = Object.values(stateAfterDisable.models?.providers ?? {}).flatMap(route => route.models.map(m => m.id))
-  assert.equal(listedIds.includes('company-chat'), false, 'disabled model is excluded from desired state')
+  const disabledListedIds = Object.values(stateAfterDisable.models?.providers ?? {}).flatMap(route => route.models.map(m => m.id))
+  assert.equal(disabledListedIds.includes('company-chat'), false, 'disabled model is excluded from desired state')
   const disabledCall = await llm(key, 'chat/completions', { model: 'company-chat', messages: [] })
   assert.equal(disabledCall.status, 400, 'disabled model refusal must not return 403 AUTH')
   const disabledErr = (await disabledCall.json()).error
