@@ -686,14 +686,38 @@ export async function createApp(options: AppOptions): Promise<App> {
     for (const [index, row] of rows.slice(1).entries()) {
       const name = row[column('name')]?.trim() ?? ''
       const email = row[column('email')]?.trim().toLowerCase() ?? ''
-      const role = (row[column('role')]?.trim() || 'member') as Role
-      if (name === '' || !EMAIL.test(email) || !ROLES.includes(role)) { errors.push('row ' + String(index + 2) + ': invalid name, email or role'); continue }
-      const departmentId = column('department') >= 0 && (row[column('department')]?.trim() ?? '') !== '' ? await store.departmentByPath(row[column('department')] ?? '') : null
+      const rawRole = column('role') >= 0 ? (row[column('role')]?.trim().toLowerCase() ?? '') : ''
+      const rawDept = column('department') >= 0 ? (row[column('department')]?.trim() ?? '') : ''
+      if (!EMAIL.test(email) || (rawRole !== '' && !ROLES.includes(rawRole as Role))) {
+        errors.push('row ' + String(index + 2) + ': invalid name, email or role')
+        continue
+      }
       const existing = await store.userByEmail(email)
-      if (existing === undefined) { await store.createUser({ name, email, role, departmentId }); created += 1 }
-      // The directory owns name and department of the people it manages; the CSV can still set the role.
-      else if (existing.source !== null) { await store.updateUser(existing.id, { role }); updated += 1 }
-      else { await store.updateUser(existing.id, { name, role, departmentId }); updated += 1 }
+      if (existing === undefined) {
+        if (name === '') {
+          errors.push('row ' + String(index + 2) + ': invalid name, email or role')
+          continue
+        }
+        const role: Role = rawRole === '' ? 'member' : rawRole as Role
+        const departmentId = rawDept !== '' ? await store.departmentByPath(rawDept) : null
+        await store.createUser({ name, email, role, departmentId })
+        created += 1
+      } else {
+        const patch: Parameters<Store['updateUser']>[1] = {}
+        if (rawRole !== '' && rawRole !== existing.role) patch.role = rawRole as Role
+        // The directory owns name and department of the people it manages; the CSV can still set the role.
+        if (existing.source === null) {
+          if (name !== '' && name !== existing.name) patch.name = name
+          if (rawDept !== '') {
+            const departmentId = await store.departmentByPath(rawDept)
+            if (departmentId !== existing.department_id) patch.departmentId = departmentId
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          await store.updateUser(existing.id, patch)
+          updated += 1
+        }
+      }
     }
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'users.imported', detail: { created, updated, errors: errors.length } })
     sendJson(ctx.res, 200, { created, updated, errors })
