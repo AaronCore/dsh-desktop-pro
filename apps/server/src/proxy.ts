@@ -120,7 +120,7 @@ export function installProxy(router: Router, store: Store, config: ServerConfig,
     const found = (await caller(ctx))?.person
     if (found === undefined) { openAiError(ctx.res, 401, 'invalid_api_key', 'Invalid or revoked DSH gateway key'); return }
     const catalog = new Map((await metering.models()).map(model => [model.id, model]))
-    const models = (await allowedModels(found)).filter(id => catalog.get(id)?.enabled !== false)
+    const models = (await allowedModels(found)).filter(id => catalog.get(id)?.enabled === true)
     ctx.res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
     ctx.res.end(JSON.stringify({ object: 'list', data: models.map(id => ({ id, object: 'model', created: 0, owned_by: 'organization', ...catalog.get(id) !== undefined && { name: catalog.get(id)?.name } })) }))
   })
@@ -174,7 +174,11 @@ export function installProxy(router: Router, store: Store, config: ServerConfig,
         return
       }
       let entry = await metering.model(asked)
-      if (entry !== undefined && !entry.enabled) {
+      if (entry === undefined) {
+        await refuse(400, 'model_not_in_catalog', '模型「' + asked + '」未在公司模型目录中配置，请联系管理员 / Model "' + asked + '" is not configured in the organisation catalog')
+        return
+      }
+      if (!entry.enabled) {
         await refuse(400, 'model_disabled', '模型「' + asked + '」已被管理员停用，请切换其他可用模型。 (Model "' + asked + '" is turned off by your organisation.)')
         return
       }

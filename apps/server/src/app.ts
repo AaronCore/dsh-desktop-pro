@@ -1157,9 +1157,17 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
   router.delete('/admin/api/catalog/models/:id', async (ctx) => {
     const me = await admin(ctx)
-    await metering.deleteModel(ctx.params['id'] ?? '')
+    const id = ctx.params['id'] ?? ''
+    const profilesUsingModel = (await store.profiles())
+      .filter(profile => Object.values(profile.spec.models?.providers ?? {}).some(route => (route.models ?? []).some(model => model.id === id)))
+      .map(profile => profile.name)
+    const usedAsFallback = (await metering.quotas()).some(quota => quota.fallbackModel === id)
+    if (profilesUsingModel.length > 0 || usedAsFallback) {
+      throw new HttpError(409, 'model_in_use', 'model is still referenced by profiles or quotas')
+    }
+    await metering.deleteModel(id)
     await store.bumpRevision()
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'catalog.model.deleted', target: ctx.params['id'] })
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'catalog.model.deleted', target: id })
     sendJson(ctx.res, 200, { ok: true })
   })
 
