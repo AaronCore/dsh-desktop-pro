@@ -22,9 +22,23 @@ export interface Db {
   all<T extends object = Row>(sql: string, params?: Param[]): Promise<T[]>
   get<T extends object = Row>(sql: string, params?: Param[]): Promise<T | undefined>
   run(sql: string, params?: Param[]): Promise<number>
-  /** Serialised: concurrent transactions wait for each other. */
+  /** SQLite serializes transactions. PostgreSQL runs them at serializable isolation. */
   transaction<T>(work: (db: Db) => Promise<T>): Promise<T>
   close(): Promise<void>
+}
+
+export function isSerializationFailure(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === '40001'
+}
+
+/** Retry a database-only transaction once if PostgreSQL rolls it back on a serialization conflict. */
+export async function retryTransaction<T>(db: Db, work: (tx: Db) => Promise<T>): Promise<T> {
+  try {
+    return await db.transaction(work)
+  } catch (error) {
+    if (!isSerializationFailure(error)) throw error
+    return db.transaction(work)
+  }
 }
 
 /** PostgreSQL returns BIGINT as a string; every number here fits a double. */
@@ -40,8 +54,9 @@ async function openSqlite(file: string): Promise<Db> {
   const database = new DatabaseSync(file)
   database.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
   const sqliteSql = (sql: string): string => sql.replace(/\$(\d+)/g, '?$1')
+  // Keep outside statements out of a transaction even when its callback yields.
   let chain: Promise<unknown> = Promise.resolve()
-  const db: Db = {
+  const inner: Db = {
     engine: 'sqlite',
     all: <T extends object>(sql: string, params: Param[] = []) => Promise.resolve(database.prepare(sqliteSql(sql)).all(...params).map(row => normalise<T>(row as Row))),
     get: <T extends object>(sql: string, params: Param[] = []) => {
@@ -49,24 +64,32 @@ async function openSqlite(file: string): Promise<Db> {
       return Promise.resolve(row === undefined ? undefined : normalise<T>(row))
     },
     run: (sql, params = []) => Promise.resolve(Number(database.prepare(sqliteSql(sql)).run(...params).changes)),
-    transaction<T>(work: (inner: Db) => Promise<T>): Promise<T> {
-      const next = chain.then(async () => {
-        database.exec('BEGIN IMMEDIATE')
-        try {
-          const result = await work(db)
-          database.exec('COMMIT')
-          return result
-        } catch (error) {
-          database.exec('ROLLBACK')
-          throw error
-        }
-      })
-      chain = next.catch(() => undefined)
-      return next
-    },
+    transaction: () => Promise.reject(new Error('nested transactions are not supported')),
     close: () => { database.close(); return Promise.resolve() },
   }
-  return db
+  function enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const next = chain.then(work)
+    chain = next.catch(() => undefined)
+    return next
+  }
+  return {
+    engine: 'sqlite',
+    all: <T extends object>(sql: string, params: Param[] = []) => enqueue(() => inner.all<T>(sql, params)),
+    get: <T extends object>(sql: string, params: Param[] = []) => enqueue(() => inner.get<T>(sql, params)),
+    run: (sql, params) => enqueue(() => inner.run(sql, params)),
+    transaction: work => enqueue(async () => {
+      database.exec('BEGIN IMMEDIATE')
+      try {
+        const result = await work(inner)
+        database.exec('COMMIT')
+        return result
+      } catch (error) {
+        database.exec('ROLLBACK')
+        throw error
+      }
+    }),
+    close: () => enqueue(() => inner.close()),
+  }
 }
 
 /** Describe the PostgreSQL host/port/database for startup logs without exposing credentials. */

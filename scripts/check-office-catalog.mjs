@@ -94,6 +94,13 @@ try {
   assert.deepEqual(again.created, [])
   assert.deepEqual(again.skipped, OFFICE_STARTER_SKILLS.map(item => item.id))
   assert.equal((await admin('GET', '/admin/api/skills/docx')).body.version, 1, 're-running seed does not touch the installed copy')
+  const replacement = await admin('PUT', '/admin/api/skills/docx', {
+    createOnly: true, title: 'Replacement', distribution: 'optional', files: { 'SKILL.md': '# Replacement' },
+  })
+  assert.deepEqual([replacement.status, replacement.body.error], [409, 'skill_id_taken'])
+  const original = (await admin('GET', '/admin/api/skills/docx')).body
+  assert.equal(original.distribution, 'everyone')
+  assert.deepEqual(original.files, OFFICE_STARTER_SKILLS.find(item => item.id === 'docx').files)
   console.log('✓ seeding is idempotent and does not silently update installed skills')
 
   const detail = (await admin('GET', '/admin/api/skills/pdf')).body

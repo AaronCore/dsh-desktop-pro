@@ -285,6 +285,20 @@ try {
   assert.deepEqual(runs.slice(0, 2).map(run => run.status), ['applied', 'blocked'], 'every run is recorded')
   console.log('✓ feishu: a run that would disable too many people is held until IT forces it')
 
+  await app.directory.run({ trigger: 'schedule' })
+  const previousAdmin = await app.auth.consoleSession(await app.store.user(zhang.id))
+  await assert.rejects(app.store.recoverAdmin(li.id), { code: 'active_admin_exists' })
+  feishu.users['on-zhang'].status = { is_resigned: true }
+  assert.equal((await app.directory.preview()).removesLastAdmin, true)
+  assert.equal((await app.directory.run({ trigger: 'schedule' })).status, 'applied')
+  assert.equal(await app.auth.consolePerson(previousAdmin), undefined, 'departure revokes the former admin session')
+  await assert.rejects(app.store.recoverAdmin(zhang.id), { code: 'active_member_not_found' })
+  await app.store.recoverAdmin(li.id)
+  assert.equal((await app.store.user(li.id)).role, 'admin')
+  assert.equal(await app.auth.bootstrapOpen(), false)
+  assert.ok(await app.store.db.get("SELECT seq FROM audit_events WHERE action = 'user.admin-recovered' AND target = $1", [li.id]))
+  console.log('✓ feishu: last administrator departure is flagged and operator recovery preserves offboarding')
+
   // ======================= DingTalk =======================
   const dingtalk = {
     tree: { 1: [{ dept_id: 10, name: '产品部', parent_id: 1 }], 10: [{ dept_id: 11, name: '设计组', parent_id: 10 }], 11: [] },

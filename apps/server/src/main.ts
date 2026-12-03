@@ -1,15 +1,36 @@
 /** Entry point: `node src/main.ts` (Node 24 runs the TypeScript sources directly). */
 import { createApp, SERVER_VERSION } from './app.ts'
 import { loadConfig } from './config.ts'
+import { createSealer } from './crypto.ts'
 import { openDb } from './db.ts'
+import { migrate } from './migrations.ts'
+import { createStore } from './store.ts'
 
 const config = loadConfig()
-const app = await createApp({ config, db: await openDb(config.databaseUrl) })
-const address = await app.listen()
-console.log('[server] DSH Desktop Pro management server v' + SERVER_VERSION + ' for "' + config.tenant.name + '" listening on ' + address + ' (public URL ' + config.publicUrl + ')')
-if (config.devLogin) console.warn('[server] DSH_DEV_LOGIN is on: anyone who can reach this server can sign in as any imported e-mail address.')
-if (config.bootstrapToken !== undefined) console.warn('[server] DSH_BOOTSTRAP_TOKEN is set: remove it once an administrator can sign in through SSO.')
+const db = await openDb(config.databaseUrl)
+if (process.argv[2] === 'recover-admin') {
+  try {
+    await migrate(db)
+    const store = createStore(db, config.tenant.id, createSealer(config.secret))
+    const id = process.argv[3]
+    if (id === undefined) {
+      console.log('Usage: recover-admin <member-id>')
+      for (const user of await store.users()) if (user.status === 'active') console.log('%s\t%s', user.id, user.name)
+    } else {
+      await store.recoverAdmin(id)
+      console.log('Administrator role restored for %s. Sign in through the configured identity provider.', id)
+    }
+  } finally {
+    await db.close()
+  }
+} else {
+  const app = await createApp({ config, db })
+  const address = await app.listen()
+  console.log('[server] DSH Desktop Pro management server v' + SERVER_VERSION + ' for "' + config.tenant.name + '" listening on ' + address + ' (public URL ' + config.publicUrl + ')')
+  if (config.devLogin) console.warn('[server] DSH_DEV_LOGIN is on: anyone who can reach this server can sign in as any imported e-mail address.')
+  if (config.bootstrapToken !== undefined) console.warn('[server] DSH_BOOTSTRAP_TOKEN is set: remove it once an administrator can sign in through SSO.')
 
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, () => { void app.close().finally(() => process.exit(0)) })
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, () => { void app.close().finally(() => process.exit(0)) })
+  }
 }

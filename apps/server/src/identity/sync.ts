@@ -44,6 +44,7 @@ export interface SyncPlan {
   }
   /** Set when the plan disables more people than allowed. */
   blocked: { disabling: number; managedActive: number; limit: number } | null
+  removesLastAdmin: boolean
   /** Directory people already in step. */
   unchanged: number
 }
@@ -104,6 +105,7 @@ export function createDirectorySync(options: DirectorySyncOptions) {
       source,
       departments: { create: [], update: [], remove: [] },
       users: { create: [], adopt: [], update: [], disable: [], enable: [] },
+      removesLastAdmin: false,
       blocked: null,
       unchanged: 0,
     }
@@ -160,6 +162,13 @@ export function createDirectorySync(options: DirectorySyncOptions) {
     // Disabling everyone it manages is always held, however small the organisation.
     const everyone = managedActive > 0 && result.users.disable.length >= managedActive
     if (result.users.disable.length > limit || everyone) result.blocked = { disabling: result.users.disable.length, managedActive, limit }
+    if (result.users.disable.length > 0) {
+      const admins = await db.all<{ id: string; status: string }>("SELECT id, status FROM users WHERE tenant_id = $1 AND role = 'admin'", [tenantId])
+      const disabling = new Set(result.users.disable.map(person => person.id))
+      const enabling = new Set(result.users.enable.map(person => person.id))
+      result.removesLastAdmin = admins.some(admin => admin.status === 'active')
+        && !admins.some(admin => (admin.status === 'active' && !disabling.has(admin.id)) || enabling.has(admin.id))
+    }
     return result
   }
 
@@ -242,6 +251,7 @@ export function createDirectorySync(options: DirectorySyncOptions) {
       try {
         const planned = await plan(await connector.fetch())
         current.summary = summary(planned)
+        if (planned.removesLastAdmin) current.summary['removesLastAdmin'] = 1
         if (planned.blocked !== null && input.force !== true) {
           current.status = 'blocked'
           current.summary = { ...current.summary, limit: planned.blocked.limit, managedActive: planned.blocked.managedActive }

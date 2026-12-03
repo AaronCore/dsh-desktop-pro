@@ -232,6 +232,14 @@ DSH_TIMEZONE=Asia/Shanghai
 
 角色：**管理员**可以改所有配置；**审计员**只读。
 
+如果通讯录同步停用了最后一位管理员，服务端运维人员可以把一位仍在职、能通过组织登录的成员提升为管理员。先省略成员 ID 运行命令以列出可选成员，再用选定的成员 ID 执行恢复。
+
+```sh
+docker compose -f deploy/docker-compose.yml exec server node src/main.ts recover-admin <成员ID>
+```
+
+源码部署可在仓库根目录用 `npm run server -- recover-admin <成员ID>`，沿用该服务的数据库及组织配置。命令仅在没有活跃管理员时允许提升角色，操作会写入审计日志。恢复后，接任管理员用组织账号正常登录。
+
 ### 插件市场与 Skill 库
 
 **插件市场**：IT 审核过的插件清单。

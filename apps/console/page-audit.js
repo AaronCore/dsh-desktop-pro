@@ -1,7 +1,7 @@
 import { t, tf } from './i18n.js'
 import { ACTION_GROUPS, actionLabel, actionTone, api } from './api.js'
 import { eventTargetText } from './page-overview.js'
-import { absolute, badge, busy, button, empty, h, icon, openDialog, pageHead, panel, select, table, timeCell } from './ui.js'
+import { absolute, badge, busy, button, callout, empty, h, icon, openDialog, pageHead, panel, select, table, timeCell } from './ui.js'
 
 const PAGE = 100
 
@@ -30,6 +30,9 @@ export async function render(ctx) {
   }
   const filters = { action: '', actor: '', days: '30' }
   let events = []
+  let filterVersion = 0
+  let hasMore = false
+  let since
   const tableHost = h('div')
   const result = h('span', { class: 'result' })
   const more = button(t('加载更早的记录'), { kind: 'small' })
@@ -40,7 +43,7 @@ export async function render(ctx) {
     const params = new URLSearchParams({ limit: String(PAGE) })
     if (filters.action) params.set('action', filters.action)
     if (filters.actor) params.set('actor', filters.actor)
-    if (filters.days) params.set('since', String(Date.now() - Number(filters.days) * 86_400_000))
+    if (since !== undefined) params.set('since', String(since))
     if (before) params.set('before', String(before))
     return '/admin/api/audit?' + params.toString()
   }
@@ -61,12 +64,33 @@ export async function render(ctx) {
       onRow: event => detail(event, actorName(event), eventTargetText(event, lookup)),
       emptyState: empty({ iconName: 'shield', title: t('没有符合条件的记录'), text: t('尝试放宽时间范围或调整筛选条件') }),
     }))
-    more.classList.toggle('hidden', events.length === 0 || events.length % PAGE !== 0)
+    more.classList.toggle('hidden', !hasMore)
   }
-  const load = async () => { events = await api('GET', query()); draw() }
+  const load = async () => {
+    const version = ++filterVersion
+    since = filters.days ? Date.now() - Number(filters.days) * 86_400_000 : undefined
+    events = []
+    hasMore = false
+    more.classList.add('hidden')
+    result.textContent = ''
+    tableHost.replaceChildren(h('p', { class: 'muted' }, t('正在读取…')))
+    try {
+      const rows = await api('GET', query())
+      if (version !== filterVersion) return
+      events = rows
+      hasMore = rows.length === PAGE
+      draw()
+    } catch (error) {
+      if (version === filterVersion && error.status !== 401) tableHost.replaceChildren(callout('bad', error.message))
+    }
+  }
   more.addEventListener('click', () => busy(more, async () => {
+    if (!hasMore) return
+    const version = filterVersion
     const older = await api('GET', query(events.at(-1)?.seq))
+    if (version !== filterVersion) return
     events = [...events, ...older]
+    hasMore = older.length === PAGE
     draw()
   }))
   const verify = button(t('校验日志完整性'), { iconName: 'shield', onclick: () => busy(verify, async () => {

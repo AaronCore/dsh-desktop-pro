@@ -10,7 +10,7 @@ import { extname, join, normalize, sep } from 'node:path'
 import { createPublicKey } from 'node:crypto'
 import {
   API, checkDeviceProof, DEVICE_ID_HEADER, DEVICE_PROOF_HEADER, DEVICE_PROOF_WINDOW_MS, ENROLLMENT_SCHEMA, keyFingerprint, PROTOCOL_HEADER, PROTOCOL_VERSION,
-  validateProfileSpec, type AuditBatch, type DiscoveryResponse, type ManagedMcpServer, type McpListResponse, type QuotaListResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
+  validateProfileSpec, type AuditBatch, type DiscoveryResponse, type ManagedMcpServer, type McpListResponse, type ProfileSpec, type QuotaListResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
 } from '@dsh-desktop-pro/protocol'
 import { appendAuditInTransaction, queryAudit, verifyAudit } from './audit.ts'
 import { createAuth, isLoopbackRedirect, type Auth } from './auth.ts'
@@ -18,8 +18,8 @@ import { messagePage, pageLanguage, signInPage, type MessageAction, type PageLan
 import { createComposer, type Composer } from './compose.ts'
 import type { DirectoryConfig, OidcConfig, ServerConfig } from './config.ts'
 import { createSealer, newId } from './crypto.ts'
-import { parseCsv } from './csv.ts'
-import type { Db } from './db.ts'
+import { parseCsv, sendCsv } from './csv.ts'
+import { isSerializationFailure, retryTransaction, type Db } from './db.ts'
 import { createGateway } from './gateway.ts'
 import { createIdentitySources } from './identity/index.ts'
 import { createDirectorySync, type DirectorySync } from './identity/sync.ts'
@@ -27,24 +27,21 @@ import {
   bearer, cookies, createRouter, HttpError, readForm, readJson, readText, redirect, securityHeaders, sendHtml, sendJson, sendJsonCompressed, setCookie, type Context,
 } from './http.ts'
 import { migrate } from './migrations.ts'
-import { createMarket, MCP_SECRET_MASK, type LibraryMcp, type Market } from './market.ts'
+import { createMarket, type Market } from './market.ts'
+import { MCP_SECRET_MASK, redactMcpConfig, restoreMaskedMcpSecrets } from './mcp-credentials.ts'
 import { createMetering, localDay, type Metering } from './metering.ts'
 import { OFFICE_SKILLS_CATALOG_VERSION, OFFICE_SKILLS_SOURCE, OFFICE_STARTER_SKILLS, officeCatalogEntries } from './office-catalog.ts'
 import { startRetention } from './retention.ts'
 import { installMcpProxy, MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
-import { createStore, ROLES, type Role, type Store, type User } from './store.ts'
-
-function redactMcpConfig(config: ManagedMcpServer): ManagedMcpServer {
-  return {
-    ...config,
-    ...config.env !== undefined && { env: Object.fromEntries(Object.keys(config.env).map(key => [key, MCP_SECRET_MASK])) },
-    ...config.headers !== undefined && { headers: Object.fromEntries(Object.keys(config.headers).map(key => [key, MCP_SECRET_MASK])) },
-  }
-}
+import { createStore, ROLES, type BindingTarget, type Role, type Store, type User } from './store.ts'
 
 function redactMcp<T extends { config: ManagedMcpServer }>(item: T): T {
   return { ...item, config: redactMcpConfig(item.config) } as T
+}
+
+function redactProfileSpec(spec: ProfileSpec): ProfileSpec {
+  return spec.mcp === undefined ? spec : { ...spec, mcp: spec.mcp.map(redactMcpConfig) }
 }
 
 function isLoopbackHostname(hostname: string): boolean {
@@ -60,23 +57,6 @@ function normalizeOidcIssuer(value: string): string | undefined {
   if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHostname(url.hostname))) return undefined
   return url.href.replace(/\/$/, '')
-}
-
-/** The console never reads secrets back. When an edit carries the mask unchanged, restore that key's stored value before validating. */
-function restoreMaskedMcpSecrets(input: Record<string, unknown>, current: LibraryMcp | undefined): void {
-  if (current === undefined || input['config'] === null || typeof input['config'] !== 'object' || Array.isArray(input['config'])) return
-  const config = input['config'] as Record<string, unknown>
-  const restore = (field: 'env' | 'headers'): void => {
-    const values = config[field]
-    const existing = (current.config as unknown as Record<string, Record<string, string> | undefined>)[field]
-    if (values === null || typeof values !== 'object' || Array.isArray(values) || existing === undefined) return
-    const mutable = values as Record<string, unknown>
-    for (const [key, value] of Object.entries(mutable)) {
-      if (value === MCP_SECRET_MASK && existing[key] !== undefined) mutable[key] = existing[key]
-    }
-  }
-  restore('env')
-  restore('headers')
 }
 
 const CONSOLE_COOKIE = 'dsh_console'
@@ -156,6 +136,11 @@ function requestLang(req: { headers: Record<string, string | string[] | undefine
 function str(value: unknown, field: string, max = 200): string {
   if (typeof value !== 'string' || value.trim() === '' || value.length > max) throw new HttpError(400, 'invalid_' + field)
   return value.trim()
+}
+
+function bindingTarget(type: unknown, id: unknown): BindingTarget {
+  if (type !== 'tenant' && type !== 'department' && type !== 'user') throw new HttpError(400, 'invalid_target_type')
+  return { type, id: type === 'tenant' ? '' : str(id, 'target_id') }
 }
 
 export async function createApp(options: AppOptions): Promise<App> {
@@ -792,7 +777,8 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   router.get('/admin/api/profiles', async (ctx) => {
     await admin(ctx, false)
-    sendJson(ctx.res, 200, await store.profiles({ includeArchived: ctx.url.searchParams.get('includeArchived') === '1' }))
+    const profiles = await store.profiles({ includeArchived: ctx.url.searchParams.get('includeArchived') === '1' })
+    sendJson(ctx.res, 200, profiles.map(profile => ({ ...profile, spec: redactProfileSpec(profile.spec) })))
   })
   router.post('/admin/api/profiles', async (ctx) => {
     const me = await admin(ctx)
@@ -805,7 +791,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     await admin(ctx, false)
     const profile = await store.profile(ctx.params['id'] ?? '')
     if (profile === undefined) throw new HttpError(404, 'profile_not_found')
-    sendJson(ctx.res, 200, { ...profile, versions: await store.profileVersions(profile.id) })
+    const versions = await store.profileVersions(profile.id)
+    sendJson(ctx.res, 200, { ...profile, versions: versions.map(version => ({ ...version, spec: redactProfileSpec(version.spec) })) })
   })
   router.put('/admin/api/profiles/:id', async (ctx) => {
     const me = await admin(ctx)
@@ -817,7 +804,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       spec: body.spec ?? {}, ...typeof body.note === 'string' && { note: body.note.slice(0, 500) },
       ...typeof body.name === 'string' && { name: body.name }, ...typeof body.description === 'string' && { description: body.description },
       ...body.baseVersion !== undefined && { baseVersion: body.baseVersion },
-    }, me.id)
+    }, me.id, { restoreMcpCredentials: true })
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'profile.updated', target: profile.id, detail: { version: profile.current_version } })
     sendJson(ctx.res, 200, profile)
   })
@@ -854,17 +841,35 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.post('/admin/api/bindings', async (ctx) => {
     const me = await admin(ctx)
     const body = await readJson(ctx.req) as { profileId?: unknown; targetType?: unknown; targetId?: unknown; priority?: unknown }
+    const target = bindingTarget(body.targetType, body.targetId)
     const binding = await store.bind({
-      profileId: str(body.profileId, 'profile'), targetType: str(body.targetType, 'target_type') as 'tenant' | 'department' | 'user',
-      targetId: typeof body.targetId === 'string' ? body.targetId : '', ...typeof body.priority === 'number' && { priority: body.priority },
-    })
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'binding.created', target: binding.id, detail: { profile: binding.profile_id, targetType: binding.target_type, targetId: binding.target_id } })
+      profileId: str(body.profileId, 'profile'), targetType: target.type, targetId: target.id,
+      ...typeof body.priority === 'number' && { priority: body.priority },
+    }, me.id)
     sendJson(ctx.res, 200, binding)
+  })
+  router.put('/admin/api/bindings', async (ctx) => {
+    const me = await admin(ctx)
+    const body = await readJson(ctx.req) as { profileId?: unknown; targets?: unknown; target?: { type?: unknown; id?: unknown }; profileIds?: unknown; baseIds?: unknown }
+    if (!Array.isArray(body.baseIds)) throw new HttpError(400, 'invalid_bindings')
+    const baseIds = body.baseIds.map(id => str(id, 'binding_id'))
+    const selection = Array.isArray(body.targets) && body.profileIds === undefined
+      ? { profileId: str(body.profileId, 'profile'), targets: body.targets.map((target: { type?: unknown; id?: unknown } | null) => bindingTarget(target?.type, target?.id)) }
+      : Array.isArray(body.profileIds) && body.targets === undefined && body.target?.type !== 'tenant'
+        ? { target: bindingTarget(body.target?.type, body.target?.id), profileIds: body.profileIds.map(id => str(id, 'profile')) }
+        : undefined
+    if (selection === undefined) throw new HttpError(400, 'invalid_bindings')
+    try {
+      await store.replaceBindings(selection, baseIds, me.id)
+    } catch (error) {
+      if (isSerializationFailure(error)) throw new HttpError(409, 'binding_conflict')
+      throw error
+    }
+    sendJson(ctx.res, 200, { ok: true })
   })
   router.delete('/admin/api/bindings/:id', async (ctx) => {
     const me = await admin(ctx)
-    await store.unbind(ctx.params['id'] ?? '')
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'binding.deleted', target: ctx.params['id'] ?? '' })
+    await store.unbind(ctx.params['id'] ?? '', me.id)
     sendJson(ctx.res, 200, { ok: true })
   })
 
@@ -1315,52 +1320,32 @@ export async function createApp(options: AppOptions): Promise<App> {
     await admin(ctx, false)
     sendJson(ctx.res, 200, await metering.mcpRequests(await mcpUsageFilter(ctx), Number(ctx.url.searchParams.get('limit') ?? 50) || 50, legacyBefore(ctx.url), usageCursor(ctx.url)))
   })
-  router.get('/admin/api/usage/mcp/export', async (ctx) => {
+  /** Every request in the selected range, with only metadata. */
+  async function exportUsage(ctx: Context, mcp: boolean): Promise<void> {
     const me = await admin(ctx, false)
-    const filter = await mcpUsageFilter(ctx)
-    const rows = await metering.mcpRequests(filter, 100_000)
-    const people = new Map((await store.users()).map(user => [user.id, user]))
-    const departments = new Map((await store.departments()).map(department => [department.id, department.name]))
-    const cell = (value: unknown): string => {
-      const text = value === null || value === undefined ? '' : String(value)
-      return /[",\n\r]/.test(text) || /^[=+\-@]/.test(text) ? '"' + text.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"' : text
-    }
-    const header = ['time', 'member', 'email', 'department', 'mcp', 'tool', 'method', 'client', 'status', 'http_status', 'error', 'duration_ms']
-    const lines = [header.join(',')]
-    for (const row of rows) {
+    const [filter, users, deps] = await Promise.all([mcp ? mcpUsageFilter(ctx) : usageFilter(ctx), store.users(), store.departments()])
+    const people = new Map(users.map(user => [user.id, user]))
+    const departments = new Map(deps.map(department => [department.id, department.name]))
+    const fields = mcp
+      ? ['mcp', 'tool', 'method', 'client', 'status', 'http_status', 'error', 'duration_ms']
+      : ['model', 'served_model', 'fallback_from', 'upstream', 'client', 'endpoint', 'stream', 'status', 'http_status', 'error', 'stop_reason',
+          'input_tokens', 'cache_read_tokens', 'output_tokens', 'reasoning_tokens', 'cost_yuan', 'ttft_ms', 'duration_ms']
+    const read = mcp ? metering.mcpRequests : metering.requests
+    const file = (mcp ? 'dsh-mcp-usage-' : 'dsh-usage-') + filter.from + '-' + filter.to + '.csv'
+    await sendCsv(ctx.res, file, ['time', 'member', 'email', 'department', ...fields], (size, cursor) => read(filter, size, undefined, cursor), row => {
       const person = people.get(String(row['user_id']))
-      lines.push([new Date(Number(row['started_at'])).toISOString(), person?.name ?? row['user_id'], person?.email ?? '', departments.get(String(row['department_id'])) ?? '',
-        row['mcp_id'], row['tool_name'], row['method'], row['client'], row['status'], row['http_status'], row['error'], row['duration_ms']].map(cell).join(','))
-    }
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'usage.exported', detail: { kind: 'mcp', from: filter.from, to: filter.to, rows: rows.length } })
-    ctx.res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="dsh-mcp-usage-' + filter.from + '-' + filter.to + '.csv"' })
-    ctx.res.end('\ufeff' + lines.join('\r\n') + '\r\n')
-  })
-  /** Every request in the range as CSV, for finance and compliance. Metadata only: no prompts or replies. */
-  router.get('/admin/api/usage/export', async (ctx) => {
-    const me = await admin(ctx, false)
-    const filter = await usageFilter(ctx)
-    const rows = await metering.requests(filter, 100_000)
-    const people = new Map((await store.users()).map(user => [user.id, user]))
-    const departments = new Map((await store.departments()).map(department => [department.id, department.name]))
-    const cell = (value: unknown): string => {
-      const text = value === null || value === undefined ? '' : String(value)
-      return /[",\n\r]/.test(text) || /^[=+\-@]/.test(text) ? '"' + text.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"' : text
-    }
-    const header = ['time', 'member', 'email', 'department', 'model', 'served_model', 'fallback_from', 'upstream', 'client', 'endpoint', 'stream', 'status', 'http_status', 'error', 'stop_reason',
-      'input_tokens', 'cache_read_tokens', 'output_tokens', 'reasoning_tokens', 'cost_yuan', 'ttft_ms', 'duration_ms']
-    const lines = [header.join(',')]
-    for (const row of rows) {
-      const person = people.get(String(row['user_id']))
-      lines.push([new Date(Number(row['started_at'])).toISOString(), person?.name ?? row['user_id'], person?.email ?? '', departments.get(String(row['department_id'])) ?? '',
-        row['model'], row['served_model'], row['fallback_from'], row['upstream_id'], row['client'], row['endpoint'], Number(row['stream']) === 1 ? 'yes' : 'no', row['status'], row['http_status'],
-        row['error'], row['stop_reason'], row['input_tokens'], row['cache_read_tokens'], row['output_tokens'], row['reasoning_tokens'],
-        row['cost_micros'] === null ? '' : (Number(row['cost_micros']) / 1_000_000).toFixed(6), row['ttft_ms'], row['duration_ms']].map(cell).join(','))
-    }
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'usage.exported', detail: { from: filter.from, to: filter.to, rows: rows.length } })
-    ctx.res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="dsh-usage-' + filter.from + '-' + filter.to + '.csv"' })
-    ctx.res.end('\ufeff' + lines.join('\r\n') + '\r\n')
-  })
+      const common = [
+        new Date(Number(row['started_at'])).toISOString(), person?.name ?? row['user_id'], person?.email ?? '', departments.get(String(row['department_id'])) ?? '',
+      ]
+      if (mcp) return [...common, row['mcp_id'], row['tool_name'], row['method'], row['client'], row['status'], row['http_status'], row['error'], row['duration_ms']]
+      return [...common, row['model'], row['served_model'], row['fallback_from'], row['upstream_id'], row['client'], row['endpoint'],
+        Number(row['stream']) === 1 ? 'yes' : 'no', row['status'], row['http_status'], row['error'], row['stop_reason'],
+        row['input_tokens'], row['cache_read_tokens'], row['output_tokens'], row['reasoning_tokens'],
+        row['cost_micros'] === null ? '' : (Number(row['cost_micros']) / 1_000_000).toFixed(6), row['ttft_ms'], row['duration_ms']]
+    }, rows => store.audit({ actorType: 'admin', actorId: me.id, action: 'usage.exported', detail: { ...mcp && { kind: 'mcp' }, from: filter.from, to: filter.to, rows } }))
+  }
+  router.get('/admin/api/usage/mcp/export', ctx => exportUsage(ctx, true))
+  router.get('/admin/api/usage/export', ctx => exportUsage(ctx, false))
 
   router.get('/admin/api/quotas', async (ctx) => {
     await admin(ctx, false)
@@ -1540,43 +1525,24 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, await officeCatalogPayload())
   })
   async function seedOfficeSkills(actor: string): Promise<{ created: string[]; skipped: string[] }> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        return await db.transaction(async (transaction) => {
-          const txMarket = createMarket(transaction, store.tenantId, config, fetchImpl, sealer)
-          const existing = new Set((await txMarket.skills()).map(item => item.id))
-          const created: string[] = []
-          const skipped: string[] = []
-          for (const item of OFFICE_STARTER_SKILLS) {
-            // Existing IDs are never overwritten: they may be an administrator's own
-            // skill, a deliberate customization, or a previously edited seeded copy.
-            if (existing.has(item.id)) {
-              skipped.push(item.id)
-              continue
-            }
-            const inserted = await txMarket.createSkill(item.id, {
-              title: item.title,
-              description: item.description,
-              distribution: item.distribution,
-              files: item.files,
-            }, actor)
-            if (inserted) created.push(item.id)
-            else skipped.push(item.id)
-          }
-          if (created.length > 0) {
-            await store.bumpRevision(transaction)
-            await appendAuditInTransaction(transaction, store.tenantId, { actorType: 'admin', actorId: actor, action: 'office-skills.seeded', detail: {
-              catalogVersion: OFFICE_SKILLS_CATALOG_VERSION, created, skipped,
-            } })
-          }
-          return { created, skipped }
-        })
-      } catch (error) {
-        const serializationFailure = typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '40001'
-        if (attempt === 1 || !serializationFailure) throw error
+    return retryTransaction(db, async transaction => {
+      const txMarket = createMarket(transaction, store.tenantId, config, fetchImpl, sealer)
+      const existing = new Set((await transaction.all<{ id: string }>('SELECT id FROM market_skills WHERE tenant_id = $1', [store.tenantId])).map(item => item.id))
+      const created: string[] = []
+      const skipped: string[] = []
+      for (const item of OFFICE_STARTER_SKILLS) {
+        const inserted = !existing.has(item.id) && await txMarket.createSkill(item.id, { ...item }, actor)
+        if (inserted) created.push(item.id)
+        else skipped.push(item.id)
       }
-    }
-    throw new Error('office skill seeding did not complete')
+      if (created.length > 0) {
+        await store.bumpRevision(transaction)
+        await appendAuditInTransaction(transaction, store.tenantId, { actorType: 'admin', actorId: actor, action: 'office-skills.seeded', detail: {
+          catalogVersion: OFFICE_SKILLS_CATALOG_VERSION, created, skipped,
+        } })
+      }
+      return { created, skipped }
+    })
   }
 
   router.post('/admin/api/office-skills/seed', async (ctx) => {
@@ -1597,7 +1563,13 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
   router.put('/admin/api/skills/:id', async (ctx) => {
     const me = await admin(ctx)
-    const result = await market.saveSkill(ctx.params['id'] ?? '', await readJson(ctx.req, 3_000_000) as Record<string, unknown>, me.id)
+    const id = ctx.params['id'] ?? ''
+    const input = await readJson(ctx.req, 3_000_000) as Record<string, unknown>
+    if (input['createOnly'] === true && !await market.createSkill(id, input, me.id)) throw new HttpError(409, 'skill_id_taken')
+    const result = input['createOnly'] === true
+      ? { created: true, skill: await market.skill(id) }
+      : await market.saveSkill(id, input, me.id)
+    if (result.skill === undefined) throw new HttpError(404, 'skill_not_found')
     await store.bumpRevision()
     await store.audit({ actorType: 'admin', actorId: me.id, action: result.created ? 'skill.created' : 'skill.updated', target: result.skill.id, detail: {
       version: result.skill.version, distribution: result.skill.distribution, files: Object.keys(result.skill.files).length,
@@ -1625,7 +1597,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.put('/admin/api/mcps/:id', async (ctx) => {
     const me = await admin(ctx)
     const input = await readJson(ctx.req) as Record<string, unknown>
-    restoreMaskedMcpSecrets(input, await market.mcp(ctx.params['id'] ?? ''))
+    restoreMaskedMcpSecrets(input['config'], (await market.mcp(ctx.params['id'] ?? ''))?.config, true)
     const result = await market.saveMcp(ctx.params['id'] ?? '', input, me.id)
     await store.bumpRevision()
     await store.audit({ actorType: 'admin', actorId: me.id, action: result.created ? 'mcp.created' : 'mcp.updated', target: result.mcp.id, detail: {

@@ -244,6 +244,24 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       `ALTER TABLE tenants ADD COLUMN allow_personal INTEGER NOT NULL DEFAULT 1`,
     ],
   },
+  {
+    id: 13,
+    statements: [
+      'ALTER TABLE audit_events ADD COLUMN received_at BIGINT',
+      // Existing client event timestamps have no trustworthy receive time.
+      "UPDATE audit_events SET received_at = at WHERE source = 'server'",
+      `DELETE FROM profile_bindings WHERE id IN (
+        SELECT id FROM (
+          SELECT id, ROW_NUMBER() OVER (
+            PARTITION BY tenant_id, profile_id, target_type, target_id ORDER BY priority, created_at, id
+          ) AS duplicate_rank FROM profile_bindings
+        ) AS ranked WHERE duplicate_rank > 1
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS profile_bindings_target ON profile_bindings (tenant_id, profile_id, target_type, target_id)',
+      'CREATE INDEX IF NOT EXISTS gateway_requests_cursor ON gateway_requests (tenant_id, started_at, id)',
+      'CREATE INDEX IF NOT EXISTS mcp_requests_cursor ON mcp_requests (tenant_id, started_at, id)',
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {
@@ -253,7 +271,9 @@ export async function migrate(db: Db): Promise<void> {
     if (applied.has(migration.id)) continue
     await db.transaction(async (tx) => {
       for (const statement of migration.statements) await tx.run(statement)
-      await tx.run('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, $2)', [migration.id, Date.now()])
+      const appliedAt = Date.now()
+      if (migration.id === 13) await tx.run('UPDATE audit_events SET received_at = $1 WHERE received_at IS NULL', [appliedAt])
+      await tx.run('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, $2)', [migration.id, appliedAt])
     })
   }
 }

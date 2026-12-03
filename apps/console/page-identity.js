@@ -172,6 +172,7 @@ function planBody(plan) {
     list(t('关联已有成员'), u.adopt, item => [item.name, h('span', { class: 'faint' }, ' → ' + item.user.name + t('（同邮箱自动关联，保留原有角色与设备）'))]),
     list(t('更新成员'), u.update, item => [item.name, h('span', { class: 'faint' }, ' / ' + item.fields.map(field => ({ name: t('姓名'), email: t('邮箱'), department: t('部门') })[field]).join('、'))]),
     list(t('停用成员'), u.disable, item => [item.name, h('span', { class: 'faint' }, ' / ' + (item.reason === 'missing' ? t('已不在通讯录') : t('已离职或冻结')))]),
+    plan.removesLastAdmin && callout('warn', t('本次同步将停用最后一位管理员。请先指定接任管理员，或由服务端运维人员恢复管理权限。')),
     list(t('恢复成员'), u.enable, item => item.name),
     list(t('新增部门'), d.create, dep => dep.name),
     list(t('更新部门'), d.update, dep => [dep.was.name, dep.was.name !== dep.name ? ' → ' + dep.name : h('span', { class: 'faint' }, t('（上级部门已变更）'))]),

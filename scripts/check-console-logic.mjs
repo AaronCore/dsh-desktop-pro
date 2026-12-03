@@ -39,6 +39,10 @@ assert.equal(mcp.find(item => item.name === 'context7').config.transport, 'strea
 assert.equal(mcp.find(item => item.name === 'fs').config.transport, 'stdio')
 assert.deepEqual(mcp.find(item => item.name === 'fs').config.env, { ROOT: '.' })
 assert.equal(parseMcpJson('not json at all'), null)
+const literalArgs = ['literal,]', 'quoted ",}', 'escaped \\,]']
+const literalMcp = JSON.stringify({ mcpServers: { example: { command: 'demo', args: literalArgs } } })
+assert.deepEqual(parseMcpJson(literalMcp)[0].config.args, literalArgs)
+assert.deepEqual(parseMcpJson(literalMcp.slice(0, -1) + ',}')[0].config.args, literalArgs, 'trailing-comma repair preserves quoted data')
 console.log('✓ MCP JSON import handles streamable HTTP, stdio, environment maps and trailing commas')
 
 // Organization-tree descendants remain finite and correct even when imported directory data contains a cycle.

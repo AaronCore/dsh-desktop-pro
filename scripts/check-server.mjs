@@ -305,7 +305,30 @@ try {
 
   // ---- profile archive and restore (FIX-011) ----
   const tempProfile = (await admin('POST', '/admin/api/profiles', { name: 'Temp Archive', spec: { tools: { deny: ['bash'] } } })).body
-  const tempBinding = (await admin('POST', '/admin/api/bindings', { profileId: tempProfile.id, targetType: 'tenant' })).body
+  const beforeBindingRevision = (await app.store.tenant()).config_revision
+  const duplicateBindings = await Promise.all(Array.from({ length: 2 }, () => admin('POST', '/admin/api/bindings', { profileId: tempProfile.id, targetType: 'tenant' })))
+  assert.deepEqual(duplicateBindings.map(result => result.status), [200, 200])
+  const tempBinding = duplicateBindings[0].body
+  assert.equal(duplicateBindings[1].body.id, tempBinding.id)
+  assert.equal((await app.store.tenant()).config_revision, beforeBindingRevision + 1)
+  const targets = [{ type: 'tenant', id: '' }, { type: 'user', id: alice.id }]
+  const selection = { profileId: tempProfile.id, targets, baseIds: [tempBinding.id] }
+  const invalidBatch = await admin('PUT', '/admin/api/bindings', { ...selection, targets: [...targets, { type: 'department', id: 'missing' }] })
+  assert.equal(invalidBatch.status, 404)
+  assert.deepEqual((await app.store.bindings()).filter(binding => binding.profile_id === tempProfile.id).map(binding => binding.id), [tempBinding.id])
+  assert.equal((await app.store.tenant()).config_revision, beforeBindingRevision + 1)
+  assert.equal((await admin('PUT', '/admin/api/bindings', selection)).status, 200)
+  assert.equal((await admin('PUT', '/admin/api/bindings', selection)).status, 200, 'same replacement retries cleanly')
+  assert.equal((await app.store.tenant()).config_revision, beforeBindingRevision + 2)
+  const stale = await admin('PUT', '/admin/api/bindings', { ...selection, targets: [] })
+  assert.deepEqual([stale.status, stale.body.error], [409, 'binding_conflict'])
+  const personalBindings = (await app.store.bindings()).filter(binding => binding.target_type === 'user' && binding.target_id === alice.id)
+  assert.equal((await admin('PUT', '/admin/api/bindings', {
+    target: { type: 'user', id: alice.id },
+    profileIds: personalBindings.filter(binding => binding.profile_id !== tempProfile.id).map(binding => binding.profile_id),
+    baseIds: personalBindings.map(binding => binding.id),
+  })).status, 200)
+  console.log('✓ assignment changes are atomic, prevent duplicates and detect stale editors')
   const archiveBusy = await admin('POST', '/admin/api/profiles/' + tempProfile.id + '/archive', {})
   assert.deepEqual([archiveBusy.status, archiveBusy.body.error], [409, 'profile_in_use'], 'FIX-011: bound profile cannot be archived')
   await admin('DELETE', '/admin/api/bindings/' + tempBinding.id)
@@ -438,6 +461,7 @@ try {
   console.log('✓ a revoked device and a disabled person are told to remove the organisation configuration')
 
   // ---- the audit chain ----
+  await Promise.all(['one', 'two'].map(target => app.store.audit({ actorType: 'system', action: 'audit.concurrent-check', target })))
   const verified = (await admin('GET', '/admin/api/audit/verify')).body
   assert.equal(verified.ok, true)
   const actions = (await admin('GET', '/admin/api/audit?limit=1000')).body.map(event => event.action)
@@ -458,6 +482,11 @@ try {
   assert.ok(pruned.audit > 0, 'old events are pruned')
   const afterPrune = (await admin('GET', '/admin/api/audit/verify')).body
   assert.equal(afterPrune.ok, true, 'the chain verifies from the checkpoint (the tampered event was among those pruned)')
+  await app.store.audit({ actorType: 'admin', action: 'retention.regression-recent' })
+  await app.store.audit({ actorType: 'user', source: 'client', action: 'retention.regression-late', at: Date.now() - 40 * 86_400_000 })
+  await app.store.audit({ actorType: 'admin', action: 'retention.regression-newest' })
+  assert.equal((await runRetention(app.store.db, app.store.tenantId, { requestDays: 0, auditDays: 30 })).audit, 0, 'late events cannot prune a recent prefix')
+  assert.equal((await admin('GET', '/admin/api/audit?action=retention.regression')).body.length, 3)
   await app.store.db.run('DELETE FROM audit_checkpoints')
   assert.equal((await admin('GET', '/admin/api/audit/verify')).body.ok, false, 'cutting the start without a checkpoint is detected')
   console.log('✓ retention prunes old audit events behind a checkpoint, and the chain still verifies')
@@ -620,6 +649,23 @@ try {
   const storedMcp = await app.store.db.get('SELECT config FROM market_mcps WHERE tenant_id = $1 AND id = $2', [app.store.tenantId, 'weather'])
   assert.match(storedMcp.config, /^sealed:v1\./, 'MCP configuration is encrypted at rest')
   assert.equal((await admin('GET', '/admin/api/mcps', undefined, auditorCookie)).body[0].config.env.API_KEY, '••••••', 'auditors can inspect metadata but not secrets')
+  const inlineProfile = (await admin('POST', '/admin/api/profiles', {
+    name: 'Inline credential regression',
+    spec: { mcp: [{ name: 'profile-demo', transport: 'streamable-http', url: 'https://example.invalid/mcp', headers: { Authorization: 'fixture-value' } }] },
+  }, adaCookie)).body
+  const inlinePath = '/admin/api/profiles/' + inlineProfile.id
+  const inlineListed = (await admin('GET', '/admin/api/profiles', undefined, auditorCookie)).body.find(item => item.id === inlineProfile.id)
+  const inlineHistory = (await admin('GET', inlinePath, undefined, auditorCookie)).body.versions
+  assert.equal(inlineListed.spec.mcp[0].headers.Authorization, '••••••')
+  assert.equal(inlineHistory[0].spec.mcp[0].headers.Authorization, '••••••')
+  const maskedDraft = (await admin('GET', inlinePath, undefined, adaCookie)).body.versions[0].spec
+  assert.equal((await admin('PUT', inlinePath, { spec: maskedDraft, baseVersion: 1, description: 'edited' }, adaCookie)).status, 200)
+  const inlineVersions = await app.store.profileVersions(inlineProfile.id)
+  assert.equal(inlineVersions[0].spec.mcp[0].headers.Authorization, 'fixture-value', 'a metadata edit preserves the credentials')
+  maskedDraft.mcp[0].url = 'https://example.invalid/other'
+  const changedTarget = await admin('PUT', inlinePath, { spec: maskedDraft, baseVersion: 2 }, adaCookie)
+  assert.deepEqual([changedTarget.status, changedTarget.body.error], [400, 'mcp_credentials_changed_target'])
+  console.log('✓ profile listing and version history mask inline credentials without losing them on save')
   assert.deepEqual((await member.companyMcps()).map(item => [item.id, item.installed]), [['weather', false]])
   const mcpUpdate = await member.setCompanyMcp('weather', true)
   assert.equal(mcpUpdate.mcps[0].installed, true)

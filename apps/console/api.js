@@ -30,6 +30,9 @@ export async function api(method, path, body) {
 
 const KNOWN_ERRORS = {
   invalid_token: t('初始令牌不正确，请核对服务端环境变量 DSH_BOOTSTRAP_TOKEN'),
+  skill_id_taken: t('此 Skill ID 已存在，请换一个 ID 或打开已有 Skill 编辑'),
+  binding_conflict: t('场景包分配已被其他操作更新，请刷新页面后重试'),
+  mcp_credentials_changed_target: t('MCP 的连接目标已修改，请重新填写凭据'),
   bootstrap_closed: t('已有管理员使用企业账号登录，初始令牌已失效，请改用企业账号登录'),
 }
 
@@ -155,6 +158,7 @@ const ACTIONS = {
   'profile.restored': t('恢复了场景包'),
   'binding.created': t('分配了场景包'),
   'binding.deleted': t('移除了场景包分配'),
+  'user.admin-recovered': t('恢复了管理员权限'),
   'client.tool.denied': t('工具调用被策略拦截'),
   'client.mode.personal': t('切换至个人模式'),
   'catalog.upstream.created': t('添加了模型服务商'),

@@ -299,13 +299,7 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
       }),
     })
   }
-  const directByProfile = new Map()
-  for (const binding of bindings) {
-    if (binding.target_type !== targetType || binding.target_id !== targetId) continue
-    const direct = directByProfile.get(binding.profile_id) ?? []
-    direct.push(binding)
-    directByProfile.set(binding.profile_id, direct)
-  }
+  const directBindings = bindings.filter(binding => binding.target_type === targetType && binding.target_id === targetId)
   const deptById = new Map(departments.map(dep => [dep.id, dep]))
   const inheritedFrom = new Map()
   for (const binding of bindings) {
@@ -323,7 +317,7 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
       }
     }
   }
-  const selected = new Set(directByProfile.keys())
+  const selected = new Set(directBindings.map(binding => binding.profile_id))
   const initial = new Set(selected)
   return openDialog({
     title: tf('为「{name}」分配场景包', { name: targetName }),
@@ -331,20 +325,9 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
     isDirty: () => !sameMembers(selected, initial),
     build: (close) => {
       const save = button(t('保存分配'), { kind: 'primary', onclick: () => busy(save, async () => {
-        for (const profileId of selected) {
-          if (!directByProfile.has(profileId)) {
-            const binding = await api('POST', '/admin/api/bindings', { profileId, targetType, targetId })
-            directByProfile.set(profileId, [binding])
-          }
-        }
-        for (const [profileId, direct] of directByProfile) {
-          if (selected.has(profileId)) continue
-          while (direct.length > 0) {
-            await api('DELETE', '/admin/api/bindings/' + direct[0].id)
-            direct.shift()
-          }
-          directByProfile.delete(profileId)
-        }
+        await api('PUT', '/admin/api/bindings', {
+          target: { type: targetType, id: targetId }, profileIds: [...selected], baseIds: directBindings.map(binding => binding.id),
+        })
         toast(t('已更新分配，在线设备将自动同步'))
         close(true)
         ctx.refresh()
@@ -390,19 +373,31 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
 const drafts = new Map()
 const DRAFT_STORAGE_PREFIX = 'dsh-profile-draft:'
 
+function draftContainsCredentials(draft) {
+  const servers = draft.spec.mcp
+  return Array.isArray(servers) && servers.some(server =>
+    [...Object.values(server?.env ?? {}), ...Object.values(server?.headers ?? {})].some(value => value !== '••••••'),
+  )
+}
+
 function loadStoredDraft(id) {
   try {
     const raw = sessionStorage.getItem(DRAFT_STORAGE_PREFIX + id)
     if (!raw) return undefined
     const parsed = JSON.parse(raw)
     if (parsed && typeof parsed === 'object' && typeof parsed.base === 'number' && parsed.spec && typeof parsed.spec === 'object') {
-      return parsed
+      if (!draftContainsCredentials(parsed)) return parsed
+      clearStoredDraft(id)
     }
   } catch { /* storage unavailable or malformed */ }
   return undefined
 }
 
 function saveStoredDraft(id, draft) {
+  if (draftContainsCredentials(draft)) {
+    clearStoredDraft(id)
+    return
+  }
   try { sessionStorage.setItem(DRAFT_STORAGE_PREFIX + id, JSON.stringify(draft)) } catch { /* ignore */ }
 }
 
@@ -415,17 +410,17 @@ export async function renderDetail(ctx, id, tab = 'config') {
     api('GET', '/admin/api/profiles/' + id), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/users'), api('GET', '/admin/api/devices'),
   ])
   const saved = profile.versions[0]?.spec ?? {}
-  let draft = drafts.get(id)
-  if (draft === undefined || draft.base !== profile.current_version) {
-    const stored = loadStoredDraft(id)
-    draft = stored !== undefined && stored.base === profile.current_version
-      ? stored
-      : { base: profile.current_version, spec: structuredClone(saved), name: profile.name, description: profile.description ?? '' }
-    drafts.set(id, draft)
-  }
   const writable = ctx.canWrite()
   const archived = Boolean(profile.archived_at)
   const editable = writable && !archived
+  let draft = editable ? drafts.get(id) : undefined
+  if (draft === undefined || draft.base !== profile.current_version) {
+    const stored = editable ? loadStoredDraft(id) : undefined
+    draft = stored !== undefined && stored.base === profile.current_version
+      ? stored
+      : { base: profile.current_version, spec: structuredClone(saved), name: profile.name, description: profile.description ?? '' }
+    if (editable) drafts.set(id, draft)
+  }
   const mine = bindings.filter(binding => binding.profile_id === id)
   const scope = '#/profiles/' + id
   const isDirty = () => !archived && (JSON.stringify(draft.spec) !== JSON.stringify(saved) || draft.name !== profile.name || draft.description !== (profile.description ?? ''))
@@ -1220,27 +1215,9 @@ function assignDialog(ctx, profile, departments, users, existingBindings = []) {
         kind: 'primary',
         disabled: true,
         onclick: () => busy(save, async () => {
-          const desiredByKey = new Map(selectedItems.map(item => [targetKey(item), item]))
-          const existingByKey = new Map()
-          for (const binding of existingBindings) {
-            const key = targetKey({ type: binding.target_type, id: binding.target_type === 'tenant' ? '' : binding.target_id })
-            existingByKey.set(key, [...(existingByKey.get(key) ?? []), binding])
-          }
-          for (const [key, item] of desiredByKey) {
-            if (!existingByKey.has(key)) {
-              await api('POST', '/admin/api/bindings', {
-                profileId: profile.id,
-                targetType: item.type,
-                targetId: item.type === 'tenant' ? '' : item.id,
-              })
-            }
-          }
-          for (const [key, list] of existingByKey) {
-            if (desiredByKey.has(key)) continue
-            for (const binding of list) {
-              await api('DELETE', '/admin/api/bindings/' + binding.id)
-            }
-          }
+          await api('PUT', '/admin/api/bindings', {
+            profileId: profile.id, targets: selectedItems.map(({ type, id }) => ({ type, id })), baseIds: existingBindings.map(binding => binding.id),
+          })
           toast(existingBindings.length === 0 ? t('已分配，在线设备将自动同步') : t('已更新分配，在线设备将自动同步'))
           close(true)
           ctx.refresh()

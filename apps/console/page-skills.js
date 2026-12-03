@@ -136,7 +136,16 @@ export async function renderDetail(ctx, rawId) {
     if (setFieldError(titleInput, titleError, draft.title.trim() === '' ? t('请填写名称') : '')) firstInvalid ??= titleInput
     if (creating && setFieldError(idInput, idError, !SKILL_ID.test(target) ? t('Skill ID 只能包含小写字母、数字和 . _ -，且以字母或数字开头') : '')) firstInvalid ??= idInput
     if (firstInvalid) { firstInvalid.focus(); return }
-    const saved = await api('PUT', '/admin/api/skills/' + encodeURIComponent(target), { title: draft.title.trim(), description: draft.description, distribution: draft.distribution, files: draft.files })
+    const saved = await api('PUT', '/admin/api/skills/' + encodeURIComponent(target), {
+      title: draft.title.trim(), description: draft.description, distribution: draft.distribution, files: draft.files,
+      ...creating && { createOnly: true },
+    }).catch(error => {
+      if (error.code !== 'skill_id_taken') throw error
+      setFieldError(idInput, idError, error.message)
+      idInput.focus()
+      return null
+    })
+    if (saved === null) return
     ctx.setDirty(false)
     toast(creating
       ? draft.distribution === 'everyone'

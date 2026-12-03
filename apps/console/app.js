@@ -24,6 +24,7 @@ let dirty = false
 /** Hash prefix within which unsaved changes survive navigation (a profile's tabs). */
 let dirtyScope = ''
 let lastHash = location.hash
+let routeVersion = 0
 
 const NAV = [
   { group: null, items: [{ href: '#/overview', label: t('概览'), icon: 'overview' }] },
@@ -86,6 +87,7 @@ function clearReturnHash() {
 const DOCS_ENTERPRISE_URL = () => 'https://github.com/bruc3van/dsh-desktop-pro/blob/main/docs/enterprise' + (lang === 'zh' ? '.zh' : '') + '.md'
 
 function editOrganizationDialog() {
+  const version = routeVersion
   const current = me.organization.name
   const error = h('div', { class: 'error', role: 'alert' })
   const input = h('input', {
@@ -111,7 +113,7 @@ function editOrganizationDialog() {
         me.organization.revision = next.revision
         toast(t('已更新组织名称，在线设备将自动同步'))
         close(true)
-        ctx.refresh()
+        if (version === routeVersion) await route()
       }) })
       input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click() } })
       return {
@@ -217,12 +219,7 @@ function languageSwitch() {
 
 /** What every page receives. */
 const ctx = {
-  get me() { return me },
-  query: new URLSearchParams(),
   canWrite: () => me?.role === 'admin' || me?.role === 'bootstrap',
-  render: (crumbs, content) => shell(crumbs, content),
-  setDirty: (value, scope = '') => { dirty = value; dirtyScope = scope },
-  refresh: () => route(),
   editOrganization: () => editOrganizationDialog(),
   async signOut(nextHref = location.pathname) {
     clearReturnHash()
@@ -234,14 +231,10 @@ const ctx = {
       location.assign(nextHref)
     }
   },
-  async refreshCounts() {
-    const navigation = await api('GET', '/admin/api/navigation')
-    me = navigation.me
-    counts = navigation.counts
-  },
 }
 
 async function route() {
+  const version = ++routeVersion
   const bareHash = location.hash.split('?')[0]
   if (bareHash === '#/gateway') {
     lastHash = '#/models?section=gateway'
@@ -251,15 +244,27 @@ async function route() {
     history.replaceState(null, '', lastHash)
   }
   const [hash, query = ''] = (location.hash || '#/overview').split('?')
-  ctx.query = new URLSearchParams(query)
+  const currentHash = location.hash
+  const isCurrent = () => version === routeVersion && location.hash === currentHash
   for (const [pattern, handler] of ROUTES) {
     const match = pattern.exec(hash)
     if (match === null) continue
     try {
-      await ctx.refreshCounts()
-      await handler(ctx, ...match.slice(1))
+      const navigation = await api('GET', '/admin/api/navigation')
+      if (!isCurrent()) return
+      me = navigation.me
+      counts = navigation.counts
+      await handler({
+        ...ctx,
+        me: navigation.me,
+        query: new URLSearchParams(query),
+        canWrite: () => navigation.me.role === 'admin' || navigation.me.role === 'bootstrap',
+        render: (crumbs, content) => { if (isCurrent()) shell(crumbs, content) },
+        setDirty: (value, scope = '') => { if (isCurrent()) { dirty = value; dirtyScope = scope } },
+        refresh: () => { if (isCurrent()) return route() },
+      }, ...match.slice(1))
     } catch (error) {
-      if (error.status === 401) { login(); return }
+      if (!isCurrent() || error.status === 401) return
       shell([{ label: t('出错了') }], h('div', { class: 'callout bad' }, icon('alert'), h('div', {}, error.message)))
     }
     return
@@ -276,7 +281,8 @@ window.addEventListener('hashchange', () => {
     const samePage = nextHash.split('/').slice(0, 3).join('/') === lastHash.split('/').slice(0, 3).join('/')
     if (!staying) { dirty = false; dirtyScope = '' }
     lastHash = nextHash
-    void route().then(() => { if (!samePage) window.scrollTo(0, 0) })
+    if (!samePage) window.scrollTo(0, 0)
+    void route()
   }
   if (dirty && !staying) {
     history.replaceState(null, '', lastHash)
@@ -398,7 +404,7 @@ async function login(prefetchedInfo) {
     )
   } else {
     if (missingBootstrap) {
-      body.push(callout('warn', t('尚未创建管理员，且服务端未配置 DSH_BOOTSTRAP_TOKEN。请配置后重启服务端')))
+      body.push(callout('warn', t('当前没有活跃管理员。首次部署请配置 DSH_BOOTSTRAP_TOKEN。已完成初始化的组织请由服务端运维人员恢复管理权限。')))
     }
     body.push(buildSignInMethods(!missingBootstrap))
     if (setupOpen) {
@@ -424,6 +430,7 @@ document.title = t('DSH Desktop Pro 控制台')
 setUnauthorizedHandler(() => {
   if (me === null) return
   me = null
+  routeVersion += 1
   toast(t('登录状态已过期，请重新登录'), 'bad')
   void login()
 })

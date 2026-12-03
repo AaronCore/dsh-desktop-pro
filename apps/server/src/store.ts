@@ -8,10 +8,11 @@
  */
 
 import { generateOrganizationKey, validateProfileSpec, type ProfileSpec, type PublicKeyRecord } from '@dsh-desktop-pro/protocol'
-import { appendAudit, type AuditInput } from './audit.ts'
+import { appendAudit, appendAuditInTransaction, type AuditInput } from './audit.ts'
 import { newId, type Sealer } from './crypto.ts'
-import type { Db, Param } from './db.ts'
+import { retryTransaction, type Db, type Param } from './db.ts'
 import { HttpError } from './http.ts'
+import { hasMaskedMcpSecrets, restoreMaskedMcpSecrets } from './mcp-credentials.ts'
 
 export type Role = 'member' | 'admin' | 'auditor'
 export const ROLES: readonly Role[] = ['member', 'admin', 'auditor']
@@ -36,6 +37,10 @@ const USER_COLUMNS = 'id, name, email, role, status, department_id, source, disa
 export interface Profile { id: string; name: string; description: string | null; current_version: number; updated_at: number; archived_at: number | null }
 
 export interface Binding { id: string; profile_id: string; target_type: 'tenant' | 'department' | 'user'; target_id: string; priority: number }
+export interface BindingTarget { type: Binding['target_type']; id: string }
+export type BindingSelection = { profileId: string; targets: BindingTarget[] } | { target: BindingTarget; profileIds: string[] }
+
+const BINDING_COLUMNS = 'id, profile_id, target_type, target_id, priority'
 
 export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   async function audit(input: AuditInput): Promise<void> {
@@ -112,6 +117,16 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   async function users(): Promise<User[]> {
     return db.all<User>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 ORDER BY name', [tenantId])
+  }
+
+  async function recoverAdmin(id: string): Promise<void> {
+    await db.transaction(async tx => {
+      const active = await tx.get("SELECT id FROM users WHERE tenant_id = $1 AND role = 'admin' AND status = 'active' LIMIT 1", [tenantId])
+      if (active !== undefined) throw new HttpError(409, 'active_admin_exists', 'An active administrator can restore access from the console.')
+      const changed = await tx.run("UPDATE users SET role = 'admin', updated_at = $1 WHERE tenant_id = $2 AND id = $3 AND status = 'active'", [Date.now(), tenantId, id])
+      if (changed !== 1) throw new HttpError(404, 'active_member_not_found', 'Choose an active member of this organisation.')
+      await appendAuditInTransaction(tx, tenantId, { actorType: 'system', action: 'user.admin-recovered', target: id })
+    })
   }
 
   async function user(id: string): Promise<User | undefined> {
@@ -258,8 +273,10 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   }
 
   /** Every change is a new immutable version; rollback writes an old spec as the next version. */
-  async function updateProfile(id: string, input: { spec: unknown; note?: string; name?: string; description?: string; baseVersion?: number }, actor: string): Promise<Profile> {
-    const spec = checkSpec(input.spec)
+  async function updateProfile(
+    id: string, input: { spec: unknown; note?: string; name?: string; description?: string; baseVersion?: number }, actor: string,
+    options: { restoreMcpCredentials?: boolean } = {},
+  ): Promise<Profile> {
     await db.transaction(async (tx) => {
       const current = await tx.get<{ current_version: number; name: string; description: string | null; archived_at: number | null }>(
         'SELECT current_version, name, description, archived_at FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
@@ -267,6 +284,13 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
       if (current.archived_at !== null) throw new HttpError(409, 'profile_archived', 'profile is archived')
       if (input.baseVersion !== undefined && input.baseVersion !== current.current_version) {
         throw new HttpError(409, 'profile_conflict', 'profile was modified by another administrator', { currentVersion: current.current_version })
+      }
+      const spec = checkSpec(input.spec)
+      if (options.restoreMcpCredentials && spec.mcp?.some(hasMaskedMcpSecrets)) {
+        const row = await tx.get<{ spec: string }>('SELECT spec FROM profile_versions WHERE tenant_id = $1 AND profile_id = $2 AND version = $3', [tenantId, id, current.current_version])
+        const currentSpec = row === undefined ? undefined : JSON.parse(row.spec) as ProfileSpec
+        const servers = new Map(currentSpec?.mcp?.map(server => [server.name, server]))
+        for (const server of spec.mcp) restoreMaskedMcpSecrets(server, servers.get(server.name))
       }
       const nextName = input.name !== undefined ? input.name.trim() : current.name
       if (nextName === '') throw new HttpError(400, 'invalid_name')
@@ -330,24 +354,79 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   }
 
   async function bindings(): Promise<Binding[]> {
-    return db.all<Binding>('SELECT id, profile_id, target_type, target_id, priority FROM profile_bindings WHERE tenant_id = $1 ORDER BY target_type, priority', [tenantId])
+    return db.all<Binding>('SELECT ' + BINDING_COLUMNS + ' FROM profile_bindings WHERE tenant_id = $1 ORDER BY target_type, priority, created_at, id', [tenantId])
   }
 
-  async function bind(input: { profileId: string; targetType: Binding['target_type']; targetId: string; priority?: number }): Promise<Binding> {
-    const target = await profile(input.profileId)
-    if (target === undefined) throw new HttpError(404, 'profile_not_found')
-    if (target.archived_at !== null) throw new HttpError(409, 'profile_archived', 'profile is archived')
-    if (!['tenant', 'department', 'user'].includes(input.targetType)) throw new HttpError(400, 'invalid_target_type')
-    const id = newId('bnd')
-    await db.run('INSERT INTO profile_bindings (id, tenant_id, profile_id, target_type, target_id, priority, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-      [id, tenantId, input.profileId, input.targetType, input.targetType === 'tenant' ? tenantId : input.targetId, input.priority ?? 0, Date.now()])
-    await bumpRevision()
-    return { id, profile_id: input.profileId, target_type: input.targetType, target_id: input.targetType === 'tenant' ? tenantId : input.targetId, priority: input.priority ?? 0 }
+  async function addBinding(tx: Db, profileId: string, target: BindingTarget, priority: number, actor?: string): Promise<{ binding: Binding; created: boolean }> {
+    const profile = await tx.get<{ archived_at: number | null }>('SELECT archived_at FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, profileId])
+    if (profile === undefined) throw new HttpError(404, 'profile_not_found')
+    if (profile.archived_at !== null) throw new HttpError(409, 'profile_archived', 'profile is archived')
+    const targetId = target.type === 'tenant' ? tenantId : target.id
+    if (target.type !== 'tenant') {
+      const table = target.type === 'department' ? 'departments' : 'users'
+      if (await tx.get('SELECT id FROM ' + table + ' WHERE tenant_id = $1 AND id = $2', [tenantId, targetId]) === undefined) {
+        throw new HttpError(404, target.type === 'department' ? 'department_not_found' : 'user_not_found')
+      }
+    }
+    const binding: Binding = { id: newId('bnd'), profile_id: profileId, target_type: target.type, target_id: targetId, priority }
+    const inserted = await tx.run('INSERT INTO profile_bindings (id, tenant_id, profile_id, target_type, target_id, priority, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)'
+      + ' ON CONFLICT (tenant_id, profile_id, target_type, target_id) DO NOTHING',
+      [binding.id, tenantId, profileId, target.type, targetId, priority, Date.now()])
+    if (inserted === 0) {
+      const existing = await tx.get<Binding>('SELECT ' + BINDING_COLUMNS + ' FROM profile_bindings WHERE tenant_id = $1 AND profile_id = $2 AND target_type = $3 AND target_id = $4',
+        [tenantId, profileId, target.type, targetId])
+      if (existing === undefined) throw new HttpError(409, 'binding_conflict')
+      return { binding: existing, created: false }
+    }
+    if (actor !== undefined) await appendAuditInTransaction(tx, tenantId, { actorType: 'admin', actorId: actor, action: 'binding.created', target: binding.id, detail: {
+      profile: profileId, targetType: target.type, targetId,
+    } })
+    return { binding, created: true }
   }
 
-  async function unbind(id: string): Promise<void> {
-    if ((await db.run('DELETE FROM profile_bindings WHERE tenant_id = $1 AND id = $2', [tenantId, id])) === 0) throw new HttpError(404, 'binding_not_found')
-    await bumpRevision()
+  async function deleteBinding(tx: Db, id: string, actor?: string): Promise<void> {
+    if ((await tx.run('DELETE FROM profile_bindings WHERE tenant_id = $1 AND id = $2', [tenantId, id])) === 0) throw new HttpError(404, 'binding_not_found')
+    if (actor !== undefined) await appendAuditInTransaction(tx, tenantId, { actorType: 'admin', actorId: actor, action: 'binding.deleted', target: id })
+  }
+
+  async function bind(input: { profileId: string; targetType: Binding['target_type']; targetId: string; priority?: number }, actor?: string): Promise<Binding> {
+    return retryTransaction(db, async tx => {
+      const { binding, created } = await addBinding(tx, input.profileId, { type: input.targetType, id: input.targetId }, input.priority ?? 0, actor)
+      if (created) await bumpRevision(tx)
+      return binding
+    })
+  }
+
+  async function unbind(id: string, actor?: string): Promise<void> {
+    await retryTransaction(db, async tx => {
+      await deleteBinding(tx, id, actor)
+      await bumpRevision(tx)
+    })
+  }
+
+  async function replaceBindings(selection: BindingSelection, baseIds: string[], actor: string): Promise<void> {
+    await retryTransaction(db, async tx => {
+      const desired = new Map<string, { profileId: string; target: BindingTarget }>()
+      let current: Binding[]
+      if ('profileId' in selection) {
+        current = await tx.all<Binding>('SELECT ' + BINDING_COLUMNS + ' FROM profile_bindings WHERE tenant_id = $1 AND profile_id = $2', [tenantId, selection.profileId])
+        for (const input of selection.targets) {
+          const target = { type: input.type, id: input.type === 'tenant' ? tenantId : input.id }
+          desired.set(JSON.stringify([selection.profileId, target.type, target.id]), { profileId: selection.profileId, target })
+        }
+      } else {
+        const { target } = selection
+        current = await tx.all<Binding>('SELECT ' + BINDING_COLUMNS + ' FROM profile_bindings WHERE tenant_id = $1 AND target_type = $2 AND target_id = $3', [tenantId, target.type, target.id])
+        for (const profileId of selection.profileIds) desired.set(JSON.stringify([profileId, target.type, target.id]), { profileId, target })
+      }
+      const removed = current.filter(binding => !desired.delete(JSON.stringify([binding.profile_id, binding.target_type, binding.target_id])))
+      if (removed.length === 0 && desired.size === 0) return
+      const base = new Set(baseIds)
+      if (current.length !== base.size || current.some(binding => !base.has(binding.id))) throw new HttpError(409, 'binding_conflict')
+      for (const { profileId, target } of desired.values()) await addBinding(tx, profileId, target, 0, actor)
+      for (const binding of removed) await deleteBinding(tx, binding.id, actor)
+      await bumpRevision(tx)
+    })
   }
 
   /**
@@ -372,9 +451,9 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   return {
     db, tenantId, audit, bumpRevision, ensureTenant, updateTenant, updateTenantName, tenant, signingKey, publicKeys,
-    users, user, userByEmail, userByIdentity, linkIdentity, createUser, updateUser,
+    users, user, userByEmail, userByIdentity, linkIdentity, createUser, updateUser, recoverAdmin,
     departments, createDepartment, departmentByPath,
-    profiles, profile, profileVersions, createProfile, updateProfile, archiveProfile, restoreProfile, bindings, bind, unbind, profilesFor,
+    profiles, profile, profileVersions, createProfile, updateProfile, archiveProfile, restoreProfile, bindings, bind, unbind, replaceBindings, profilesFor,
   }
 }
 

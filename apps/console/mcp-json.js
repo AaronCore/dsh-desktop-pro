@@ -15,8 +15,10 @@ export function parseMcpJson(text) {
   const cleaned = String(text ?? '').trim()
   if (cleaned === '') return null
   let json = null
-  for (const candidate of [cleaned, '{' + cleaned + '}']) {
-    try { json = JSON.parse(candidate.replace(/,\s*([}\]])/g, '$1').replace(/,\s*$/, '')); break } catch { /* ignore */ }
+  const candidates = [cleaned, '{' + cleaned + '}']
+  const trailingCommas = /("(?:[^"\\]|\\[\s\S])*")|,\s*(?=[}\]]|$)/g
+  for (const candidate of [...candidates, ...candidates.map(value => value.replace(trailingCommas, '$1'))]) {
+    try { json = JSON.parse(candidate); break } catch { /* try the next form */ }
   }
   if (!json || typeof json !== 'object' || Array.isArray(json)) return null
 

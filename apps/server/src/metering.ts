@@ -32,14 +32,31 @@ const DAY = 86_400_000
 
 // ---------- time ----------
 
+const zoneFormats = new Map<string, Intl.DateTimeFormat>()
+
 /** Milliseconds to add to a UTC instant to read the wall clock in `timeZone`. */
 function zoneOffset(at: number, timeZone: string): number {
+  let format = zoneFormats.get(timeZone)
+  if (format === undefined) {
+    format = new Intl.DateTimeFormat('en-US', {
+      timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    })
+    zoneFormats.set(timeZone, format)
+  }
   const parts: Record<string, string> = {}
-  for (const part of new Intl.DateTimeFormat('en-US', {
-    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
-  }).formatToParts(at)) parts[part.type] = part.value
+  for (const part of format.formatToParts(at)) parts[part.type] = part.value
   const wall = Date.UTC(Number(parts['year']), Number(parts['month']) - 1, Number(parts['day']), Number(parts['hour']), Number(parts['minute']), Number(parts['second']))
   return wall - Math.floor(at / 1000) * 1000
+}
+
+/** Resolve a wall-clock midnight using the offsets on both sides of its date. */
+function calendarBoundary(wall: number, timeZone: string): number {
+  const before = wall - zoneOffset(wall - DAY, timeZone)
+  const after = wall - zoneOffset(wall + DAY, timeZone)
+  if (before === after || before + zoneOffset(before, timeZone) === wall) return before
+  if (after + zoneOffset(after, timeZone) === wall) return after
+  // If the clock jumps over midnight, advance by the size of the gap.
+  return Math.max(before, after)
 }
 
 /** The local calendar day of an instant, `YYYY-MM-DD`. */
@@ -54,19 +71,18 @@ export function localDay(at: number, timeZone: string): string {
 export function periodWindow(period: Period, now: number, timeZone: string): { start: number; reset?: number; rolling: boolean; length?: number } {
   if (period === 'minute') return { start: now - 60_000, rolling: true, length: 60_000 }
   if (period === '5h') return { start: now - 5 * HOUR, rolling: true, length: 5 * HOUR }
-  const offset = zoneOffset(now, timeZone)
-  const local = now + offset
+  const local = now + zoneOffset(now, timeZone)
   const midnight = Math.floor(local / DAY) * DAY
-  if (period === 'day') return { start: midnight - offset, reset: midnight + DAY - offset, rolling: false }
+  if (period === 'day') return { start: calendarBoundary(midnight, timeZone), reset: calendarBoundary(midnight + DAY, timeZone), rolling: false }
   if (period === 'week') {
     const sinceMonday = (new Date(midnight).getUTCDay() + 6) % 7
     const monday = midnight - sinceMonday * DAY
-    return { start: monday - offset, reset: monday + 7 * DAY - offset, rolling: false }
+    return { start: calendarBoundary(monday, timeZone), reset: calendarBoundary(monday + 7 * DAY, timeZone), rolling: false }
   }
   const date = new Date(midnight)
   const first = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)
   const next = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
-  return { start: first - offset, reset: next - offset, rolling: false }
+  return { start: calendarBoundary(first, timeZone), reset: calendarBoundary(next, timeZone), rolling: false }
 }
 
 // ---------- tokens and cost ----------
@@ -439,7 +455,7 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
     const atParam = '$' + String(clause.params.length)
     clause.params.push(cursor.id)
     const idParam = '$' + String(clause.params.length)
-    clause.sql += ' AND (started_at < ' + atParam + ' OR (started_at = ' + atParam + ' AND id < ' + idParam + '))'
+    clause.sql += ' AND (started_at, id) < (' + atParam + ', ' + idParam + ')'
   }
 
   async function requests(filter: UsageFilter, limit: number, before?: number, cursor?: { at: number; id: string }) {

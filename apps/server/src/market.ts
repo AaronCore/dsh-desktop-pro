@@ -34,7 +34,6 @@ export type McpDistribution = typeof MCP_DISTRIBUTIONS[number]
 export type LocalizedText = string | Record<string, string>
 
 /** Placeholder used by the console for MCP env and header values. */
-export const MCP_SECRET_MASK = '••••••'
 
 export type MarketSource = { type: 'npm'; registry?: string } | { type: 'git'; url: string; commit: string; path?: string }
 
@@ -342,11 +341,22 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
       throw new HttpError(502, 'index_unreachable', error instanceof Error ? error.message : String(error))
     }
     if (!response.ok) throw new HttpError(502, 'index_unreachable', 'HTTP ' + String(response.status))
-    const body = Buffer.from(await response.arrayBuffer())
-    if (body.length > MAX_SOURCE_BYTES) throw new HttpError(422, 'invalid_index', 'larger than 64 MB')
+    const chunks: Buffer[] = []
+    let bytes = 0
+    try {
+      for await (const chunk of response.body ?? []) {
+        bytes += chunk.byteLength
+        if (bytes > MAX_SOURCE_BYTES) throw new HttpError(422, 'invalid_index', 'larger than 64 MB')
+        chunks.push(Buffer.from(chunk))
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      throw new HttpError(502, 'index_unreachable', error instanceof Error ? error.message : String(error))
+    }
+    const text = Buffer.concat(chunks, bytes).toString('utf8')
     let raw: unknown
-    try { raw = JSON.parse(body.toString('utf8')) } catch { throw new HttpError(422, 'invalid_index', 'not JSON') }
-    return { raw: body.toString('utf8'), doc: readSourceDocument(raw, url) }
+    try { raw = JSON.parse(text) } catch { throw new HttpError(422, 'invalid_index', 'not JSON') }
+    return { raw: text, doc: readSourceDocument(raw, url) }
   }
 
   async function addSource(input: Record<string, unknown>): Promise<SourceSummary> {

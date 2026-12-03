@@ -115,6 +115,9 @@ export function mergeProfiles(layers: readonly ProfileSpec[]): ProfileSpec {
       merged.offline = { graceDays: previous === undefined ? layer.offline.graceDays : Math.min(previous, layer.offline.graceDays) }
     }
   }
+  const selection = merged.models?.default
+  if (merged.models !== undefined && selection !== undefined
+    && !merged.models.providers[selection.provider]?.models.some(model => model.id === selection.model)) delete merged.models.default
   // A plugin blocked anywhere is never also required.
   if (merged.plugins?.blocked !== undefined && merged.plugins.required !== undefined) {
     const blocked = new Set(merged.plugins.blocked)

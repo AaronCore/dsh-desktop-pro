@@ -70,6 +70,13 @@ assert.deepEqual(merged.tools.deny, ['bash', 'web_fetch'], 'denials accumulate')
 assert.deepEqual(merged.plugins.required, [{ name: 'a', spec: 'a@2.0.0' }], 'specific wins, blocked never required')
 assert.equal(merged.offline.graceDays, 7, 'the shorter grace wins')
 assert.equal(validateProfileSpec({ credentials: {} }).ok, false, 'profiles never carry credentials')
+const route = id => ({ api: 'openai-completions', baseURL: 'https://example.invalid/v1', models: [{ id }] })
+const sharedModels = { models: { providers: { shared: route('old') }, default: { provider: 'shared', model: 'old' } } }
+const personalModels = { models: { providers: { shared: route('new') } } }
+const combined = mergeProfiles([sharedModels, personalModels])
+assert.equal(combined.models.default, undefined, 'an inherited default cannot point at a replaced model')
+assert.equal(validateProfileSpec(combined).ok, true)
+assert.deepEqual(mergeProfiles([sharedModels, personalModels, { models: { providers: { shared: route('old') } } }]).models.default, sharedModels.models.default)
 console.log('✓ profile merge: settings follow the most specific profile, restrictions only accumulate')
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')

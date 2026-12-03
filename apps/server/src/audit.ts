@@ -11,7 +11,7 @@
 
 import { canonicalJson } from '@dsh-desktop-pro/protocol'
 import { sha256 } from './crypto.ts'
-import type { Db } from './db.ts'
+import { retryTransaction, type Db } from './db.ts'
 
 export interface AuditInput {
   actorType: 'user' | 'admin' | 'system' | 'device'
@@ -49,9 +49,10 @@ function eventHash(tenantId: string, event: Omit<StoredEvent, 'hash'>): string {
 async function writeAudit(db: Db, tenantId: string, input: AuditInput): Promise<void> {
   const tip = await db.get<{ seq: number; hash: string }>(
     'SELECT seq, hash FROM audit_events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [tenantId])
+  const receivedAt = Date.now()
   const event: Omit<StoredEvent, 'hash'> = {
     seq: (tip?.seq ?? 0) + 1,
-    at: input.at ?? Date.now(),
+    at: input.at ?? receivedAt,
     actor_type: input.actorType,
     actor_id: input.actorId ?? null,
     action: input.action,
@@ -61,8 +62,8 @@ async function writeAudit(db: Db, tenantId: string, input: AuditInput): Promise<
     prev_hash: tip?.hash ?? GENESIS,
   }
   await db.run(
-    'INSERT INTO audit_events (seq, tenant_id, at, actor_type, actor_id, action, target, detail, source, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-    [event.seq, tenantId, event.at, event.actor_type, event.actor_id, event.action, event.target, event.detail, event.source, event.prev_hash, eventHash(tenantId, event)],
+    'INSERT INTO audit_events (seq, tenant_id, at, actor_type, actor_id, action, target, detail, source, prev_hash, hash, received_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)',
+    [event.seq, tenantId, event.at, event.actor_type, event.actor_id, event.action, event.target, event.detail, event.source, event.prev_hash, eventHash(tenantId, event), receivedAt],
   )
 }
 
@@ -71,7 +72,7 @@ export async function appendAuditInTransaction(db: Db, tenantId: string, input: 
 }
 
 export async function appendAudit(db: Db, tenantId: string, input: AuditInput): Promise<void> {
-  await db.transaction(async (tx) => {
+  await retryTransaction(db, async (tx) => {
     await writeAudit(tx, tenantId, input)
   })
 }

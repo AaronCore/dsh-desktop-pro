@@ -26,7 +26,8 @@ import {
 import type { ServerConfig } from './config.ts'
 import { sha256, type Sealer } from './crypto.ts'
 import type { GatewayAdapter } from './gateway.ts'
-import { MCP_SECRET_MASK, type Market } from './market.ts'
+import type { Market } from './market.ts'
+import { hasMaskedMcpSecrets } from './mcp-credentials.ts'
 import { MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import type { Store, User } from './store.ts'
 
@@ -127,6 +128,7 @@ export function createComposer(
 ): Composer {
   /** One entry per person, valid for one tenant revision and market-token rotation bucket. */
   const cache = new Map<string, { revision: number; marketBucket: number; content: Content }>()
+  const skillDigests = new WeakMap<ManagedSkill['files'], string>()
   let cacheScope = ''
 
   /** The person's configuration without credentials. Pure: nothing is issued or written. */
@@ -165,8 +167,7 @@ export function createComposer(
       for (const config of inlineMcp ?? []) {
         // Older library pickers saved a masked copy. Use the entire current library
         // entry, so a changed token cannot be sent to a stale endpoint.
-        const masked = Object.values(config.env ?? {}).includes(MCP_SECRET_MASK) || Object.values(config.headers ?? {}).includes(MCP_SECRET_MASK)
-        const resolved = masked ? fromMarket?.mcpById.get(config.name) : config
+        const resolved = hasMaskedMcpSecrets(config) ? fromMarket?.mcpById.get(config.name) : config
         if (resolved !== undefined) mcp.push(resolved)
       }
       const skills: ManagedSkill[] = []
@@ -253,10 +254,18 @@ export function createComposer(
     const routes = Object.values(state.models?.providers ?? {}).filter(route => route.credential === config.gateway.credential)
     const gatewayModels = gateway === undefined ? [] : [...new Set(routes.flatMap(route => route.models.map(model => model.id)))]
     const needsGatewayKey = gateway !== undefined && (gatewayModels.length > 0 || hasProxiedMcp)
+    const fingerprintSkills = state.skills?.map(({ name, files }) => {
+      let digest = skillDigests.get(files)
+      if (digest === undefined) {
+        digest = sha256(canonicalJson(files))
+        skillDigests.set(files, digest)
+      }
+      return { name, digest }
+    })
     const result: Content = {
       state, gatewayModels, needsGatewayKey,
       // Everything but the two fields that change without the configuration changing.
-      fingerprint: sha256(canonicalJson({ ...state, revision: 0, issuedAt: '' })),
+      fingerprint: sha256(canonicalJson({ ...state, skills: fingerprintSkills, revision: 0, issuedAt: '' })),
     }
     cache.set(cacheKey, { revision: tenant.config_revision, marketBucket, content: result })
     return result

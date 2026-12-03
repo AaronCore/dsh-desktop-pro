@@ -52,8 +52,12 @@ export async function runRetention(db: Db, tenantId: string, config: RetentionCo
       // Never remove the newest event: the chain needs a tip to append to.
       const tip = await tx.get<{ seq: number }>('SELECT seq FROM audit_events WHERE tenant_id = $1 ORDER BY seq DESC LIMIT 1', [tenantId])
       if (tip === undefined) return 0
+      const firstRetained = await tx.get<{ seq: number }>(
+        'SELECT seq FROM audit_events WHERE tenant_id = $1 AND (received_at >= $2 OR received_at IS NULL) ORDER BY seq LIMIT 1',
+        [tenantId, now - config.auditDays * DAY_MS])
       const last = await tx.get<{ seq: number; hash: string }>(
-        'SELECT seq, hash FROM audit_events WHERE tenant_id = $1 AND at < $2 AND seq < $3 ORDER BY seq DESC LIMIT 1', [tenantId, now - config.auditDays * DAY_MS, tip.seq])
+        'SELECT seq, hash FROM audit_events WHERE tenant_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT 1',
+        [tenantId, Math.min(firstRetained?.seq ?? tip.seq, tip.seq)])
       if (last === undefined) return 0
       await tx.run('DELETE FROM audit_checkpoints WHERE tenant_id = $1', [tenantId])
       await tx.run('INSERT INTO audit_checkpoints (tenant_id, seq, hash, pruned_at) VALUES ($1, $2, $3, $4)', [tenantId, last.seq, last.hash, now])

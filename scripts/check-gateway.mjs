@@ -28,6 +28,11 @@ import { PLAIN_CODEC, ServerSession } from '../src/main/enterprise/server-sessio
   assert.equal(periodWindow('week', now, 'Asia/Shanghai').start, Date.UTC(2026, 10, 8, 16), 'weeks start on Monday')
   assert.deepEqual([periodWindow('month', now, 'Asia/Shanghai').start, periodWindow('month', now, 'Asia/Shanghai').reset], [Date.UTC(2026, 9, 31, 16), Date.UTC(2026, 10, 30, 16)])
   assert.equal(periodWindow('5h', now, 'UTC').start, now - 5 * 3_600_000)
+  const afterSpringChange = Date.parse('2025-03-09T16:00:00Z')
+  const spring = periodWindow('day', afterSpringChange, 'America/New_York')
+  assert.deepEqual([spring.start, spring.reset], [Date.UTC(2025, 2, 9, 5), Date.UTC(2025, 2, 10, 4)], 'both daily boundaries follow the local clock across DST')
+  const fall = periodWindow('month', Date.parse('2025-11-03T16:00:00Z'), 'America/New_York')
+  assert.deepEqual([fall.start, fall.reset], [Date.UTC(2025, 10, 1, 4), Date.UTC(2025, 11, 1, 5)])
   assert.deepEqual(tokensFrom({ prompt_tokens: 100, prompt_cache_hit_tokens: 30, completion_tokens: 10 }), { input: 70, cacheRead: 30, output: 10, reasoning: 0 })
   assert.deepEqual(tokensFrom({ input_tokens: 50, input_tokens_details: { cached_tokens: 20 }, output_tokens: 5, output_tokens_details: { reasoning_tokens: 3 } }), { input: 30, cacheRead: 20, output: 5, reasoning: 3 })
   assert.equal(costOf({ input: 1, cacheRead: 0, output: 1, reasoning: 0 }, { input: null, output: null, cacheRead: null }), null, 'a model without a price has no cost, not zero')
@@ -419,6 +424,18 @@ try {
   assert.equal((await llm(key, 'chat/completions', { model: 'deepseek-chat', messages: [] })).status, 401, 'a disabled person\'s key stops working at once')
   assert.equal((await app.store.db.all('SELECT key_hash FROM proxy_keys')).length, 0, 'and is deleted')
   console.log('✓ disabling a person revokes their gateway key immediately')
+
+  // Equal timestamps across many pages exercise the same query used by finance exports.
+  await app.store.db.run(`WITH RECURSIVE report(n) AS (
+    SELECT 1 UNION ALL SELECT n + 1 FROM report WHERE n < 100001
+  ) INSERT INTO gateway_requests (id, tenant_id, user_id, started_at, day, endpoint, model, stream, status, http_status,
+    input_tokens, cache_read_tokens, output_tokens, reasoning_tokens, duration_ms)
+  SELECT 'csv-fixture-' || n, $1, $2, $3, $4, 'chat/completions', 'csv-fixture', 0, 'ok', 200, 1, 0, 1, 0, 1 FROM report`,
+  [app.store.tenantId, person.id, cursorStart, (await admin('GET', '/admin/api/me')).body.today])
+  const fullExport = await fetch(base + '/admin/api/usage/export?model=csv-fixture', { headers: { cookie } })
+  assert.equal(fullExport.status, 200)
+  assert.equal((await fullExport.text()).trimEnd().split('\r\n').length - 1, 100001, 'every matching record is exported')
+  console.log('✓ CSV export streams past 100,000 matching requests without truncation')
 } finally {
   await app.close()
   upstream.close()

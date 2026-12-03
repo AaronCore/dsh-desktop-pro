@@ -100,6 +100,7 @@ jobs:
       - name: 验证协议、SQLite 服务端与控制台 / Verify protocol, SQLite server and console
         run: |
           pnpm run check:protocol
+          pnpm run check:console
           pnpm run check:server
           pnpm run check:gateway
           pnpm run check:mcp-gateway
