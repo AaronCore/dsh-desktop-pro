@@ -416,6 +416,18 @@ try {
   assert.equal(retriedSkill.synced, true, 'the unchanged revision is retried and can become ready')
   assert.equal(readFileSync(join(reviewDir, 'SKILL.md'), 'utf8'), '# Review\n')
 
+  // FIX-015: organisation-level allowPersonal toggle overrides self-joined personal mode via DesiredState.
+  assert.equal((await admin('GET', '/admin/api/me', undefined, adaCookie)).body.organization.allowPersonal, true, 'FIX-015: allowPersonal defaults to true')
+  const disallowRes = await admin('PATCH', '/admin/api/organization', { allowPersonal: false }, adaCookie)
+  assert.equal(disallowRes.status, 200)
+  assert.equal(disallowRes.body.allowPersonal, false)
+  assert.equal(await member.checkNow(), 'applied')
+  assert.equal(member.status().personalAllowed, undefined, 'FIX-015: disabling allowPersonal removes personalAllowed after sync')
+  assert.equal(await member.choosePersonal(true), false, 'FIX-015: choosePersonal refuses when organisation forbids it')
+  await admin('PATCH', '/admin/api/organization', { allowPersonal: true }, adaCookie)
+  assert.equal(await member.checkNow(), 'applied')
+  assert.equal(member.status().personalAllowed, true, 'FIX-015: re-enabling allowPersonal restores personalAllowed after sync')
+
   // Optional MCP is employee-visible end to end; env secrets are encrypted on
   // the server, masked in admin reads, and reach the device only through the
   // credential store plus credential templates in the patch.

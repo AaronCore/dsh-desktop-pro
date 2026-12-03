@@ -230,6 +230,13 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       `ALTER TABLE quotas ADD COLUMN target_id TEXT`,
     ],
   },
+  {
+    id: 11,
+    statements: [
+      // Organisation-level control over whether enrolled / self-joined members may switch to personal mode.
+      `ALTER TABLE tenants ADD COLUMN allow_personal INTEGER NOT NULL DEFAULT 1`,
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

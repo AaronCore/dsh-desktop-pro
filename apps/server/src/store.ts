@@ -10,7 +10,7 @@
 import { generateOrganizationKey, validateProfileSpec, type ProfileSpec, type PublicKeyRecord } from '@dsh-desktop-pro/protocol'
 import { appendAudit, type AuditInput } from './audit.ts'
 import { newId, type Sealer } from './crypto.ts'
-import type { Db } from './db.ts'
+import type { Db, Param } from './db.ts'
 import { HttpError } from './http.ts'
 
 export type Role = 'member' | 'admin' | 'auditor'
@@ -63,17 +63,36 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     })
   }
 
-  async function updateTenantName(rawName: unknown): Promise<{ id: string; name: string; config_revision: number }> {
-    const name = typeof rawName === 'string' ? rawName.trim() : ''
-    if (name === '' || name.length > 120) throw new HttpError(400, 'invalid_organization_name')
-    await db.run('UPDATE tenants SET name = $1, config_revision = config_revision + 1 WHERE id = $2', [name, tenantId])
+  async function updateTenant(patch: { name?: unknown; allowPersonal?: unknown }): Promise<{ id: string; name: string; config_revision: number; allow_personal: number }> {
+    const updates: string[] = []
+    const params: Param[] = []
+    if (patch.name !== undefined) {
+      const name = typeof patch.name === 'string' ? patch.name.trim() : ''
+      if (name === '' || name.length > 120) throw new HttpError(400, 'invalid_organization_name')
+      params.push(name)
+      updates.push('name = $' + String(params.length))
+    }
+    if (patch.allowPersonal !== undefined) {
+      if (typeof patch.allowPersonal !== 'boolean') throw new HttpError(400, 'invalid_allow_personal')
+      params.push(patch.allowPersonal ? 1 : 0)
+      updates.push('allow_personal = $' + String(params.length))
+    }
+    if (updates.length > 0) {
+      params.push(tenantId)
+      await db.run('UPDATE tenants SET ' + updates.join(', ') + ', config_revision = config_revision + 1 WHERE id = $' + String(params.length), params)
+    }
     return tenant()
   }
 
-  async function tenant(): Promise<{ id: string; name: string; config_revision: number }> {
-    const row = await db.get<{ id: string; name: string; config_revision: number }>('SELECT id, name, config_revision FROM tenants WHERE id = $1', [tenantId])
+  async function updateTenantName(rawName: unknown): Promise<{ id: string; name: string; config_revision: number; allow_personal: number }> {
+    if (rawName === undefined) throw new HttpError(400, 'invalid_organization_name')
+    return updateTenant({ name: rawName })
+  }
+
+  async function tenant(): Promise<{ id: string; name: string; config_revision: number; allow_personal: number }> {
+    const row = await db.get<{ id: string; name: string; config_revision: number; allow_personal: number }>('SELECT id, name, config_revision, allow_personal FROM tenants WHERE id = $1', [tenantId])
     if (row === undefined) throw new Error('tenant missing')
-    return row
+    return { ...row, allow_personal: Number(row.allow_personal ?? 1) }
   }
 
   async function signingKey(): Promise<{ record: PublicKeyRecord; privateKeyPem: string }> {
@@ -284,7 +303,7 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   }
 
   return {
-    db, tenantId, audit, bumpRevision, ensureTenant, updateTenantName, tenant, signingKey, publicKeys,
+    db, tenantId, audit, bumpRevision, ensureTenant, updateTenant, updateTenantName, tenant, signingKey, publicKeys,
     users, user, userByEmail, userByIdentity, linkIdentity, createUser, updateUser,
     departments, createDepartment, departmentByPath,
     profiles, profile, profileVersions, createProfile, updateProfile, bindings, bind, unbind, profilesFor,

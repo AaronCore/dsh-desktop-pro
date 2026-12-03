@@ -1978,4 +1978,13 @@ export const EN = {
   '目标 MCP 服务不存在。': 'The target MCP server does not exist.',
   'MCP 额度仅支持按调用次数统计。': 'MCP quotas only support call-count limits.',
   'MCP 额度仅支持超限拦截。': 'MCP quotas only support blocking when exceeded.',
+  '个人模式开关参数无效。': 'Invalid personal mode toggle value.',
+  '个人模式策略': 'Personal mode policy',
+  '控制已加入组织的设备是否允许员工在客户端切换回「个人模式」（使用个人 Key，不应用企业策略与网关管控）。': 'Controls whether enrolled or self-joined devices may switch to personal mode (which uses personal keys without organisation policies or gateway controls).',
+  '允许切换个人模式': 'Allow personal mode',
+  '禁止切换个人模式': 'Disallow personal mode',
+  '已允许员工切换至个人模式': 'Personal mode is now allowed for members.',
+  '已禁止已接入设备切换至个人模式，在线设备几秒内同步': 'Personal mode disallowed; online devices sync within seconds.',
+  '当前允许员工改用个人模式；若要强制公司设备全程执行企业策略（禁用工具、网关额度），请在此设为禁止，或通过 MDM 下发锁定配置。注：自助加入的员工仍可在客户端主动「离开组织」解除关联。': 'Members can currently switch to personal mode. Disable this to enforce company policies on enrolled devices (self-joined members can still explicitly leave the organisation).',
+  '当前已通过组织策略禁止切换至个人模式；在线设备几秒内自动同步锁定。': 'Personal mode is disallowed by organisation policy; online devices lock within seconds.',
 }

@@ -1,6 +1,6 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { callout, copyButton, h, icon, pageHead, panel, tabs } from './ui.js'
+import { busy, button, callout, copyButton, h, icon, pageHead, panel, tabs, toast } from './ui.js'
 
 const PLATFORMS = {
   macos: {
@@ -33,6 +33,7 @@ const PLATFORMS = {
 }
 
 export async function renderDistribution(ctx) {
+  const orgAllowPersonal = ctx.me.organization.allowPersonal !== false
   const personal = ctx.query.get('personal') === '1'
   const [enrollment, joining, users, identity, bindings] = await Promise.all([
     api('GET', '/admin/api/enrollment' + (personal ? '?personal=1' : '')),
@@ -41,6 +42,7 @@ export async function renderDistribution(ctx) {
     api('GET', '/admin/api/identity'),
     api('GET', '/admin/api/bindings'),
   ])
+  const writable = ctx.canWrite()
   const mode = ctx.query.get('mode') === 'mdm' ? 'mdm' : 'self'
   const platform = ctx.query.get('os') ?? 'macos'
   const here = (changes) => {
@@ -49,6 +51,13 @@ export async function renderDistribution(ctx) {
     if (query.get('mode') === 'self') query.delete('mode')
     return '#/distribution' + (query.toString() ? '?' + query.toString() : '')
   }
+  const setOrgPersonal = (allowPersonal, node) => busy(node, async () => {
+    const updated = await api('PATCH', '/admin/api/organization', { allowPersonal })
+    ctx.me.organization.allowPersonal = updated.allowPersonal
+    ctx.me.organization.revision = updated.revision
+    toast(allowPersonal ? t('已允许员工切换至个人模式') : t('已禁止已接入设备切换至个人模式，在线设备几秒内同步'))
+    ctx.refresh()
+  })
   const chosen = PLATFORMS[platform] ?? PLATFORMS.macos
   const command = chosen.command('enrollment.json')
 
@@ -77,6 +86,23 @@ export async function renderDistribution(ctx) {
           t('员工现在加入还收不到配置：缺少'), gaps.flatMap((link, index) => (index === 0 ? [link] : [lang === 'en' ? ', ' : '、', link])), lang === 'en' ? '.' : '。')),
         h('p', { class: 'muted' }, t('末尾校验码对应组织签名公钥，请通过邮件或企业 IM 等独立渠道发送')),
         ...joining.secure ? [] : [callout('warn', t('当前为 HTTP 地址：需使用含校验码的加入地址，建议条件允许时启用 HTTPS'))],
+      ],
+    }),
+    panel({
+      title: t('个人模式策略'),
+      description: t('控制已加入组织的设备是否允许员工在客户端切换回「个人模式」（使用个人 Key，不应用企业策略与网关管控）。'),
+      body: [
+        h('div', { class: 'filters' },
+          h('div', { class: 'segmented small', role: 'group', 'aria-label': t('个人模式权限') },
+            writable
+              ? [
+                  button(t('允许切换个人模式'), { kind: orgAllowPersonal ? 'active' : '', onclick: (event) => !orgAllowPersonal && setOrgPersonal(true, event.currentTarget) }),
+                  button(t('禁止切换个人模式'), { kind: !orgAllowPersonal ? 'active' : '', onclick: (event) => orgAllowPersonal && setOrgPersonal(false, event.currentTarget) }),
+                ]
+              : [h('span', { class: 'muted' }, orgAllowPersonal ? t('允许切换个人模式') : t('禁止切换个人模式'))])),
+        callout(orgAllowPersonal ? 'info' : 'warn', orgAllowPersonal
+          ? t('当前允许员工改用个人模式；若要强制公司设备全程执行企业策略（禁用工具、网关额度），请在此设为禁止，或通过 MDM 下发锁定配置。注：自助加入的员工仍可在客户端主动「离开组织」解除关联。')
+          : t('当前已通过组织策略禁止切换至个人模式；在线设备几秒内自动同步锁定。')),
       ],
     }),
     panel({

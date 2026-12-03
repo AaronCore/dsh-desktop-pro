@@ -191,6 +191,7 @@ export function createComposer(store: Store, config: ServerConfig, sealer: Seale
       revision: tenant.config_revision,
       issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
       organization: { id: tenant.id, name: tenant.name },
+      allowPersonal: tenant.allow_personal !== 0,
       source: { profiles: layers.map(layer => ({ id: layer.id, version: layer.version })) },
       ...merged,
     }
