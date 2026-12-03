@@ -120,8 +120,8 @@ IT 放好配置后，打开客户端会显示「登录 公司名」。点击后�
 
 ## 版本状态与路线图
 
-- **桌面客户端（`v0.8.1`）**：支持企业文件 / 服务端双模式（协议 v3，含托管 MCP 与公司 Skill 自选安装）、组织自主加入、全新对齐官方规范的客户端界面、首次安装引导页以及内置 [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro) `1.21.6`。变更见 [CHANGELOG.md](CHANGELOG.md)。
-- **企业控制台与管理服务端（`console-v1.1.0`）**：采用独立版本号与容器镜像发布（`console-v*`），涵盖场景包分发、组织目录树、飞书/钉钉/企业微信与 OIDC 身份源、内置模型网关与远程 Streamable HTTP MCP 网关代理、模型与 MCP 统一额度管控、调用用量分析与 CSV 导出以及防篡改链式审计日志。详见[企业控制台文档](apps/console/README.md)与[控制台更新日志](apps/console/CHANGELOG.md)。
+- **桌面客户端（`v0.8.2`）**：支持企业文件 / 服务端双模式（协议 v3，含托管 MCP 与公司 Skill 自选安装）、组织自主加入、全新对齐官方规范的客户端界面、首次安装引导页以及内置 [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro) `1.21.6`。变更见 [CHANGELOG.md](CHANGELOG.md)。
+- **企业控制台与管理服务端（`console-v1.2.0`）**：采用独立版本号与容器镜像发布（`console-v*`），涵盖场景包分发与归档、组织目录树、飞书/钉钉/企业微信与 OIDC 身份源、内置模型网关与远程 Streamable HTTP MCP 网关代理、模型与 MCP 统一额度管控、调用用量分析与 CSV 导出以及防篡改链式审计日志。详见[企业控制台文档](apps/console/README.md)与[控制台更新日志](apps/console/CHANGELOG.md)。
 - **后续方向**：更细的审计筛选与导出；员工把自己写的 Skill 提交到公司 Skill 库，审核后同事直接安装。
 
 每一步的完成标准见[路线图](docs/roadmap.md)，已发布的内容分别以 [CHANGELOG](CHANGELOG.md)（客户端）和 [控制台更新日志](apps/console/CHANGELOG.md)（控制台与服务端）为准。
