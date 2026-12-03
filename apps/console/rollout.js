@@ -33,16 +33,16 @@ export function rolloutPanel(devices, revision, { compact = false, caption } = {
   if (total === 0) {
     if (counts.personal > 0) {
       return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
-        h('div', { class: 'muted' }, tf('当前 {n} 台在用设备均处于个人模式，暂不应用组织配置', { n: counts.personal }), ' ', h('a', { href: '#/devices?state=personal' }, t('查看设备'))))
+        h('div', { class: 'muted' }, tf('当前 {n} 台设备均处于个人模式，暂不应用组织配置', { n: counts.personal }), ' ', h('a', { href: '#/devices?state=personal' }, t('查看设备'))))
     }
     return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
-      h('div', { class: 'muted' }, t('暂无已注册设备'), ' ', h('a', { href: '#/distribution' }, t('去员工接入'))))
+      h('div', { class: 'muted' }, t('暂无已接入设备'), ' ', h('a', { href: '#/distribution' }, t('配置员工接入'))))
   }
   return h('div', { class: 'rollout' + (compact ? ' compact' : '') },
     !compact && h('div', { class: 'rollout-top' },
       h('div', { class: 'rollout-figure' }, percent, h('small', {}, '%')),
-      h('div', { class: 'rollout-caption' }, caption ?? tf('{n} / {total} 台设备已生效', { n: counts.current, total })),
-      h('div', { class: 'rollout-revision', title: 'r' + revision }, h('span', {}, t('配置修订')), h('b', {}, 'r' + revision))),
-    compact && h('div', { class: 'muted' }, caption ?? tf('已生效 {n} / {total} 台', { n: counts.current, total })),
+      h('div', { class: 'rollout-caption' }, caption ?? tf('{n} / {total} 台设备已同步最新配置', { n: counts.current, total })),
+      h('div', { class: 'rollout-revision', title: 'r' + revision }, h('span', {}, t('配置版本')), h('b', {}, 'r' + revision))),
+    compact && h('div', { class: 'muted' }, caption ?? tf('已同步 {n} / {total} 台', { n: counts.current, total })),
     bar, legend)
 }

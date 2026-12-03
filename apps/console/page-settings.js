@@ -7,8 +7,8 @@ const PLATFORMS = {
     label: 'macOS',
     dir: '/Library/Application Support/DSH Desktop Pro',
     steps: [
-      t('用 MDM（Jamf、Kandji、Intune 等）把 enrollment.json 推到下面的目录，或者在安装包的 postinstall 脚本里写入。'),
-      t('目录归 root 所有，员工改不了；客户端下次启动时就进入企业模式。'),
+      t('通过 MDM（Jamf、Kandji、Intune 等）将 enrollment.json 推送至以下目录，或在安装包的 postinstall 脚本中写入'),
+      t('该目录仅管理员可写，员工无法修改；客户端下次启动时将自动进入企业模式'),
     ],
     command: (file) => 'sudo mkdir -p "/Library/Application Support/DSH Desktop Pro" && sudo cp ' + file + ' "/Library/Application Support/DSH Desktop Pro/enrollment.json"',
   },
@@ -16,8 +16,8 @@ const PLATFORMS = {
     label: 'Windows',
     dir: '%ProgramData%\\DSH Desktop Pro',
     steps: [
-      t('用 Intune、SCCM 或组策略把 enrollment.json 复制到下面的目录。'),
-      t('普通用户对 ProgramData 只有读权限；客户端下次启动时就进入企业模式。'),
+      t('通过 Intune、SCCM 或组策略将 enrollment.json 复制到以下目录'),
+      t('普通用户对该目录仅有只读权限；客户端下次启动时将自动进入企业模式'),
     ],
     command: (file) => 'New-Item -ItemType Directory -Force "$env:ProgramData\\DSH Desktop Pro"; Copy-Item ' + file + ' "$env:ProgramData\\DSH Desktop Pro\\enrollment.json"',
   },
@@ -25,8 +25,8 @@ const PLATFORMS = {
     label: 'Linux',
     dir: '/etc/dsh-desktop-pro',
     steps: [
-      t('用 Ansible、Salt 等配置管理工具，或者在 DEB 安装后脚本里写入。'),
-      t('客户端下次启动时就进入企业模式。'),
+      t('通过 Ansible、Salt 等配置管理工具，或在 DEB 安装后脚本中写入'),
+      t('客户端下次启动时将自动进入企业模式'),
     ],
     command: (file) => 'sudo install -D -m 0644 ' + file + ' /etc/dsh-desktop-pro/enrollment.json',
   },
@@ -55,7 +55,7 @@ export async function renderDistribution(ctx) {
     const updated = await api('PATCH', '/admin/api/organization', { allowPersonal })
     ctx.me.organization.allowPersonal = updated.allowPersonal
     ctx.me.organization.revision = updated.revision
-    toast(allowPersonal ? t('已允许员工切换至个人模式') : t('已禁止已接入设备切换至个人模式，在线设备几秒内同步'))
+    toast(allowPersonal ? t('已允许员工切换至个人模式') : t('已禁止切换个人模式，在线设备将自动同步'))
     ctx.refresh()
   })
   const chosen = PLATFORMS[platform] ?? PLATFORMS.macos
@@ -68,29 +68,29 @@ export async function renderDistribution(ctx) {
   if (identity.signIn.length === 0) gaps.push(h('a', { href: '#/identity' }, t('登录方式')))
   if (bindings.length === 0) gaps.push(h('a', { href: '#/profiles' }, t('已分配的场景包')))
 
-  const noticeText = tf('大家好：\n\n公司已开始使用 DSH Desktop Pro 作为工作 AI 助手，请按下面的步骤加入组织：\n\n1. 在电脑上安装并打开 DSH Desktop Pro。\n2. 打开「桌面设置 → 组织」，粘贴加入地址：\n   {address}\n3. 用公司账号登录。登录成功即加入组织，公司的模型、插件和 Skill 配置会自动下发到电脑。\n\n遇到问题请联系 IT。', { address: joining.address })
+  const noticeText = tf('大家好：\n\n公司现已启用 DSH Desktop Pro 作为工作 AI 助手，请按以下步骤加入组织：\n\n1. 在电脑上安装并打开 DSH Desktop Pro。\n2. 打开「桌面设置 → 组织」，粘贴加入地址：\n   {address}\n3. 使用公司账号登录。登录完成后，公司的模型、插件和 Skill 配置将自动同步到你的电脑。\n\n如有疑问，请联系 IT 支持。', { address: joining.address })
 
   const modeSwitch = h('div', { class: 'filters' },
     h('div', { class: 'segmented', role: 'group', 'aria-label': t('接入方式') }, [
-      ['self', t('自助加入（推荐）')],
-      ['mdm', t('MDM / 系统目录批量部署')],
+      ['self', t('员工自助加入（推荐）')],
+      ['mdm', t('MDM 批量部署')],
     ].map(([id, label]) => h('a', { href: here({ mode: id }), class: id === mode ? 'active' : null, 'aria-current': id === mode ? 'true' : null }, label))))
 
   const selfView = [
     panel({
       title: t('加入地址'),
-      description: t('员工在客户端「桌面设置 → 组织」粘贴以下地址并登录'),
+      description: t('员工在客户端「桌面设置 → 组织」中粘贴以下地址并登录即可加入'),
       body: [
         h('div', { class: 'title-line' }, h('code', { class: 'mono' }, joining.address), copyButton(joining.address)),
         gaps.length > 0 && h('div', { class: 'notice warn' }, icon('alert'), h('div', {},
-          t('员工现在加入还收不到配置：缺少'), gaps.flatMap((link, index) => (index === 0 ? [link] : [lang === 'en' ? ', ' : '、', link])), lang === 'en' ? '.' : '。')),
-        h('p', { class: 'muted' }, t('末尾校验码对应组织签名公钥，请通过邮件或企业 IM 等独立渠道发送')),
-        ...joining.secure ? [] : [callout('warn', t('当前为 HTTP 地址：需使用含校验码的加入地址，建议条件允许时启用 HTTPS'))],
+          t('配置尚未就绪，员工加入后暂无法收到配置，缺少：'), gaps.flatMap((link, index) => (index === 0 ? [link] : [lang === 'en' ? ', ' : '、', link])))),
+        h('p', { class: 'muted' }, t('地址末尾的校验码用于验证组织身份，请通过邮件或企业 IM 等可信渠道发送给员工')),
+        ...joining.secure ? [] : [callout('warn', t('当前使用 HTTP 协议，员工必须通过含校验码的完整地址加入。为保障凭据传输安全，建议尽快启用 HTTPS'))],
       ],
     }),
     panel({
       title: t('个人模式策略'),
-      description: t('控制已加入组织的设备是否允许员工在客户端切换回「个人模式」（使用个人 Key，不应用企业策略与网关管控）。'),
+      description: t('决定已接入设备是否允许员工切换回个人模式。个人模式下将使用个人密钥，不受企业策略与网关额度管控'),
       body: [
         h('div', { class: 'filters' },
           h('div', { class: 'segmented small', role: 'group', 'aria-label': t('个人模式权限') },
@@ -101,8 +101,8 @@ export async function renderDistribution(ctx) {
                 ]
               : [h('span', { class: 'muted' }, orgAllowPersonal ? t('允许切换个人模式') : t('禁止切换个人模式'))])),
         callout(orgAllowPersonal ? 'info' : 'warn', orgAllowPersonal
-          ? t('当前允许员工改用个人模式；若要强制公司设备全程执行企业策略（禁用工具、网关额度），请在此设为禁止，或通过 MDM 下发锁定配置。注：自助加入的员工仍可在客户端主动「离开组织」解除关联。')
-          : t('当前已通过组织策略禁止切换至个人模式；在线设备几秒内自动同步锁定。')),
+          ? t('当前允许切换个人模式。如需公司设备全程受企业策略管控，请设为禁止，或通过 MDM 部署锁定配置。自助加入的员工仍可在客户端主动退出组织')
+          : t('已禁止切换个人模式，在线设备将自动同步生效')),
       ],
     }),
     panel({
@@ -115,18 +115,18 @@ export async function renderDistribution(ctx) {
   const mdmView = [
     panel({
       title: t('配置文件 enrollment.json'),
-      description: t('按设备归属选择是否允许切换个人模式，下载后部署至系统目录'),
+      description: t('按设备归属选择个人模式权限，下载后部署至系统目录'),
       actions: [h('a', { class: 'btn primary small', href: '/admin/api/enrollment' + (personal ? '?personal=1' : ''), download: 'enrollment.json' }, icon('download'), t('下载 enrollment.json'))],
       body: [
         h('div', { class: 'filters' },
           h('div', { class: 'segmented small', role: 'group', 'aria-label': t('个人模式权限') }, [
-            ['0', t('不允许个人模式（公司设备）')],
-            ['1', t('允许个人模式（自带设备）')],
+            ['0', t('禁止个人模式（公司设备）')],
+            ['1', t('允许个人模式（个人设备）')],
           ].map(([value, label]) => h('a', { href: here({ personal: value }), class: (value === '1') === personal ? 'active' : null }, label)))),
         h('dl', { class: 'props' },
           h('dt', {}, t('服务地址')), h('dd', { class: 'mono' }, enrollment.server),
           h('dt', {}, t('组织')), h('dd', {}, enrollment.organization.name),
-          h('dt', {}, t('个人模式')), h('dd', {}, personal ? t('允许') : t('不允许')),
+          h('dt', {}, t('个人模式')), h('dd', {}, personal ? t('允许') : t('禁止')),
           h('dt', {}, t('签名公钥')), h('dd', {}, tf('{n} 把', { n: enrollment.keys.length }), h('span', { class: 'faint mono' }, ' / ' + enrollment.keys.map(key => key.keyId).join(', ')))),
         h('details', { class: 'details-box' },
           h('summary', {}, t('查看 JSON 内容（不含密钥）')),
@@ -149,7 +149,7 @@ export async function renderDistribution(ctx) {
       title: t('设备与接入'),
     }),
     tabs([
-      { id: 'devices', label: t('已注册设备'), href: '#/devices' },
+      { id: 'devices', label: t('已接入设备'), href: '#/devices' },
       { id: 'distribution', label: t('员工接入'), href: '#/distribution' },
     ], 'distribution'),
     modeSwitch,

@@ -342,6 +342,24 @@ try {
   assert.ok(reqs.some(row => row.status === 'refused' && row.error === 'quota_exceeded'))
   assert.equal(reqs.some(row => row.method === 'initialize' || row.method === 'tools/list'), false, 'initialize and tools/list are excluded from tool-call metering')
 
+  // Keyset pagination remains complete when several MCP calls share the same millisecond.
+  const cursorStart = Date.now()
+  for (let index = 0; index < 3; index += 1) {
+    await app.metering.recordMcp({
+      userId: alice.id, departmentId: searchTeam.id, startedAt: cursorStart, mcpId: 'cursor-mcp', method: 'tools/call', toolName: 'cursor_tool',
+      status: 'ok', httpStatus: 200, durationMs: 1,
+    })
+  }
+  const firstPage = (await admin('GET', '/admin/api/usage/mcp/requests?limit=2&mcp=cursor-mcp')).body
+  assert.equal(firstPage.length, 2)
+  assert.ok(firstPage.every(row => row.started_at === cursorStart))
+  const cursor = firstPage.at(-1).started_at + ':' + firstPage.at(-1).id
+  const secondPage = (await admin('GET', '/admin/api/usage/mcp/requests?limit=2&mcp=cursor-mcp&cursor=' + encodeURIComponent(cursor))).body
+  assert.equal(secondPage.length, 1)
+  assert.equal(secondPage[0].started_at, cursorStart)
+  assert.equal(new Set([...firstPage, ...secondPage].map(row => row.id)).size, 3, 'equal timestamps must not hide or repeat rows')
+  console.log('✓ MCP usage keyset pagination covers equal timestamps')
+
   const csv = await (await fetch(base + '/admin/api/usage/mcp/export', { headers: { cookie } })).text()
   assert.match(csv, /^\ufeff?time,member,email,department,mcp,tool,method/)
   assert.match(csv, /Alice,alice@acme\.example,Search,web-search,web_search/)

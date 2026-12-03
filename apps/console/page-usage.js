@@ -2,7 +2,7 @@
 import { t, tf } from './i18n.js'
 import { api } from './api.js'
 import { compact, duration, full, percent, shareBar, shiftDay, yuan } from './format.js'
-import { badge, button, empty, h, icon, orgDisplayName, pageHead, panel, select, table, tabs, timeCell } from './ui.js'
+import { badge, busy, button, empty, h, icon, orgDisplayName, pageHead, panel, select, table, tabs, timeCell } from './ui.js'
 import { orgTreePopover } from './org-tree.js'
 
 const RANGES = [['1', t('今天')], ['7', t('7 天')], ['30', t('30 天')], ['90', t('90 天')]]
@@ -32,7 +32,7 @@ export async function render(ctx) {
     ctx.render([{ label: t('用量与额度') }], [
       pageHead({ title: t('用量与额度') }),
       usageTabs,
-      panel({ body: empty({ iconName: 'chart', title: t('用量来自内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）后，员工的每个模型请求都会记录在这里；使用 LiteLLM 时请在 LiteLLM 界面查看'), action: h('a', { class: 'btn', href: '#/models?section=gateway' }, t('网关接入')) }) }),
+      panel({ body: empty({ iconName: 'chart', title: t('需要启用内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）后，所有模型请求与费用将记录在此。若使用 LiteLLM，请在 LiteLLM 控制台查看用量'), action: h('a', { class: 'btn', href: '#/models?section=gateway' }, t('网关接入')) }) }),
     ])
     return
   }
@@ -82,8 +82,8 @@ export async function render(ctx) {
   const kpis = h('div', { class: 'kpis' },
     kpi(t('请求'), full(totals.requests), tf('成功率 {p}', { p: percent(totals.ok, totals.requests) }) + ' / ' + t('首字延迟') + ' ' + duration(totals.ttftP50)),
     kpi('Token', compact(totals.tokens), tf('输入 {i} / 输出 {o}', { i: compact(totals.input + totals.cacheRead), o: compact(totals.output) })),
-    kpi(t('费用'), yuan(totals.costMicros), totals.unpriced > 0 ? tf('另有 {n} 次请求的模型没有定价', { n: full(totals.unpriced) }) : t('按模型目录里的价格估算'), totals.unpriced > 0 ? 'warn' : ''),
-    kpi(t('活跃成员'), full(totals.people), totals.refused > 0 ? tf('被拦截 {n} 次', { n: full(totals.refused) }) : t('没有被拦截的请求')))
+    kpi(t('费用'), yuan(totals.costMicros), totals.unpriced > 0 ? tf('{n} 次请求使用了未定价模型', { n: full(totals.unpriced) }) : t('按模型目录单价估算'), totals.unpriced > 0 ? 'warn' : ''),
+    kpi(t('活跃成员'), full(totals.people), totals.refused > 0 ? tf('被拦截 {n} 次', { n: full(totals.refused) }) : t('无拦截请求')))
 
   const breakdownRows = { user: summary.byUser, department: summary.byDepartment, model: summary.byModel, client: summary.byClient }[breakdown]
   const nameOf = (row) => {
@@ -159,12 +159,12 @@ function trendChart(summary, measure) {
 
 const STATUS_FILTERS = [['', t('全部')], ['error', t('失败')], ['refused', t('被拦截')], ['fallback', t('已降级')]]
 const ERROR_TEXT = {
-  model_not_allowed: t('场景包里没有这个模型'),
+  model_not_allowed: t('未授权该模型'),
   model_disabled: t('模型已停用'),
-  quota_exceeded: t('额度已用完'),
-  no_upstream: t('没有配置上游'),
-  upstream_unreachable: t('连不上上游'),
-  stream_interrupted: t('输出中断'),
+  quota_exceeded: t('已达额度上限'),
+  no_upstream: t('未配置模型服务商'),
+  upstream_unreachable: t('无法连接服务商'),
+  stream_interrupted: t('响应流中断'),
 }
 
 async function requestsPanel(ctx, params, people, modelName) {
@@ -186,14 +186,13 @@ async function requestsPanel(ctx, params, people, modelName) {
     { label: t('首字 / 总耗时'), className: 'num', cell: row => duration(row.ttft_ms) + ' / ' + duration(row.duration_ms) },
     { label: t('结果'), cell: row => row.status === 'ok' ? h('span', { class: 'faint' }, t('成功')) : h('div', {}, badge(row.status === 'refused' ? t('被拦截') : t('失败'), row.status === 'refused' ? 'warn' : 'bad'), h('div', { class: 'cell-sub' }, ERROR_TEXT[row.error] ?? row.error ?? 'HTTP ' + row.http_status)) },
   ]
-  let last = rows.at(-1)?.started_at
-  const more = button(t('加载更多'), { kind: 'small', onclick: async () => {
-    more.disabled = true
-    const next = await api('GET', '/admin/api/usage/requests?' + query + '&before=' + last)
+  let cursor = rows.at(-1) === undefined ? '' : rows.at(-1).started_at + ':' + rows.at(-1).id
+  const more = button(t('加载更多'), { kind: 'small', onclick: () => busy(more, async () => {
+    const next = await api('GET', '/admin/api/usage/requests?' + query + '&cursor=' + encodeURIComponent(cursor))
     rows.push(...next)
-    last = rows.at(-1)?.started_at
+    cursor = rows.at(-1) === undefined ? '' : rows.at(-1).started_at + ':' + rows.at(-1).id
     draw(next.length === 12)
-  } })
+  }) })
   const draw = (hasMore) => host.replaceChildren(...[table(columns, rows, { emptyState: empty({ iconName: 'check', title: t('没有符合条件的请求') }) }), hasMore && h('div', { class: 'panel-more' }, more)].filter(Boolean))
   draw(rows.length === 12)
   return panel({
@@ -207,11 +206,11 @@ async function requestsPanel(ctx, params, people, modelName) {
 
 const MCP_STATUS_FILTERS = [['', t('全部')], ['error', t('失败')], ['refused', t('被拦截')]]
 const MCP_ERROR_TEXT = {
-  mcp_not_allowed: t('无权调用该 MCP'),
-  mcp_disabled: t('MCP 服务已禁用'),
-  quota_exceeded: t('调用次数额度已用完'),
-  upstream_unreachable: t('连不上上游'),
-  stream_interrupted: t('输出中断'),
+  mcp_not_allowed: t('未授权该 MCP'),
+  mcp_disabled: t('MCP 服务已停用'),
+  quota_exceeded: t('已达调用次数上限'),
+  upstream_unreachable: t('无法连接目标服务'),
+  stream_interrupted: t('响应流中断'),
   tool_error: t('工具返回错误'),
   metering_unavailable: t('计量服务暂不可用'),
 }
@@ -230,7 +229,7 @@ export async function renderMcp(ctx) {
     ctx.render([{ label: t('用量与额度') }], [
       pageHead({ title: t('用量与额度') }),
       usageTabs,
-      panel({ body: empty({ iconName: 'chart', title: t('用量来自内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）并开启 MCP 网关代理后，工具调用次数、耗时与成功率会记录在这里'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) }),
+      panel({ body: empty({ iconName: 'chart', title: t('需要启用内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）并开启 MCP 网关代理后，工具调用次数、耗时与成功率将记录在此'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) }),
     ])
     return
   }
@@ -297,7 +296,7 @@ export async function renderMcp(ctx) {
     usageTabs,
     filters,
     totals.calls === 0
-      ? panel({ body: empty({ iconName: 'chart', title: t('暂无 MCP 调用记录'), text: t('在「MCP 库」中为远程 Streamable HTTP MCP 开启网关代理后，工具调用记录会显示在这里'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) })
+      ? panel({ body: empty({ iconName: 'chart', title: t('暂无 MCP 调用记录'), text: t('在「MCP 库」中为远程 MCP 开启网关代理后，工具调用记录将显示在此'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) })
       : [
         kpis,
         panel({ title: t('调用趋势'), body: mcpTrendChart(summary) }),
@@ -363,14 +362,13 @@ async function mcpRequestsPanel(ctx, params, people, mcpTitle) {
     { label: t('耗时'), className: 'num', cell: row => row.status === 'refused' ? '—' : duration(row.duration_ms) },
     { label: t('结果'), cell: row => row.status === 'ok' ? h('span', { class: 'faint' }, t('成功')) : h('div', {}, badge(row.status === 'refused' ? t('被拦截') : t('失败'), row.status === 'refused' ? 'warn' : 'bad'), h('div', { class: 'cell-sub' }, MCP_ERROR_TEXT[row.error] ?? row.error ?? 'HTTP ' + row.http_status)) },
   ]
-  let last = rows.at(-1)?.started_at
-  const more = button(t('加载更多'), { kind: 'small', onclick: async () => {
-    more.disabled = true
-    const next = await api('GET', '/admin/api/usage/mcp/requests?' + query + '&before=' + last)
+  let cursor = rows.at(-1) === undefined ? '' : rows.at(-1).started_at + ':' + rows.at(-1).id
+  const more = button(t('加载更多'), { kind: 'small', onclick: () => busy(more, async () => {
+    const next = await api('GET', '/admin/api/usage/mcp/requests?' + query + '&cursor=' + encodeURIComponent(cursor))
     rows.push(...next)
-    last = rows.at(-1)?.started_at
+    cursor = rows.at(-1) === undefined ? '' : rows.at(-1).started_at + ':' + rows.at(-1).id
     draw(next.length === 12)
-  } })
+  }) })
   const draw = (hasMore) => host.replaceChildren(...[table(columns, rows, { emptyState: empty({ iconName: 'check', title: t('没有符合条件的调用') }) }), hasMore && h('div', { class: 'panel-more' }, more)].filter(Boolean))
   draw(rows.length === 12)
   return panel({

@@ -1,7 +1,7 @@
 import { t, tf } from './i18n.js'
 import { api } from './api.js'
-import { loc } from './page-market.js'
-import { parseMcpJson } from './page-mcps.js'
+import { loc } from './localized.js'
+import { parseMcpJson } from './mcp-json.js'
 import { rolloutPanel } from './rollout.js'
 import {
   badge, busy, button, callout, empty, field, h, icon, lineDiff, openDialog, orgDisplayName, setFieldError, stableJson, pageHead, panel, select, table,
@@ -13,22 +13,22 @@ import { orgTreePicker, targetKey } from './org-tree.js'
 
 const TOOL_GROUPS = [
   { title: t('命令行与代码执行'), tools: [
-    { id: ['bash'], label: t('Bash 命令'), desc: t('在电脑上运行任意 shell 命令') },
-    { id: ['pwsh'], label: 'PowerShell', desc: t('Windows 上运行 PowerShell 命令') },
-    { id: ['run_code'], label: t('运行代码'), desc: t('让模型写一段程序并直接执行') },
+    { id: ['bash'], label: t('Bash 命令'), desc: t('在电脑上执行任意 Shell 命令') },
+    { id: ['pwsh'], label: 'PowerShell', desc: t('在 Windows 上执行 PowerShell 命令') },
+    { id: ['run_code'], label: t('运行代码'), desc: t('允许模型编写并直接运行代码') },
     { id: ['terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list'], label: t('终端会话'), desc: t('打开并操作交互式终端') },
   ] },
   { title: t('修改文件'), tools: [
     { id: ['write'], label: t('写入文件'), desc: t('新建或覆盖文件') },
-    { id: ['edit', 'str_replace_editor'], label: t('编辑文件'), desc: t('修改已有文件的内容') },
-    { id: ['apply_patch'], label: t('应用补丁'), desc: t('一次修改多个文件') },
+    { id: ['edit', 'str_replace_editor'], label: t('编辑文件'), desc: t('修改已有文件内容') },
+    { id: ['apply_patch'], label: t('应用补丁'), desc: t('通过补丁批量修改文件') },
   ] },
   { title: t('联网'), tools: [
     { id: ['web_fetch'], label: t('打开网页'), desc: t('读取指定网址的内容') },
-    { id: ['web_search'], label: t('网页搜索'), desc: t('用搜索引擎查资料') },
+    { id: ['web_search'], label: t('网页搜索'), desc: t('通过搜索引擎检索网页信息') },
   ] },
   { title: t('多智能体'), tools: [
-    { id: ['subagent', 'subagent_fork'], label: t('子智能体'), desc: t('把任务交给另一个智能体') },
+    { id: ['subagent', 'subagent_fork'], label: t('子智能体'), desc: t('将子任务委派给其他智能体执行') },
     { id: ['workflow'], label: t('工作流'), desc: t('按预设流程连续执行多步任务') },
   ] },
 ]
@@ -49,8 +49,8 @@ function formatVersionNote(note) {
 
 const TEMPLATES = [
   { id: 'blank', label: t('空白'), desc: t('从零开始配置'), spec: {} },
-  { id: 'office', label: t('通用办公'), desc: t('禁用命令行、代码执行和终端，适合非技术岗位'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list'], message: t('公司 IT 已禁用命令行和代码执行工具。') } } },
-  { id: 'readonly', label: t('只读助理'), desc: t('在通用办公基础上再禁用写文件和联网'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list', 'write', 'edit', 'str_replace_editor', 'apply_patch', 'web_fetch', 'web_search'], message: t('公司 IT 只允许读取和分析，不允许修改文件或联网。') } } },
+  { id: 'office', label: t('通用办公'), desc: t('禁用命令行、代码执行和终端，适合非技术岗位'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list'], message: t('管理员已禁用命令行和代码执行工具。') } } },
+  { id: 'readonly', label: t('只读助理'), desc: t('在通用办公基础上再禁用修改文件和联网，仅保留阅读与分析'), spec: { tools: { deny: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list', 'write', 'edit', 'str_replace_editor', 'apply_patch', 'web_fetch', 'web_search'], message: t('管理员仅允许读取和分析，已禁用文件修改和联网工具。') } } },
 ]
 
 function contentSummary(spec) {
@@ -133,18 +133,18 @@ export async function renderList(ctx) {
       flush: true,
       body: table([
         { label: t('场景包'), cell: profile => h('div', {}, h('div', { class: 'cell-title' }, profile.name), profile.description && h('div', { class: 'cell-sub' }, profile.description)) },
-        { label: t('分配给'), cell: profile => {
+        { label: t('生效范围'), cell: profile => {
           const mine = bindings.filter(binding => binding.profile_id === profile.id)
           return mine.length === 0 ? badge(t('未分配'), 'warn') : mine.map(binding => targetLabel(binding, departments, users)).join('、')
         } },
-        { label: t('内容'), cell: profile => contentSummary(specs.get(profile.id) ?? {}) },
+        { label: t('包含内容'), cell: profile => contentSummary(specs.get(profile.id) ?? {}) },
         { label: t('版本'), cell: profile => h('span', { class: 'num' }, 'v' + profile.current_version) },
-        { label: t('更新'), cell: profile => timeCell(profile.updated_at) },
+        { label: t('更新时间'), cell: profile => timeCell(profile.updated_at) },
         { label: '', className: 'right', cell: profile => writable && h('div', { class: 'row-actions' },
           button(t('分配'), { kind: 'small ghost', onclick: () => assignDialog(ctx, profile, departments, users, bindings.filter(b => b.profile_id === profile.id)) })) },
       ], profiles, {
         onRow: profile => { location.hash = '#/profiles/' + profile.id },
-        emptyState: empty({ iconName: 'layers', title: t('暂无场景包'), text: t('新建场景包并分配给全员或部门后自动下发'), action: writable ? button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) }) : null }),
+        emptyState: empty({ iconName: 'layers', title: t('暂无场景包'), text: t('将模型、工具策略、插件与扩展打包分配给全员或部门，客户端将自动同步'), action: writable ? button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) }) : null }),
       }),
     }),
     archived.length > 0 && h('details', { class: 'panel-details' },
@@ -153,7 +153,7 @@ export async function renderList(ctx) {
         flush: true,
         body: table([
           { label: t('场景包'), cell: profile => h('div', {}, h('div', { class: 'cell-title' }, profile.name), profile.description && h('div', { class: 'cell-sub' }, profile.description)) },
-          { label: t('内容'), cell: profile => contentSummary(specs.get(profile.id) ?? {}) },
+          { label: t('包含内容'), cell: profile => contentSummary(specs.get(profile.id) ?? {}) },
           { label: t('版本'), cell: profile => h('span', { class: 'num' }, 'v' + profile.current_version) },
           { label: t('归档时间'), cell: profile => timeCell(profile.archived_at) },
           { label: '', className: 'right', cell: profile => h('div', { class: 'row-actions' },
@@ -288,8 +288,8 @@ export async function addResourceToProfileDialog(ctx, { title, summary, note, al
           summary && h('p', { class: 'muted' }, summary),
           empty({
             iconName: 'layers',
-            title: t('还没有场景包'),
-            text: t('创建一个场景包并自动加入此项，分配给全员或指定部门后即可下发到员工客户端。'),
+            title: t('暂无场景包'),
+            text: t('新建场景包并自动加入此项，分配给全员或指定部门后将自动同步至客户端'),
           }),
         ].filter(Boolean),
         actions: [
@@ -322,13 +322,13 @@ export async function addResourceToProfileDialog(ctx, { title, summary, note, al
           const spec = structuredClone(fullProfile.versions[0]?.spec ?? {})
           if (!alreadyIn(spec)) {
             await apply(spec)
-            await api('PUT', '/admin/api/profiles/' + encodeURIComponent(target.id), { spec, note })
+            await api('PUT', '/admin/api/profiles/' + encodeURIComponent(target.id), { baseVersion: fullProfile.current_version, spec, note })
           }
           if (!bindings.some(binding => binding.profile_id === target.id)) unassigned += 1
         }
         toast(unassigned > 0
-          ? tf('已加入 {n} 个场景包（其中 {u} 个尚未分配，请前往场景包分配生效）', { n: targets.length, u: unassigned })
-          : tf('已加入 {n} 个场景包，在线设备几秒内同步', { n: targets.length }))
+          ? tf('已加入 {n} 个场景包（其中 {u} 个尚未分配，分配后生效）', { n: targets.length, u: unassigned })
+          : tf('已加入 {n} 个场景包，在线设备将自动同步', { n: targets.length }))
         close(true)
         ctx.refresh()
       }) })
@@ -383,7 +383,7 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
       title: tf('为「{name}」分配场景包', { name: targetName }),
       compact: true,
       build: (close) => ({
-        body: empty({ iconName: 'layers', title: t('还没有场景包'), text: t('先新建一个场景包，创建时可直接分配给当前对象。') }),
+        body: empty({ iconName: 'layers', title: t('暂无场景包'), text: t('请先新建场景包，新建时可直接分配给当前对象') }),
         actions: [
           button(t('取消'), { onclick: () => close() }),
           button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => {
@@ -444,15 +444,15 @@ export async function assignTargetProfilesDialog(ctx, { targetType, targetId, ta
           }
           directByProfile.delete(profileId)
         }
-        toast(t('已更新场景包分配，在线设备几秒内同步'))
+        toast(t('已更新分配，在线设备将自动同步'))
         close(true)
         ctx.refresh()
       }) })
       return {
         body: [
           h('p', { class: 'muted' }, targetType === 'department'
-            ? t('勾选直接分配给该部门的场景包（下级部门将自动继承）；已继承自全员或上级部门的场景包无需重复勾选。')
-            : t('勾选单独分配给该成员的场景包；全员与所属部门的场景包会自动生效。')),
+            ? t('勾选直接分配给该部门的场景包（下级部门将自动继承）；已继承自全员或上级部门的场景包无需重复勾选')
+            : t('勾选单独分配给该成员的场景包；全员与所属部门的场景包将自动生效')),
           h('div', { class: 'checks' }, profiles.map(profile => {
             const inh = inheritedFrom.get(profile.id)
             return h('label', { class: 'check' + (selected.has(profile.id) ? ' on' : '') },
@@ -535,7 +535,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
   const advancedDirty = () => stableJson({ u: draft.spec.updates ?? null, o: draft.spec.offline ?? null })
     !== stableJson({ u: saved.updates ?? null, o: saved.offline ?? null })
 
-  const saveNote = h('input', { placeholder: t('这次改了什么（会记在版本历史里）'), autocomplete: 'off' })
+  const saveNote = h('input', { placeholder: t('备注本次修改（选填，记入版本历史）'), autocomplete: 'off' })
   const validity = h('span', { class: 'muted' })
   let validateTimer
   const savebar = h('div', { class: 'savebar hidden', role: 'region', 'aria-label': t('未保存的修改') },
@@ -555,10 +555,10 @@ export async function renderDetail(ctx, id, tab = 'config') {
         if (error.code === 'profile_conflict') {
           const latestVersion = error.currentVersion ?? (profile.current_version + 1)
           openDialog({
-            title: t('场景包已被他人修改'),
+            title: t('场景包已被其他管理员更新'),
             compact: true,
             build: (close) => ({
-              body: [h('p', {}, tf('你基于 v{base} 编辑，但服务端已更新到 v{latest}。重新载入会丢弃当前未保存修改，或取消以保留当前草稿并手动对比。', { base: profile.current_version, latest: latestVersion }))],
+              body: [h('p', {}, tf('你正在基于 v{base} 编辑，当前最新版本为 v{latest}。重新载入将放弃当前未保存的修改；你也可以保留草稿后手动核对。', { base: profile.current_version, latest: latestVersion }))],
               actions: [
                 button(t('保留当前修改'), { onclick: () => close() }),
                 button(t('重新载入最新内容'), { kind: 'primary', onclick: () => { drafts.delete(id); ctx.setDirty(false); close(true); ctx.refresh() } }),
@@ -574,8 +574,8 @@ export async function renderDetail(ctx, id, tab = 'config') {
       ctx.setDirty(false)
       toast(
         mine.length === 0
-          ? tf('已保存为 v{n}，分配后员工端将自动同步', { n: savedProfile.current_version })
-          : tf('已保存为 v{n}，在线设备几秒内同步', { n: savedProfile.current_version }),
+          ? tf('已保存为 v{n}，分配后将自动同步至客户端', { n: savedProfile.current_version })
+          : tf('已保存为 v{n}，在线设备将自动同步', { n: savedProfile.current_version }),
         '',
         mine.length === 0 && location.hash !== scope + '/assign' ? { label: t('去分配'), href: scope + '/assign' } : null,
       )
@@ -639,10 +639,10 @@ export async function renderDetail(ctx, id, tab = 'config') {
 
   const archiveProfile = async () => {
     if (mine.length > 0) {
-      toast(t('这个场景包仍有生效分配，请先在「分配与生效」中取消所有分配后再归档。'), 'bad')
+      toast(t('该场景包仍有生效分配，请先在「分配与生效」中移除所有分配后再归档'), 'bad')
       return
     }
-    if (!await confirmAction({ title: tf('归档场景包 {name}', { name: profile.name }), text: t('归档后场景包将从常规列表隐藏且不可再修改或分配，历史版本与审计记录会保留，可随时恢复。'), confirmLabel: t('归档') })) return
+    if (!await confirmAction({ title: tf('归档「{name}」？', { name: profile.name }), text: t('归档后将从列表隐藏，并锁定编辑与分配。历史版本与审计记录会保留，可随时恢复'), confirmLabel: t('归档') })) return
     await busy(null, async () => {
       await api('POST', '/admin/api/profiles/' + id + '/archive', {})
       drafts.delete(id)
@@ -661,7 +661,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
     title: draft.name,
     badges: [
       badge('v' + profile.current_version, 'plain'),
-      archived ? badge(t('已归档'), 'warn') : mine.length === 0 ? badge(t('未分配'), 'warn') : badge(tf('影响 {n} 人', { n: reach.size }), 'plain'),
+      archived ? badge(t('已归档'), 'warn') : mine.length === 0 ? badge(t('未分配'), 'warn') : badge(tf('覆盖 {n} 人', { n: reach.size }), 'plain'),
     ],
     actions: writable
       ? (archived
@@ -680,7 +680,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
   })
   ctx.render([{ label: t('场景包'), href: '#/profiles' }, { label: draft.name }], [
     head,
-    archived && callout('warn', t('此场景包已归档：内容、分配和版本回滚均已锁定，点击右上角「恢复场景包」即可重新启用。')),
+    archived && callout('warn', t('该场景包已归档，当前仅支持查看。点击「恢复场景包」可重新启用编辑与分配')),
     tabsHost,
     body,
     savebar,
@@ -717,7 +717,7 @@ function renameDialog(draft, onUpdate) {
         draft.description = description.value.trim()
         onUpdate()
         close(true)
-        toast(t('已更新名称，点底部保存后生效'))
+        toast(t('名称已修改，保存后生效'))
       } })
       name.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); apply.click() } })
       return {
@@ -785,15 +785,15 @@ function modelsTab(ctx, draft, changed, writable, catalog) {
         ? [button(t('选择模型'), { kind: 'small', iconName: 'cpu', onclick: () => busy(null, () => pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw)) })]
         : [],
       body: [
-        ctx.me.gateway !== 'direct' && callout('info', t('从服务商目录选模需要启用内置网关；已有模型配置仍可查看和移除')),
+        ctx.me.gateway !== 'direct' && callout('info', t('从模型目录选择模型需启用内置网关；现有模型配置仍可查看或移除')),
         rows.length === 0
-          ? h('p', { class: 'muted' }, t('未指定模型，员工需自行配置'))
+          ? h('p', { class: 'muted' }, t('未指定模型。员工需在客户端自行配置模型与 API Key'))
           : [
             table([
               { label: t('模型'), cell: ({ model }) => h('div', {}, model.name ?? model.id, h('div', { class: 'cell-sub mono' }, model.id)) },
               { label: t('服务商'), cell: ({ entry, route, key }) => entry
                 ? (providerNames.get(entry.upstreamId) ?? entry.upstreamId)
-                : h('div', {}, route.displayName ?? key, h('div', { class: 'cell-sub' }, t('已有配置'))) },
+                : h('div', {}, route.displayName ?? key, h('div', { class: 'cell-sub' }, t('自定义路由'))) },
               { label: '', className: 'right', cell: ({ key, model }) => writable && button(t('移除'), { kind: 'small ghost', onclick: () => {
                 replaceRouteModels(spec, key, spec.models.providers[key].models.filter(item => item.id !== model.id))
                 redraw()
@@ -814,7 +814,7 @@ function toolsTab(draft, changed, writable) {
   const redraw = () => { changed(); host.replaceChildren(content()) }
   const content = () => panel({
     title: t('工具权限'),
-    description: t('勾选即禁止模型调用'),
+    description: t('勾选的工具将被禁止调用；模型收到拦截提示后不会继续执行'),
     body: [
       ...TOOL_GROUPS.map(group => h('div', {}, h('div', { class: 'section-title' }, group.title), h('div', { class: 'checks' }, group.tools.map(tool => {
         const on = tool.id.every(name => spec.tools?.deny?.includes(name))
@@ -834,13 +834,13 @@ function toolsTab(draft, changed, writable) {
       })))),
       h('div', { class: 'field' }, h('div', { class: 'label' }, t('其他禁用的工具')),
         chips((spec.tools?.deny ?? []).filter(name => !KNOWN_TOOLS.has(name)), (name) => { spec.tools.deny = spec.tools.deny.filter(item => item !== name); redraw() }, writable),
-        addRow(t('工具名，比如 job_kill'), (name) => { spec.tools ??= {}; spec.tools.deny = [...new Set([...(spec.tools.deny ?? []), name])]; redraw() }, writable,
-          value => (/^[a-z][a-z0-9_]*$/.test(value) ? undefined : t('工具名只能是小写字母、数字和下划线')))),
-      field(t('拦截提示'), h('input', { value: spec.tools?.message ?? '', disabled: !writable, placeholder: t('这个工具已被组织的策略禁用。'), oninput: (event) => {
+        addRow(t('输入工具名，例如 job_kill'), (name) => { spec.tools ??= {}; spec.tools.deny = [...new Set([...(spec.tools.deny ?? []), name])]; redraw() }, writable,
+          value => (/^[a-z][a-z0-9_]*$/.test(value) ? undefined : t('工具名仅支持小写字母、数字和下划线')))),
+      field(t('拦截提示'), h('input', { value: spec.tools?.message ?? '', disabled: !writable, placeholder: t('该工具已被管理员禁用。'), oninput: (event) => {
         spec.tools ??= {}
         if (event.target.value === '') delete spec.tools.message; else spec.tools.message = event.target.value
         changed()
-      } }), t('工具被拦截时返回给模型的说明')),
+      } }), t('工具被拦截时返回给模型的提示，模型会据此向员工说明原因')),
     ],
   })
   host.append(content())
@@ -859,29 +859,29 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
       title: t('插件'),
       body: [
         h('div', { class: 'section-title' }, t('插件索引')),
-        h('p', { class: 'section-desc' }, t('员工「发现」页可见的额外索引，公司插件市场已自动置顶')),
+        h('p', { class: 'section-desc' }, t('添加到员工「发现」页的额外插件索引；公司插件市场会自动置顶，无需重复填写')),
         chips(spec.plugins?.indexes ?? [], (url) => { spec.plugins.indexes = spec.plugins.indexes.filter(item => item !== url); redraw() }, writable),
         addRow('https://example.com/index.json', (url) => { spec.plugins ??= {}; spec.plugins.indexes = [...new Set([...(spec.plugins.indexes ?? []), url])]; redraw() }, writable,
-          value => (/^https?:\/\/[^\s#]+$/.test(value) ? undefined : t('需要 http(s) 开头的完整地址'))),
+          value => (/^https?:\/\/[^\s#]+$/.test(value) ? undefined : t('请填写以 http:// 或 https:// 开头的完整地址'))),
         h('div', { class: 'section-title split' }, t('必装插件'), writable && button(t('从插件市场选择'), { kind: 'small', iconName: 'store', onclick: () => pickFromMarket(spec, redraw) })),
-        h('p', { class: 'section-desc' }, t('固定精确版本（如 dsh-im@1.2.3），自动安装')),
+        h('p', { class: 'section-desc' }, t('需指定精确版本（如 dsh-im@1.2.3），将自动安装到员工电脑')),
         table([
           { label: t('插件'), cell: plugin => h('span', { class: 'mono' }, plugin.name) },
           { label: t('版本'), cell: plugin => h('span', { class: 'mono' }, plugin.spec.slice(plugin.name.length + 1) || plugin.spec) },
           { label: '', className: 'right', cell: plugin => writable && button('', { kind: 'ghost icon-only small', iconName: 'x', title: tf('移除 {name}', { name: plugin.name }), onclick: () => { spec.plugins.required = spec.plugins.required.filter(item => item !== plugin); redraw() } }) },
         ], spec.plugins?.required ?? [], { emptyState: h('p', { class: 'faint' }, t('暂无必装插件')) }),
-        addRow(t('插件名@版本，比如 dsh-im@1.2.3'), (value) => {
+        addRow(t('例如：dsh-im@1.2.3'), (value) => {
           const at = value.lastIndexOf('@')
           spec.plugins ??= {}
           spec.plugins.required = [...(spec.plugins.required ?? []).filter(item => item.name !== value.slice(0, at)), { name: value.slice(0, at), spec: value }]
           redraw()
-        }, writable, value => (/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+@\d+\.\d+\.\d+(-[\w.-]+)?$/i.test(value) ? undefined : t('写成 插件名@完整版本号，比如 dsh-im@1.2.3（Git 地址请在 JSON 里写）'))),
+        }, writable, value => (/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+@\d+\.\d+\.\d+(-[\w.-]+)?$/i.test(value) ? undefined : t('请按「插件名@完整版本号」格式填写，例如 dsh-im@1.2.3（Git 仓库请在 JSON 中配置）'))),
         h('div', { class: 'section-title' }, t('禁止的插件')),
-        h('p', { class: 'section-desc' }, t('自动卸载并禁止再次安装')),
+        h('p', { class: 'section-desc' }, t('已安装的将自动卸载，且禁止员工再次安装')),
         chips(spec.plugins?.blocked ?? [], (name) => { spec.plugins.blocked = spec.plugins.blocked.filter(item => item !== name); redraw() }, writable),
         addRow(t('插件名'), (name) => { spec.plugins ??= {}; spec.plugins.blocked = [...new Set([...(spec.plugins.blocked ?? []), name])]; redraw() }, writable),
         h('div', { class: 'section-title' }, t('npm 源')),
-        h('p', { class: 'section-desc' }, t('留空使用客户端默认源')),
+        h('p', { class: 'section-desc' }, t('留空则使用员工电脑的默认源')),
         h('input', { value: spec.plugins?.registry ?? '', disabled: !writable, placeholder: 'https://npm.example.com/', oninput: (event) => {
           spec.plugins ??= {}
           if (event.target.value === '') delete spec.plugins.registry; else spec.plugins.registry = event.target.value
@@ -892,7 +892,7 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
     // skills
     panel({
       title: 'Skill',
-      description: t('随场景包自动下发，不覆盖同名个人 Skill'),
+      description: t('随场景包自动下发至员工电脑，不会覆盖员工同名的个人 Skill'),
       actions: writable ? [
         button(t('从 Skill 库选择'), { kind: 'small', iconName: 'book', onclick: () => pickSkillFromLibrary(spec, redraw) }),
         button(t('新建内嵌 Skill'), { kind: 'small', iconName: 'plus', onclick: () => {
@@ -905,7 +905,7 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
       ] : [],
       body: [
         globalSkills.length > 0 && callout('info', h('span', {},
-          tf('Skill 库已设为「所有人」自动下发的 Skill（{n} 个）：', { n: globalSkills.length }),
+          tf('以下 {n} 个 Skill 已在 Skill 库中设为「全员下发」：', { n: globalSkills.length }),
           ...globalSkills.flatMap((item, index) => [index > 0 && '、', h('a', { href: '#/skills/' + encodeURIComponent(item.id) }, item.title)]),
           ' ',
           h('a', { href: '#/skills' }, t('前往 Skill 库调整')))),
@@ -923,7 +923,7 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
         ...(spec.skills ?? []).map(skill => h('div', { class: 'subsection' },
           h('div', { class: 'subsection-head' }, icon('book'),
             h('input', { value: skill.name, disabled: !writable, 'aria-label': t('Skill 名称'), class: 'mono', oninput: (event) => { skill.name = event.target.value; changed() } }),
-            Object.keys(skill.files).length > 1 && h('span', { class: 'faint' }, tf('另有 {n} 个附带文件，在 JSON 里编辑', { n: Object.keys(skill.files).length - 1 })),
+            Object.keys(skill.files).length > 1 && h('span', { class: 'faint' }, tf('另含 {n} 个附带文件，可在「高级与历史 → JSON」中编辑', { n: Object.keys(skill.files).length - 1 })),
             writable && button(t('移除'), { kind: 'small ghost', onclick: () => { spec.skills = spec.skills.filter(item => item !== skill); if (spec.skills.length === 0) delete spec.skills; redraw() } })),
           h('textarea', { class: 'skill', disabled: !writable, 'aria-label': tf('{name} 的 SKILL.md', { name: skill.name }), value: skill.files['SKILL.md'] ?? '', oninput: (event) => { skill.files['SKILL.md'] = event.target.value; changed() } }))),
         (spec.skillLibrary ?? []).length === 0 && (spec.skills ?? []).length === 0 && h('p', { class: 'muted' }, t('暂无场景包专属 Skill')),
@@ -932,7 +932,7 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
     // mcp
     panel({
       title: 'MCP',
-      description: t('随场景包自动挂载至员工端 DSH MCP 管理器，同名覆盖 MCP 库'),
+      description: t('随场景包自动同步到员工客户端；若与 MCP 库同名，以场景包配置为准'),
       actions: writable ? [
         button(t('从 MCP 库选择'), { kind: 'small', iconName: 'plug', onclick: () => pickMcpFromLibrary(spec, redraw) }),
         button(t('粘贴 JSON'), { kind: 'small', iconName: 'copy', onclick: () => pasteMcpToProfile(spec, redraw) }),
@@ -940,8 +940,8 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
       body: table([
         { label: 'MCP', cell: server => h('span', { class: 'mono cell-title' }, server.name) },
         { label: t('协议'), cell: server => badge(server.library ? t('MCP 库') : server.transport === 'streamable-http' ? 'Streamable HTTP' : 'Stdio', 'plain') },
-        { label: t('接入配置'), className: 'wrap', cell: server => server.library
-          ? h('a', { href: '#/mcps' }, t('使用库中的配置'))
+        { label: t('服务地址 / 命令'), className: 'wrap', cell: server => server.library
+          ? h('a', { href: '#/mcps' }, t('同步自 MCP 库'))
           : h('span', { class: 'mono' }, server.transport === 'streamable-http' ? server.url : [server.command, ...(server.args ?? [])].join(' ')) },
         { label: '', className: 'right', cell: server => writable && button('', { kind: 'ghost icon-only small', iconName: 'x', title: tf('移除 {name}', { name: server.name }), onclick: () => {
           if (server.library) {
@@ -971,16 +971,16 @@ async function pickSkillFromLibrary(spec, redraw) {
     isDirty: () => !sameMembers(chosen, initial),
     build: (close) => ({
       body: list.length === 0
-        ? empty({ iconName: 'book', title: t('Skill 库还是空的'), text: t('先在 Skill 库创建或导入 Skill，再在这里按场景包下发。'), action: h('a', { class: 'btn', href: '#/skills', onclick: () => close() }, t('去 Skill 库')) })
+        ? empty({ iconName: 'book', title: t('Skill 库为空'), text: t('请先在 Skill 库中新建或导入 Skill，再在此按场景包下发'), action: h('a', { class: 'btn', href: '#/skills', onclick: () => close() }, t('前往 Skill 库')) })
         : [
-          h('p', { class: 'muted' }, t('勾选的 Skill 将按引用随此场景包下发到对应成员设备，Skill 库更新后自动同步。')),
+          h('p', { class: 'muted' }, t('勾选的 Skill 将按引用随此场景包下发，在 Skill 库更新后自动同步')),
           h('div', { class: 'checks' }, list.map(item => h('label', { class: 'check' + (chosen.has(item.id) || inline.has(item.id) ? ' on' : '') },
             h('input', { type: 'checkbox', checked: chosen.has(item.id) || inline.has(item.id), disabled: inline.has(item.id), onchange: (event) => {
               if (event.target.checked) chosen.add(item.id); else chosen.delete(item.id)
               event.target.closest('.check').classList.toggle('on', event.target.checked)
             } }),
             h('div', {},
-              h('div', { class: 'check-title title-line' }, item.title, item.distribution === 'everyone' && badge(t('已全员下发'), 'plain')),
+              h('div', { class: 'check-title title-line' }, item.title, item.distribution === 'everyone' && badge(t('全员下发'), 'plain')),
               h('div', { class: 'check-desc mono' }, item.id + ' / ' + tf('{n} 个文件', { n: item.files.length })))))),
         ],
       actions: list.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('确定'), { kind: 'primary', onclick: () => close(true) })],
@@ -1003,9 +1003,9 @@ async function pickMcpFromLibrary(spec, redraw) {
     isDirty: () => !sameMembers(chosen, initial),
     build: (close) => ({
       body: list.length === 0
-        ? empty({ iconName: 'plug', title: t('MCP 库还是空的'), text: t('先在 MCP 库添加服务，或直接粘贴 mcpServers JSON。'), action: h('a', { class: 'btn', href: '#/mcps', onclick: () => close() }, t('去 MCP 库')) })
+        ? empty({ iconName: 'plug', title: t('MCP 库为空'), text: t('请先在 MCP 库中添加服务，或直接粘贴 mcpServers JSON'), action: h('a', { class: 'btn', href: '#/mcps', onclick: () => close() }, t('前往 MCP 库')) })
         : [
-          h('p', { class: 'muted' }, t('勾选的 MCP 服务将随此场景包自动下发到对应成员设备')),
+          h('p', { class: 'muted' }, t('勾选的 MCP 服务将随此场景包自动同步到对应成员的客户端')),
           h('div', { class: 'checks' }, list.map(item => h('label', { class: 'check' + (chosen.has(item.id) ? ' on' : '') },
               h('input', { type: 'checkbox', checked: chosen.has(item.id) || inline.has(item.id), disabled: inline.has(item.id), onchange: (event) => {
               if (event.target.checked) chosen.add(item.id); else chosen.delete(item.id)
@@ -1071,23 +1071,23 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
   })
   return h('div', {},
     panel({
-      title: t('更新与离线'),
+      title: t('客户端更新与离线策略'),
       body: h('div', { class: 'field-row' },
-        field(t('客户端更新源'), h('input', { value: draft.spec.updates?.feedUrl ?? '', disabled: !writable, placeholder: t('留空用公开发布页'), oninput: (event) => {
+        field(t('客户端更新源'), h('input', { value: draft.spec.updates?.feedUrl ?? '', disabled: !writable, placeholder: t('留空则使用官方发布源'), oninput: (event) => {
           const current = draft.spec
           current.updates ??= {}
           if (event.target.value === '') delete current.updates.feedUrl; else current.updates.feedUrl = event.target.value
           if (Object.keys(current.updates).length === 0) delete current.updates
           changed()
-        } }), t('内网镜像的 latest.json 地址')),
+        } }), t('内网更新镜像的 latest.json 地址')),
         field(t('自动检查更新'), select([['', t('跟随客户端默认')], ['on', t('开启')], ['off', t('关闭')]], draft.spec.updates?.autoCheck === undefined ? '' : draft.spec.updates.autoCheck ? 'on' : 'off', (value) => {
           const current = draft.spec
           current.updates ??= {}
           if (value === '') delete current.updates.autoCheck; else current.updates.autoCheck = value === 'on'
           if (Object.keys(current.updates).length === 0) delete current.updates
           changed()
-        }, t('自动检查更新')), t('关闭后由 IT 统一推送新版本')),
-        field(t('离线宽限（天）'), graceInput, t('连不上服务端时继续使用上次配置的天数'), graceError)),
+        }, t('自动检查更新')), t('关闭后客户端不再自动提示更新，由 IT 统一升级')),
+        field(t('离线宽限（天）'), graceInput, t('无法连接服务端时，允许继续使用本地缓存配置的天数'), graceError)),
     }),
     historyTab(ctx, profile, users),
     panel({
@@ -1103,7 +1103,8 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
 export function installSpec(plugin) {
   const source = plugin.version.source
   if (source.type === 'npm') return plugin.name + '@' + plugin.version.version
-  return 'git+' + source.url + '.git#' + source.commit + (source.path ? '&path:/' + source.path : '')
+  const repository = source.url.replace(/\/+$/, '').replace(/\.git$/i, '')
+  return 'git+' + repository + '.git#' + source.commit + (source.path ? '&path:/' + source.path : '')
 }
 
 /** Same members, order aside — for the dirty check on checkbox pickers. */
@@ -1122,9 +1123,9 @@ async function pickFromMarket(spec, redraw) {
     isDirty: () => !sameMembers(chosen, initial),
     build: (close) => ({
       body: approved.length === 0
-        ? empty({ iconName: 'store', title: t('插件市场还没有上架插件'), text: t('先在插件市场审核并上架插件。'), action: h('a', { class: 'btn', href: '#/market', onclick: () => close() }, t('去插件市场')) })
+        ? empty({ iconName: 'store', title: t('插件市场暂无上架插件'), text: t('请先在插件市场审核并上架插件'), action: h('a', { class: 'btn', href: '#/market', onclick: () => close() }, t('前往插件市场')) })
         : [
-          h('p', { class: 'muted' }, t('勾选的插件会按市场里审核过的版本，自动装到分配了这个场景包的员工电脑上。')),
+          h('p', { class: 'muted' }, t('勾选的插件将按市场审核版本自动安装到对应成员的电脑上')),
           h('div', { class: 'checks' }, approved.map(plugin => h('label', { class: 'check' + (chosen.has(plugin.name) ? ' on' : '') },
             h('input', { type: 'checkbox', checked: chosen.has(plugin.name), onchange: (event) => {
               if (event.target.checked) chosen.add(plugin.name); else chosen.delete(plugin.name)
@@ -1211,8 +1212,8 @@ async function pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw) {
     isDirty: () => !sameMembers(chosen, initial),
     build: (close) => ({
       body: choices.length === 0
-        ? empty({ iconName: 'cpu', title: t('没有可选的目录模型'), text: t('先在服务商里选择并启用可用模型。'), action: h('a', { class: 'btn', href: '#/models', onclick: () => close() }, t('去模型目录')) })
-        : [h('p', { class: 'muted' }, t('勾选的模型会出现在员工的模型列表里，请求经公司网关转发并按目录价格计费。')), choices],
+        ? empty({ iconName: 'cpu', title: t('暂无可选模型'), text: t('请先在「模型与网关」中添加并启用模型'), action: h('a', { class: 'btn', href: '#/models', onclick: () => close() }, t('前往模型与网关')) })
+        : [h('p', { class: 'muted' }, t('勾选的模型将显示在员工的模型列表中，请求经公司网关转发并按目录单价计费')), choices],
       actions: choices.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('使用这些模型'), { kind: 'primary', onclick: () => close(true) })],
     }),
   })
@@ -1246,10 +1247,10 @@ function assignTab(ctx, profile, mine, departments, users, devices, reach) {
     return label
   }
   return h('div', {},
-    activeUsers.length === 0 && callout('info', h('span', {}, t('当前还没有在职成员，分配后需先'), ' ', h('a', { href: '#/members' }, t('添加成员或接入企业通讯录')), t('才会实际下发。'))),
+    activeUsers.length === 0 && callout('info', h('span', {}, t('当前尚无在职成员，需先'), ' ', h('a', { href: '#/members' }, t('添加成员或接入企业通讯录')), t('后配置才会下发'))),
     panel({
-      title: t('分配给'),
-      description: t('下级部门自动继承上级分配'),
+      title: t('分配范围'),
+      description: t('下级部门将自动继承上级部门的场景包'),
       actions: writable ? [button(mine.length > 0 ? t('编辑分配') : t('添加分配'), { kind: 'primary small', iconName: 'plus', onclick: () => assignDialog(ctx, profile, departments, users, mine) })] : [],
       flush: true,
       body: table([
@@ -1264,7 +1265,7 @@ function assignTab(ctx, profile, mine, departments, users, devices, reach) {
     }),
     panel({
       title: t('生效情况'),
-      description: tf('影响 {n} 人名下的设备', { n: reach.size }),
+      description: tf('已覆盖 {n} 位在职成员名下的设备', { n: reach.size }),
       actions: reach.size > 0 && scoped.length === 0 ? [h('a', { class: 'btn small ghost', href: '#/distribution' }, t('邀请员工接入'))] : [],
       flush: true,
       body: rolloutPanel(scoped, ctx.me.organization.revision, { compact: true }),
@@ -1330,7 +1331,7 @@ function assignDialog(ctx, profile, departments, users, existingBindings = []) {
               await api('DELETE', '/admin/api/bindings/' + binding.id)
             }
           }
-          toast(existingBindings.length === 0 ? t('已分配，在线设备几秒内就会用上') : t('已更新分配，在线设备几秒内就会用上'))
+          toast(existingBindings.length === 0 ? t('已分配，在线设备将自动同步') : t('已更新分配，在线设备将自动同步'))
           close(true)
           ctx.refresh()
         }),
@@ -1358,7 +1359,7 @@ function assignDialog(ctx, profile, departments, users, existingBindings = []) {
       updateSave()
       return {
         body: [
-          h('p', { class: 'muted' }, t('按组织架构展开并勾选要分配的全员、部门或成员；下级部门会自动继承上级配置。')),
+          h('p', { class: 'muted' }, t('选择此场景包的生效对象；下级部门将自动继承上级部门的分配')),
           picker.element,
         ],
         actions: [button(t('取消'), { onclick: () => close() }), save],
@@ -1375,7 +1376,7 @@ function historyTab(ctx, profile, users) {
   const versions = profile.versions
   return panel({
     title: t('版本历史'),
-    description: t('回滚将基于历史版本生成新版本'),
+    description: t('每次保存都会生成新版本；回滚会基于所选历史版本创建新版本'),
     flush: true,
     body: table([
       { label: t('版本'), cell: version => h('div', { class: 'title-line' }, h('span', { class: 'num cell-title' }, 'v' + version.version), version.version === profile.current_version && badge(t('当前'), 'ok')) },
@@ -1411,19 +1412,19 @@ function compareDialog(versions, version) {
 function jsonTab(draft, changed, writable) {
   const editor = h('textarea', { class: 'code', spellcheck: 'false', disabled: !writable, 'aria-label': t('场景包 JSON') })
   editor.value = JSON.stringify(draft.spec, null, 2)
-  const status = h('div', { class: 'help' }, t('模型和工具权限在各自页签配置。这里可编辑其它字段。'))
+  const status = h('div', { class: 'help' }, t('模型与工具权限请在对应页签中编辑；此处可用于调整其余高级字段'))
   editor.addEventListener('input', () => {
     try {
       const next = JSON.parse(editor.value)
-      if (next === null || typeof next !== 'object' || Array.isArray(next)) throw new Error(t('JSON 顶层必须是对象。'))
+      if (next === null || typeof next !== 'object' || Array.isArray(next)) throw new Error(t('JSON 顶层必须是对象'))
       if (stableJson(next.models) !== stableJson(draft.spec.models) || stableJson(next.tools) !== stableJson(draft.spec.tools)) {
         status.className = 'error'
-        status.textContent = t('请在「模型」或「工具权限」页签修改对应配置。')
+        status.textContent = t('请在「模型」或「工具权限」页签中修改对应配置')
         return
       }
       draft.spec = next
       status.className = 'help'
-      status.textContent = t('JSON 格式正确。')
+      status.textContent = t('JSON 格式有效')
       changed()
     } catch (error) {
       status.className = 'error'

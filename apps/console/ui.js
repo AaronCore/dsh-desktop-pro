@@ -249,6 +249,7 @@ export function closeAllDialogs({ includeLeaveGuard = false } = {}) {
 }
 
 export function openDialog({ title, compact = false, wide = false, drawer = false, keepOnRoute = false, isDirty, build }) {
+  if (typeof build !== 'function') throw new TypeError('openDialog requires a build(close) function')
   return new Promise((resolve) => {
     const classes = [compact ? 'compact' : '', wide ? 'wide' : '', drawer ? 'drawer' : ''].filter(Boolean).join(' ')
     const dialog = h('dialog', { class: classes || null, 'aria-label': title })
@@ -271,7 +272,7 @@ export function openDialog({ title, compact = false, wide = false, drawer = fals
       if (!dirty) { close(undefined); return }
       void confirmAction({
         title: t('放弃未保存的修改？'),
-        text: t('对话框中的内容还没有保存，关闭后将丢失'),
+        text: t('当前内容尚未保存，关闭后修改将会丢失'),
         confirmLabel: t('放弃修改'),
       }).then((confirmed) => { if (confirmed) close(undefined) })
     }
@@ -326,40 +327,78 @@ export async function busy(buttonNode, run) {
 }
 
 export function copyButton(text) {
-  return button(t('复制'), { kind: 'small', iconName: 'copy', onclick: async () => { await navigator.clipboard.writeText(text); toast(t('已复制')) } })
+  return button(t('复制'), { kind: 'small', iconName: 'copy', onclick: async () => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+      await navigator.clipboard.writeText(text)
+      toast(t('已复制'))
+    } catch {
+      toast(t('无法自动复制，请手动选中文本后复制'), 'bad')
+    }
+  } })
 }
 
-/** Line diff (LCS) between two texts, for profile versions. */
-export function lineDiff(before, after) {
+/** Line edit operations between two texts. */
+export function diffLines(before, after) {
   const a = before.split('\n')
   const b = after.split('\n')
-  const table = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0))
-  for (let i = a.length - 1; i >= 0; i -= 1) for (let j = b.length - 1; j >= 0; j -= 1) {
-    table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1])
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1
+  let endA = a.length
+  let endB = b.length
+  while (endA > prefix && endB > prefix && a[endA - 1] === b[endB - 1]) { endA -= 1; endB -= 1 }
+
+  const middleA = a.slice(prefix, endA)
+  const middleB = b.slice(prefix, endB)
+  const changed = []
+  const width = middleB.length + 1
+  const cells = (middleA.length + 1) * width
+  if (cells <= 4_000_000) {
+    // Flat typed storage avoids the very large object overhead of nested arrays.
+    const table = new Int32Array(cells)
+    for (let i = middleA.length - 1; i >= 0; i -= 1) for (let j = middleB.length - 1; j >= 0; j -= 1) {
+      table[i * width + j] = middleA[i] === middleB[j]
+        ? table[(i + 1) * width + j + 1] + 1
+        : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
+    }
+    let i = 0
+    let j = 0
+    while (i < middleA.length && j < middleB.length) {
+      if (middleA[i] === middleB[j]) { changed.push(['same', middleA[i]]); i += 1; j += 1 }
+      else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) { changed.push(['del', middleA[i]]); i += 1 }
+      else { changed.push(['add', middleB[j]]); j += 1 }
+    }
+    while (i < middleA.length) changed.push(['del', middleA[i++]])
+    while (j < middleB.length) changed.push(['add', middleB[j++]])
+  } else {
+    // Pathological inputs still produce a correct, if non-minimal, diff rather than exhausting memory.
+    for (const line of middleA) changed.push(['del', line])
+    for (const line of middleB) changed.push(['add', line])
   }
-  const out = []
-  let i = 0
-  let j = 0
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) { out.push(['same', a[i]]); i += 1; j += 1 }
-    else if (table[i + 1][j] >= table[i][j + 1]) { out.push(['del', a[i]]); i += 1 }
-    else { out.push(['add', b[j]]); j += 1 }
-  }
-  while (i < a.length) out.push(['del', a[i++]])
-  while (j < b.length) out.push(['add', b[j++]])
+
+  return [
+    ...a.slice(0, prefix).map(line => ['same', line]),
+    ...changed,
+    ...a.slice(endA).map(line => ['same', line]),
+  ]
+}
+
+/** Line diff between two texts, for profile versions. */
+export function lineDiff(before, after) {
+  const out = diffLines(before, after)
   // Keep three lines of context around each change; fold the rest.
   const near = out.map((_, index) => out.slice(Math.max(0, index - 3), index + 4).some(([kind]) => kind !== 'same'))
   const rows = []
   let folded = 0
   out.forEach(([kind, line], index) => {
     if (near[index]) {
-      if (folded > 0) rows.push(h('div', { class: 'fold' }, tf('⋯ {n} 行没有变化', { n: folded })))
+      if (folded > 0) rows.push(h('div', { class: 'fold' }, tf('⋯ 省略 {n} 行未变化内容', { n: folded })))
       folded = 0
       rows.push(h('div', { class: kind }, (kind === 'add' ? '+ ' : kind === 'del' ? '- ' : '  ') + line))
     } else folded += 1
   })
-  if (folded > 0) rows.push(h('div', { class: 'fold' }, tf('⋯ {n} 行没有变化', { n: folded })))
-  if (!out.some(([kind]) => kind !== 'same')) return h('p', { class: 'muted' }, t('两个版本的内容完全相同。'))
+  if (folded > 0) rows.push(h('div', { class: 'fold' }, tf('⋯ 省略 {n} 行未变化内容', { n: folded })))
+  if (!out.some(([kind]) => kind !== 'same')) return h('p', { class: 'muted' }, t('两个版本内容完全一致'))
   return h('div', { class: 'diff' }, rows)
 }
 

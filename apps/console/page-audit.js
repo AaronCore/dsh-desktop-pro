@@ -49,16 +49,16 @@ export async function render(ctx) {
     tableHost.replaceChildren(table([
       { label: t('时间'), cell: event => timeCell(event.at) },
       { label: t('操作人'), cell: event => event.actorId && names.has(event.actorId) ? h('a', { href: '#/members/' + event.actorId }, actorName(event)) : actorName(event) },
-      { label: t('事件'), cell: event => h('div', { class: 'title-line' }, actionTone(event.action) && h('span', { class: 'badge plain ' + actionTone(event.action) }, actionTone(event.action) === 'bad' ? t('异常') : actionTone(event.action) === 'warn' ? t('注意') : t('成功')), actionLabel(event.action)) },
+      { label: t('事件'), cell: event => h('div', { class: 'title-line' }, actionTone(event.action) && h('span', { class: 'badge plain ' + actionTone(event.action) }, actionTone(event.action) === 'bad' ? t('异常') : actionTone(event.action) === 'warn' ? t('警告') : t('成功')), actionLabel(event.action)) },
       { label: t('对象'), className: 'cell-clip', cell: event => {
         const text = eventTargetText(event, lookup)
         return text ? h('span', { title: text }, text) : h('span', { class: 'faint' }, '—')
       } },
-      { label: t('来源'), cell: event => (event.source === 'client' ? badge(t('员工端'), 'plain') : badge(t('服务端'), 'plain')) },
+      { label: t('来源'), cell: event => (event.source === 'client' ? badge(t('客户端'), 'plain') : badge(t('服务端'), 'plain')) },
       { label: t('序号'), className: 'right', cell: event => h('span', { class: 'num faint' }, '#' + event.seq) },
     ], events, {
       onRow: event => detail(event, actorName(event), eventTargetText(event, lookup)),
-      emptyState: empty({ iconName: 'shield', title: t('没有符合条件的记录'), text: t('尝试放宽时间范围或动作筛选') }),
+      emptyState: empty({ iconName: 'shield', title: t('没有符合条件的记录'), text: t('尝试放宽时间范围或调整筛选条件') }),
     }))
     more.classList.toggle('hidden', events.length === 0 || events.length % PAGE !== 0)
   }
@@ -68,11 +68,11 @@ export async function render(ctx) {
     events = [...events, ...older]
     draw()
   }))
-  const verify = button(t('校验完整性'), { iconName: 'shield', onclick: () => busy(verify, async () => {
+  const verify = button(t('校验日志完整性'), { iconName: 'shield', onclick: () => busy(verify, async () => {
     const res = await api('GET', '/admin/api/audit/verify')
     integrity.replaceChildren(res.ok
-      ? badge(tf('完整，共 {n} 条，未被删改', { n: res.events }), 'ok')
-      : badge(tf('第 {n} 条起记录被删改过', { n: res.brokenAt }), 'bad'))
+      ? badge(tf('校验通过：共 {n} 条记录，链路完整', { n: res.events }), 'ok')
+      : badge(tf('校验失败：第 {n} 条起哈希链异常', { n: res.brokenAt }), 'bad'))
   }) })
 
   ctx.render([{ label: t('审计日志') }], [
@@ -85,7 +85,7 @@ export async function render(ctx) {
       flush: true,
       body: [
         h('div', { class: 'toolbar' },
-          select(ACTION_GROUPS, '', value => { filters.action = value; void load() }, t('动作')),
+          select(ACTION_GROUPS, '', value => { filters.action = value; void load() }, t('事件类型')),
           select([['', t('全部人员')], ...users.map(user => [user.id, user.name])], '', value => { filters.actor = value; void load() }, t('操作人')),
           select([['1', t('最近 24 小时')], ['7', t('最近 7 天')], ['30', t('最近 30 天')], ['', t('全部时间')]], '30', value => { filters.days = value; void load() }, t('时间范围')),
           h('span', { class: 'spacer' }),
@@ -108,7 +108,7 @@ function detail(event, actor, targetText = '') {
           h('dt', {}, t('时间')), h('dd', {}, absolute(event.at)),
           h('dt', {}, t('操作人')), h('dd', {}, actor),
           h('dt', {}, t('对象')), h('dd', { title: event.target ?? '' }, targetText || event.target || '—'),
-          h('dt', {}, t('来源')), h('dd', {}, event.source === 'client' ? t('员工端上报') : t('服务端记录')),
+          h('dt', {}, t('来源')), h('dd', {}, event.source === 'client' ? t('客户端上报') : t('服务端记录')),
           h('dt', {}, t('序号')), h('dd', { class: 'num' }, '#' + event.seq)),
         h('details', { class: 'details-box' },
           h('summary', {}, t('技术明细')),

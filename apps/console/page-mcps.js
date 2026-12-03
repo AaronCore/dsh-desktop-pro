@@ -2,14 +2,16 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
 import { addResourceToProfileDialog } from './page-profiles.js'
+import { loc } from './localized.js'
+import { parseMcpJson } from './mcp-json.js'
 import { full } from './format.js'
 import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, select, setFieldError, timeCell, toast } from './ui.js'
 
 const MCP_ID = /^[A-Za-z0-9_-]{1,32}$/
 
 const DISTRIBUTION = {
-  everyone: { label: t('所有人'), help: t('全员自动同步至 DSH 运行时，立即生效') },
-  optional: { label: t('员工自选'), help: t('在企业 MCP 库展示，员工按需开启') },
+  everyone: { label: t('全员下发'), help: t('自动同步到所有员工的客户端并立即生效') },
+  optional: { label: t('员工自选'), help: t('展示在企业 MCP 库中，由员工按需开启') },
 }
 
 const TRANSPORT_LABEL = { 'streamable-http': 'Streamable HTTP', stdio: 'Stdio' }
@@ -59,98 +61,6 @@ export const MCP_PRESETS = [
   },
 ]
 
-function loc(value) {
-  if (!value) return ''
-  if (typeof value === 'string') return value
-  return lang === 'en' ? (value.en ?? value.zh ?? '') : (value.zh ?? value.en ?? '')
-}
-
-function slugId(raw) {
-  const cleaned = String(raw ?? '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32)
-  return cleaned || 'mcp-server'
-}
-
-/**
- * Parse standard MCP JSON snippets (Claude Desktop / Cursor / Windsurf / VS Code / DSH):
- *   - { "mcpServers": { "name": { "url": "..." } | { "command": "...", "args": [...] } } }
- *   - { "servers": { ... } }
- *   - Single server object { "url": "..." } or { "command": "..." }
- */
-export function parseMcpJson(text) {
-  const cleaned = String(text ?? '').trim()
-  if (cleaned === '') return null
-  let json = null
-  for (const candidate of [cleaned, '{' + cleaned + '}']) {
-    try { json = JSON.parse(candidate.replace(/,\s*([}\]])/g, '$1').replace(/,\s*$/, '')); break } catch { /* ignore */ }
-  }
-  if (!json || typeof json !== 'object' || Array.isArray(json)) return null
-
-  const normalizeOne = (rawName, raw) => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-    const name = slugId(rawName || raw.name || 'mcp')
-    const url = typeof raw.url === 'string' && raw.url.trim() !== '' ? raw.url.trim()
-      : typeof raw.serverUrl === 'string' && raw.serverUrl.trim() !== '' ? raw.serverUrl.trim() : ''
-    const command = typeof raw.command === 'string' && raw.command.trim() !== '' ? raw.command.trim() : ''
-    if (url !== '' && command === '') {
-      const headers = raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers)
-        ? Object.fromEntries(Object.entries(raw.headers).map(([k, v]) => [String(k), String(v)]))
-        : undefined
-      return {
-        name,
-        title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : name,
-        description: typeof raw.description === 'string' ? raw.description.trim() : '',
-        config: { name, transport: 'streamable-http', url, ...headers && Object.keys(headers).length > 0 && { headers }, enabled: raw.enabled !== false },
-      }
-    }
-    if (command !== '') {
-      const args = Array.isArray(raw.args) ? raw.args.map(item => String(item)) : undefined
-      const env = raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)
-        ? Object.fromEntries(Object.entries(raw.env).map(([k, v]) => [String(k), String(v)]))
-        : undefined
-      const cwd = typeof raw.cwd === 'string' && raw.cwd.trim() !== '' ? raw.cwd.trim() : undefined
-      return {
-        name,
-        title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : name,
-        description: typeof raw.description === 'string' ? raw.description.trim() : '',
-        config: {
-          name, transport: 'stdio', command,
-          ...args && args.length > 0 && { args },
-          ...env && Object.keys(env).length > 0 && { env },
-          ...cwd && { cwd },
-          enabled: raw.enabled !== false,
-        },
-      }
-    }
-    return null
-  }
-
-  const container = json.mcpServers && typeof json.mcpServers === 'object' ? json.mcpServers
-    : json.servers && typeof json.servers === 'object' ? json.servers : null
-  if (container) {
-    const items = uniqueMcpIds(Object.entries(container).map(([k, v]) => normalizeOne(k, v)).filter(Boolean))
-    return items.length > 0 ? items : null
-  }
-  const single = normalizeOne(json.name, json)
-  if (single) return [single]
-  const topEntries = uniqueMcpIds(Object.entries(json).map(([k, v]) => normalizeOne(k, v)).filter(Boolean))
-  return topEntries.length > 0 ? topEntries : null
-}
-
-function uniqueMcpIds(items) {
-  const used = new Set()
-  for (const item of items) {
-    const base = item.name
-    let name = base
-    for (let n = 2; used.has(name); n += 1) name = (base.slice(0, 28) + '-' + String(n)).slice(0, 32)
-    if (name !== base) {
-      item.name = name
-      item.config.name = name
-    }
-    used.add(name)
-  }
-  return items
-}
-
 function endpointSummary(config) {
   if (config.transport === 'streamable-http') return config.url ?? ''
   return [config.command, ...(config.args ?? [])].filter(Boolean).join(' ')
@@ -189,7 +99,7 @@ export async function render(ctx) {
   }
   const pushMcpToProfile = (item) => addResourceToProfileDialog(ctx, {
     title: tf('将 MCP「{name}」加入场景包', { name: item.title }),
-    summary: t('按部门或岗位定向挂载此 MCP 服务；若希望全员自动挂载，直接在 MCP 配置中选「所有人」即可。'),
+    summary: t('按部门或岗位通过场景包定向配置此 MCP；若需全员生效，直接设为「全员下发」即可'),
     note: 'add mcp ' + item.id,
     alreadyIn: spec => (spec.mcpLibrary ?? []).includes(item.id) || (spec.mcp ?? []).some(server => server.name === item.id),
     apply: spec => {
@@ -201,9 +111,9 @@ export async function render(ctx) {
   const remove = (item) => busy(null, async () => {
     const copies = (await api('GET', '/admin/api/profiles')).filter(profile => (profile.spec?.mcp ?? []).some(server => server.name === item.id))
     const text = copies.length > 0
-      ? tf('删除后，以下场景包中的内嵌配置仍会继续下发，请按需单独移除：{profiles}', { profiles: copies.map(profile => profile.name).join('、') })
-      : t('删除后，员工客户端将在下次同步时卸载该 MCP 服务')
-    if (!await confirmAction({ title: tf('删除 MCP {name}', { name: item.title }), text, confirmLabel: t('删除') })) return
+      ? tf('删除后，以下场景包中的内嵌配置仍会继续下发，如需彻底停用请单独移除：{profiles}', { profiles: copies.map(profile => profile.name).join('、') })
+      : t('删除后，员工客户端将在下次同步时移除该 MCP 服务')
+    if (!await confirmAction({ title: tf('删除 MCP「{name}」？', { name: item.title }), text, confirmLabel: t('删除') })) return
     await api('DELETE', '/admin/api/mcps/' + encodeURIComponent(item.id))
     toast(t('已删除 MCP 服务'))
     ctx.refresh()
@@ -228,14 +138,14 @@ export async function render(ctx) {
         subtitle: h('span', { class: 'mono' }, item.id),
         description: item.description,
         meta: [
-          { label: t('接入配置'), value: endpointSummary(item.config), wide: true, mono: true },
-          item.proxy && { label: t('代理地址'), value: (ctx.me.mcpGatewayUrl ?? '/mcp') + '/' + encodeURIComponent(item.id), wide: true, mono: true },
+          { label: t('服务地址 / 命令'), value: endpointSummary(item.config), wide: true, mono: true },
+          item.proxy && { label: t('网关代理地址'), value: (ctx.me.mcpGatewayUrl ?? '/mcp') + '/' + encodeURIComponent(item.id), wide: true, mono: true },
           { label: t('下发方式'), value: badge(DISTRIBUTION[item.distribution].label, 'plain') },
-          { label: t('已安装'), value: item.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: full(item.subscribers) }) },
+          { label: t('启用范围'), value: item.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: full(item.subscribers) }) },
           { label: t('场景包'), value: (usedIn.get(item.id)?.length ?? 0) === 0
             ? '—'
             : usedIn.get(item.id).map((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]) },
-          { label: t('更新'), value: [h('span', { class: 'num' }, 'v' + String(item.version)), lang === 'en' ? ', ' : '，', timeCell(item.updatedAt)] },
+          { label: t('更新时间'), value: [h('span', { class: 'num' }, 'v' + String(item.version)), lang === 'en' ? ', ' : '，', timeCell(item.updatedAt)] },
         ].filter(Boolean),
         actions: [
           item.proxy && h('a', { class: 'btn small ghost', href: '#/usage/mcp?mcp=' + encodeURIComponent(item.id) }, t('用量')),
@@ -366,7 +276,7 @@ function batchPasteSaveDialog(ctx, entries, existingIds) {
       }) })
       return {
         body: [
-          conflicts.size > 0 && callout('warn', tf('检测到 {n} 个 MCP ID 已存在，默认未勾选。勾选表示明确覆盖现有配置。', { n: conflicts.size })),
+          conflicts.size > 0 && callout('warn', tf('{n} 个 MCP ID 已存在，默认未勾选；勾选后将覆盖现有配置', { n: conflicts.size })),
           h('div', { class: 'import-list' }, entries.map(entry => h('label', { class: 'import-item' + (selected.has(entry.name) ? ' on' : '') },
             h('input', { type: 'checkbox', checked: selected.has(entry.name), onchange: (event) => {
               if (event.target.checked) selected.add(entry.name); else selected.delete(entry.name)
@@ -375,7 +285,7 @@ function batchPasteSaveDialog(ctx, entries, existingIds) {
               save.textContent = tf('导入 {n} 个 MCP', { n: selected.size })
             } }),
             h('div', { class: 'import-item-main' },
-              h('div', { class: 'title-line' }, h('span', { class: 'cell-title mono' }, entry.name), badge(TRANSPORT_LABEL[entry.config.transport], 'plain'), conflicts.has(entry.name) && badge(t('将覆盖已有'), 'warn')),
+              h('div', { class: 'title-line' }, h('span', { class: 'cell-title mono' }, entry.name), badge(TRANSPORT_LABEL[entry.config.transport], 'plain'), conflicts.has(entry.name) && badge(t('覆盖已有配置'), 'warn')),
               h('div', { class: 'cell-sub mono' }, endpointSummary(entry.config)))))),
           field(t('下发方式'), distHost),
         ],
@@ -406,7 +316,7 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
   const pristine = JSON.stringify(draft)
 
   return openDialog({
-    title: creating ? (preset ? tf('添加 {name}', { name: preset.title }) : t('添加 MCP 服务')) : tf('编辑 MCP / {name}', { name: item.title }),
+    title: creating ? (preset ? tf('添加 {name}', { name: preset.title }) : t('添加 MCP 服务')) : tf('编辑 MCP：{name}', { name: item.title }),
     wide: true,
     isDirty: () => JSON.stringify(draft) !== pristine,
     build: (close) => {
@@ -452,7 +362,7 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
           config,
         })
         toast(creating
-          ? (draft.distribution === 'everyone' ? t('已添加 MCP，在线员工端几秒内自动同步') : t('已添加 MCP 服务'))
+          ? (draft.distribution === 'everyone' ? t('已添加 MCP，在线设备将自动同步') : t('已添加 MCP 服务'))
           : t('已保存 MCP 服务'))
         close(true)
         ctx.refresh()
@@ -470,7 +380,7 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
           field(t('传输协议'), select([['streamable-http', t('Streamable HTTP（远程服务）')], ['stdio', t('Stdio（本地命令）')]], draft.transport, (v) => { draft.transport = v; if (v === 'stdio') draft.proxy = false; draw() }, t('传输协议'))),
           draft.transport === 'streamable-http' && [
             field(t('服务地址'), urlInput, null, urlError),
-            field(t('请求头（可选）'), h('textarea', { rows: 2, class: 'mono', value: draft.headersText, placeholder: 'Authorization=Bearer sk-…', oninput: (e) => { draft.headersText = e.target.value } }), t('每行一条，格式为 Header=Value；密钥保存后只显示掩码，留作掩码表示不修改')),
+            field(t('请求头（可选）'), h('textarea', { rows: 2, class: 'mono', value: draft.headersText, placeholder: 'Authorization=Bearer sk-…', oninput: (e) => { draft.headersText = e.target.value } }), t('每行一条，格式为 Header=Value。已保存的密钥以掩码显示，保持不变则沿用原值')),
             field(t('网关代理'), h('label', { class: 'check' + (draft.proxy ? ' on' : '') },
               h('input', {
                 type: 'checkbox',
@@ -479,8 +389,8 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
                 onchange: (e) => { draft.proxy = e.target.checked; draw() },
               }),
               h('div', {},
-                h('div', { class: 'check-title' }, t('经内置网关代理（隐藏密钥并统计用量）')),
-                h('div', { class: 'check-desc' }, t('开启后，上游地址和 API Key 仅保存在服务端，员工端改用个人网关 Key 经服务端转发，支持实时权限校验、次数额度与用量统计')))),
+                h('div', { class: 'check-title' }, t('通过内置网关代理（隐藏密钥并统计用量）')),
+                h('div', { class: 'check-desc' }, t('开启后，真实地址与密钥仅保存在服务端，客户端改由服务端转发请求，并支持权限校验、调用限额与用量统计')))),
             ctx.me.gateway !== 'direct' ? t('仅内置网关模式（DSH_GATEWAY=direct）支持 MCP 网关代理') : null),
           ],
           draft.transport === 'stdio' && [
@@ -488,9 +398,9 @@ function mcpDialog(ctx, { item, preset, pasted } = {}) {
               field(t('启动命令'), cmdInput, null, cmdError),
               field(t('工作目录（可选）'), h('input', { value: draft.cwd, class: 'mono', placeholder: t('默认工作区'), oninput: (e) => { draft.cwd = e.target.value } }))),
             field(t('启动参数（每行一个）'), h('textarea', { rows: 3, class: 'mono', value: draft.argsText, placeholder: '-y\n@playwright/mcp@0.0.86', oninput: (e) => { draft.argsText = e.target.value } })),
-            field(t('环境变量（可选）'), h('textarea', { rows: 2, class: 'mono', value: draft.envText, placeholder: 'API_KEY=…', oninput: (e) => { draft.envText = e.target.value } }), t('每行一条，格式为 KEY=VALUE；密钥保存后只显示掩码，留作掩码表示不修改')),
+            field(t('环境变量（可选）'), h('textarea', { rows: 2, class: 'mono', value: draft.envText, placeholder: 'API_KEY=…', oninput: (e) => { draft.envText = e.target.value } }), t('每行一条，格式为 KEY=VALUE。已保存的密钥以掩码显示，保持不变则沿用原值')),
           ],
-          field(t('运行状态'), select([['true', t('启用')], ['false', t('禁用（保留配置）')]], String(draft.enabled), (v) => { draft.enabled = v === 'true' }, t('运行状态')), t('禁用可用于暂时下线，或覆盖同名上游配置')),
+          field(t('运行状态'), select([['true', t('启用')], ['false', t('停用（保留配置）')]], String(draft.enabled), (v) => { draft.enabled = v === 'true' }, t('运行状态')), t('停用后暂不下发给员工，但保留当前配置')),
           field(t('下发方式'), h('div', { class: 'checks two' }, Object.entries(DISTRIBUTION).map(([value, info]) => h('label', { class: 'check' + (draft.distribution === value ? ' on' : '') },
             h('input', { type: 'radio', name: 'mcp-dist', checked: draft.distribution === value, onchange: () => { draft.distribution = value; draw() } }),
             h('div', {}, h('div', { class: 'check-title' }, info.label), h('div', { class: 'check-desc' }, info.help)))))),

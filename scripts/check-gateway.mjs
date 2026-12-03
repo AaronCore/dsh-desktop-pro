@@ -395,6 +395,24 @@ try {
   assert.equal((await ghostRes.json()).error.type, 'model_not_in_catalog')
   assert.equal((await admin('GET', '/admin/api/profiles/' + profile.id)).body.current_version > profileBeforeFallbackQuota, true)
 
+  // Keyset pagination remains complete when several requests share the same millisecond.
+  const cursorStart = Date.now()
+  for (let index = 0; index < 3; index += 1) {
+    await app.metering.record({
+      userId: person.id, departmentId: null, startedAt: cursorStart, endpoint: 'chat/completions', model: 'cursor-model',
+      stream: false, status: 'ok', httpStatus: 200, tokens: { input: 0, cacheRead: 0, output: 0, reasoning: 0 }, costMicros: 0, durationMs: 1,
+    })
+  }
+  const firstPage = (await admin('GET', '/admin/api/usage/requests?limit=2&model=cursor-model')).body
+  assert.equal(firstPage.length, 2)
+  assert.ok(firstPage.every(row => row.started_at === cursorStart))
+  const cursor = firstPage.at(-1).started_at + ':' + firstPage.at(-1).id
+  const secondPage = (await admin('GET', '/admin/api/usage/requests?limit=2&model=cursor-model&cursor=' + encodeURIComponent(cursor))).body
+  assert.equal(secondPage.length, 1)
+  assert.equal(secondPage[0].started_at, cursorStart)
+  assert.equal(new Set([...firstPage, ...secondPage].map(row => row.id)).size, 3, 'equal timestamps must not hide or repeat rows')
+  console.log('✓ usage request keyset pagination covers equal timestamps')
+
   const alice = (await admin('GET', '/admin/api/users')).body.find(user => user.email === 'alice@acme.example')
   await admin('PATCH', '/admin/api/users/' + alice.id, { status: 'disabled' })
   assert.equal((await llm(laptopKey, 'chat/completions', { model: 'deepseek-chat', messages: [] })).status, 401)

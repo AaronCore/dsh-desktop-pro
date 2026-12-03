@@ -433,12 +433,22 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
     }
   }
 
-  async function requests(filter: UsageFilter, limit: number, before?: number) {
+  /** Keyset cursor over (started_at, id), both descending, so equal timestamps cannot hide rows. */
+  function addCursor(clause: { sql: string; params: Param[] }, cursor: { at: number; id: string }): void {
+    clause.params.push(cursor.at)
+    const atParam = '$' + String(clause.params.length)
+    clause.params.push(cursor.id)
+    const idParam = '$' + String(clause.params.length)
+    clause.sql += ' AND (started_at < ' + atParam + ' OR (started_at = ' + atParam + ' AND id < ' + idParam + '))'
+  }
+
+  async function requests(filter: UsageFilter, limit: number, before?: number, cursor?: { at: number; id: string }) {
     const clause = where(filter)
-    if (before !== undefined) { clause.params.push(before); clause.sql += ' AND started_at < $' + String(clause.params.length) }
+    if (cursor !== undefined) addCursor(clause, cursor)
+    else if (before !== undefined) { clause.params.push(before); clause.sql += ' AND started_at < $' + String(clause.params.length) }
     return db.all<Record<string, unknown>>('SELECT id, user_id, department_id, started_at, endpoint, model, served_model, upstream_id, fallback_from, client, stream, status, http_status, '
       + 'error, stop_reason, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens, cost_micros, ttft_ms, duration_ms FROM gateway_requests WHERE '
-      + clause.sql + ' ORDER BY started_at DESC LIMIT ' + String(Math.max(1, Math.min(limit, 100_000))), clause.params)
+      + clause.sql + ' ORDER BY started_at DESC, id DESC LIMIT ' + String(Math.max(1, Math.min(limit, 100_000))), clause.params)
   }
 
   // ---------- mcp requests ----------
@@ -509,12 +519,13 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
     }
   }
 
-  async function mcpRequests(filter: McpUsageFilter, limit: number, before?: number) {
+  async function mcpRequests(filter: McpUsageFilter, limit: number, before?: number, cursor?: { at: number; id: string }) {
     const clause = mcpWhere(filter)
-    if (before !== undefined) { clause.params.push(before); clause.sql += ' AND started_at < $' + String(clause.params.length) }
+    if (cursor !== undefined) addCursor(clause, cursor)
+    else if (before !== undefined) { clause.params.push(before); clause.sql += ' AND started_at < $' + String(clause.params.length) }
     return db.all<Record<string, unknown>>(
       'SELECT id, user_id, device_id, department_id, started_at, mcp_id, method, tool_name, client, status, http_status, error, duration_ms FROM mcp_requests WHERE '
-      + clause.sql + ' ORDER BY started_at DESC LIMIT ' + String(Math.max(1, Math.min(limit, 100_000))), clause.params)
+      + clause.sql + ' ORDER BY started_at DESC, id DESC LIMIT ' + String(Math.max(1, Math.min(limit, 100_000))), clause.params)
   }
 
   // ---------- departments ----------

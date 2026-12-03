@@ -23,7 +23,7 @@ export function scopeName(quota, people, departments) {
 
 export function actionText(quota, modelName) {
   return quota.action === 'fallback'
-    ? tf('改用 {m}', { m: modelName.get(quota.fallbackModel) ?? quota.fallbackModel })
+    ? tf('切换至 {m}', { m: modelName.get(quota.fallbackModel) ?? quota.fallbackModel })
     : t('拦截请求')
 }
 
@@ -64,7 +64,7 @@ export async function render(ctx) {
   watch.sort((a, b) => b.used / b.quota.amount - a.used / a.quota.amount)
 
   const remove = async (quota) => {
-    if (!await confirmAction({ title: t('删除这条额度'), text: t('删除后，这条额度立即不再生效。已有的用量记录不受影响。'), confirmLabel: t('删除') })) return
+    if (!await confirmAction({ title: t('删除额度规则？'), text: t('删除后规则将立即失效，已记录的用量数据不受影响'), confirmLabel: t('删除') })) return
     await busy(null, async () => { await api('DELETE', '/admin/api/quotas/' + quota.id); toast(t('已删除额度')); ctx.refresh() })
   }
 
@@ -78,12 +78,12 @@ export async function render(ctx) {
   }
   const quotaPresets = writable && ctx.me.gateway === 'direct' && rows.length < 3 && h('div', { class: 'flow-banner' },
     h('div', { class: 'flow-banner-text' },
-      h('div', { class: 'flow-banner-title' }, t('推荐额度起步配置')),
-      h('div', { class: 'flow-banner-sub' }, t('先设人均月度费用上限防超支，再按需补充全公司预算或每分钟限流'))),
+      h('div', { class: 'flow-banner-title' }, t('推荐起步配置')),
+      h('div', { class: 'flow-banner-sub' }, t('建议先设置人均月度预算，再按需添加全公司预算或请求频率限制'))),
     h('div', { class: 'flow-banner-actions' },
     button(t('人均 ¥100 / 月'), { kind: 'small', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, undefined, { scopeType: 'member_default', period: 'month', metric: 'cost', amount: 100, action: 'block' }) }),
     button(t('全公司 ¥5,000 / 月'), { kind: 'small', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, undefined, { scopeType: 'tenant', period: 'month', metric: 'cost', amount: 5000, action: 'block' }) }),
-    button(t('防刷 30 次 / 分钟'), { kind: 'small', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, undefined, { scopeType: 'member_default', period: 'minute', metric: 'requests', amount: 30, action: 'block' }) })))
+    button(t('限流 30 次 / 分钟'), { kind: 'small', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, undefined, { scopeType: 'member_default', period: 'minute', metric: 'requests', amount: 30, action: 'block' }) })))
 
   ctx.render([{ label: t('用量与额度'), href: '#/usage' }, { label: t('额度管控') }], [
     pageHead({
@@ -100,19 +100,19 @@ export async function render(ctx) {
       title: t('额度规则'),
       flush: true,
       body: table([
-        { label: t('适用于'), cell: item => h('div', {},
+        { label: t('适用范围'), cell: item => h('div', {},
           h('div', { class: 'title-line' }, scopeLink(item.quota), badge(quotaTargetLabel(item.quota, mcpName), item.quota.targetType === 'mcp' ? 'ok' : 'plain')),
           h('div', { class: 'cell-sub' }, PERIOD_LABEL[item.quota.period] + ' / ' + METRIC_LABEL[item.quota.metric])) },
         { label: t('上限'), className: 'num', cell: item => quotaAmount(item.quota.metric, item.quota.amount) },
-        { label: t('已用'), cell: item => item.used === null
+        { label: t('当前用量'), cell: item => item.used === null
           ? h('div', { class: 'cell-sub' }, item.people.length === 0 ? t('无人超过 80%') : tf('{n} 人超过 80%', { n: item.people.length }))
           : h('div', { class: 'quota-use' }, meter(item.used, item.quota.amount), h('div', { class: 'cell-sub' }, quotaAmount(item.quota.metric, item.used))) },
         { label: t('下次重置'), cell: item => h('div', { class: 'cell-sub' }, resetText(item.reset, ctx.me?.timeZone)) },
-        { label: t('用完后'), cell: item => badge(actionText(item.quota, modelName), item.quota.action === 'fallback' ? 'plain' : 'bad') },
+        { label: t('超限处理'), cell: item => badge(actionText(item.quota, modelName), item.quota.action === 'fallback' ? 'plain' : 'bad') },
         { label: '', className: 'right', cell: item => writable && h('div', { class: 'row-actions' },
           button(t('编辑'), { kind: 'small ghost', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, item.quota) }),
           button(t('删除'), { kind: 'small ghost', onclick: () => remove(item.quota) })) },
-      ], rows, { emptyState: empty({ iconName: 'gauge', title: t('暂无额度规则'), text: t('未设置额度时不限用量，可按成员或部门设定预算上限'), action: writable && button(t('新建额度'), { kind: 'primary', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }) }) }) }),
+      ], rows, { emptyState: empty({ iconName: 'gauge', title: t('暂无额度规则'), text: t('未设置额度时不限制用量，可按公司、部门或成员设定预算上限'), action: writable && button(t('新建额度'), { kind: 'primary', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }) }) }) }),
     }),
     panel({
       title: t('额度预警'),
@@ -121,8 +121,8 @@ export async function render(ctx) {
       body: table([
         { label: t('成员'), cell: row => h('a', { href: '#/members/' + row.userId }, people.get(row.userId)?.name ?? row.userId) },
         { label: t('额度'), cell: row => h('div', { class: 'title-line' }, badge(quotaTargetLabel(row.quota, mcpName), row.quota.targetType === 'mcp' ? 'ok' : 'plain'), h('span', {}, PERIOD_LABEL[row.quota.period] + ' ' + quotaAmount(row.quota.metric, row.quota.amount))) },
-        { label: t('已用'), cell: row => h('div', { class: 'quota-use' }, meter(row.used, row.quota.amount), h('div', { class: 'cell-sub' }, quotaAmount(row.quota.metric, row.used))) },
-        { label: t('状态'), cell: row => row.used >= row.quota.amount ? badge(row.quota.action === 'fallback' ? t('已降级') : t('已用完'), row.quota.action === 'fallback' ? 'warn' : 'bad') : badge(t('接近上限'), 'warn') },
+        { label: t('当前用量'), cell: row => h('div', { class: 'quota-use' }, meter(row.used, row.quota.amount), h('div', { class: 'cell-sub' }, quotaAmount(row.quota.metric, row.used))) },
+        { label: t('状态'), cell: row => row.used >= row.quota.amount ? badge(row.quota.action === 'fallback' ? t('已降级') : t('已达上限'), row.quota.action === 'fallback' ? 'warn' : 'bad') : badge(t('接近上限'), 'warn') },
       ], watch, { emptyState: empty({ iconName: 'check', title: t('暂无预警成员') }) }),
     }),
   ])
@@ -166,7 +166,7 @@ export function quotaDialog(ctx, { users, departments, catalog, mcps = [] }, quo
         else if (body.metric !== 'cost' && !Number.isInteger(body.amount)) amountMsg = t('请填写正整数')
         if (setFieldError(amountInput, amountError, amountMsg)) firstInvalid ??= amountInput
         const missingFallback = body.action === 'fallback' && !body.fallbackModel
-        if (setFieldError(fallbackSelect, fallbackError, missingFallback ? t('请选择改用的模型') : '')) firstInvalid ??= fallbackSelect
+        if (setFieldError(fallbackSelect, fallbackError, missingFallback ? t('请选择备用模型') : '')) firstInvalid ??= fallbackSelect
         if (firstInvalid) { firstInvalid.focus(); return }
         if (quota) await api('PATCH', '/admin/api/quotas/' + quota.id, body)
         else await api('POST', '/admin/api/quotas', body)
@@ -189,7 +189,7 @@ export function quotaDialog(ctx, { users, departments, catalog, mcps = [] }, quo
           oninput: (event) => { draft.amount = event.target.value; setFieldError(amountInput, amountError, '') },
         })
         fallbackSelect = !isMcp && draft.action === 'fallback'
-          ? select([['', t('选择模型')], ...catalog.models.filter(model => model.enabled).map(model => [model.id, model.name + ' / ' + model.id])], draft.fallbackModel ?? '', (value) => { draft.fallbackModel = value || null; setFieldError(fallbackSelect, fallbackError, '') }, t('改用的模型'))
+          ? select([['', t('选择模型')], ...catalog.models.filter(model => model.enabled).map(model => [model.id, model.name + ' / ' + model.id])], draft.fallbackModel ?? '', (value) => { draft.fallbackModel = value || null; setFieldError(fallbackSelect, fallbackError, '') }, t('备用模型'))
           : null
         host.replaceChildren(...[
           field(t('管控对象'), select([['llm', t('模型网关')], ['mcp', t('MCP 代理调用')]], draft.targetType, (value) => {
@@ -208,9 +208,9 @@ export function quotaDialog(ctx, { users, departments, catalog, mcps = [] }, quo
           isMcp && field(t('目标 MCP'), select(mcpOptions, draft.targetId ?? '', (value) => { draft.targetId = value || null }, t('目标 MCP')),
             proxiedMcps.length === 0
               ? h('span', {}, t('当前暂无开启网关代理的 MCP，'), h('a', { href: '#/mcps', onclick: () => close() }, t('前往 MCP 库开启')))
-              : t('仅统计经网关代理的 tools/call 工具调用次数；tools/list 不计入额度')),
-          field(t('适用于'), select(Object.entries(SCOPE_LABEL), draft.scopeType, (value) => { draft.scopeType = value; draft.scopeId = null; setFieldError(null, scopeError, ''); draw() }, t('适用于')),
-            { tenant: t('全公司所有人的用量合并计算'), department: t('该部门及下级部门所有人的用量合并计算'), member_default: t('每位成员分别计算，适合做人均上限'), user: t('仅对该成员生效，优先于人均默认上限') }[draft.scopeType]),
+              : t('仅统计工具调用（tools/call），查询工具列表不计入额度')),
+          field(t('适用范围'), select(Object.entries(SCOPE_LABEL), draft.scopeType, (value) => { draft.scopeType = value; draft.scopeId = null; setFieldError(null, scopeError, ''); draw() }, t('适用范围')),
+            { tenant: t('全公司所有人的用量合并计算'), department: t('该部门及下级部门所有人的用量合并计算'), member_default: t('每位成员分别计算，适合设置人均上限'), user: t('仅对该成员生效，优先于人均默认上限') }[draft.scopeType]),
           draft.scopeType === 'department' && field(t('部门'), orgTreePicker({
             orgName: orgDisplayName(ctx.me.organization.name),
             departments,
@@ -236,23 +236,23 @@ export function quotaDialog(ctx, { users, departments, catalog, mcps = [] }, quo
             onChange: (items) => { draft.scopeId = items[0]?.id || null; setFieldError(null, scopeError, '') },
           }).element, null, scopeError),
           isMcp
-            ? field(t('周期'), select(Object.entries(PERIOD_LABEL), draft.period, (value) => { draft.period = value }, t('周期')))
+            ? field(t('统计周期'), select(Object.entries(PERIOD_LABEL), draft.period, (value) => { draft.period = value }, t('统计周期')))
             : h('div', { class: 'field-row' },
-              field(t('统计'), select(Object.entries(METRIC_LABEL), draft.metric, (value) => { draft.metric = value; setFieldError(amountInput, amountError, ''); draw() }, t('统计'))),
-              field(t('周期'), select(Object.entries(PERIOD_LABEL), draft.period, (value) => { draft.period = value; draw() }, t('周期')))),
+              field(t('统计指标'), select(Object.entries(METRIC_LABEL), draft.metric, (value) => { draft.metric = value; setFieldError(amountInput, amountError, ''); draw() }, t('统计指标'))),
+              field(t('统计周期'), select(Object.entries(PERIOD_LABEL), draft.period, (value) => { draft.period = value; draw() }, t('统计周期')))),
           field(tf('上限（{u}）', { u: unit() }), amountInput,
             isMcp
-              ? t('超出次数上限后，将拒绝本次工具调用并向模型返回明确超限提示')
+              ? t('达到上限后将拦截工具调用，并向模型返回超限提示')
               : draft.metric === 'cost'
-                ? t('按模型目录价格计算；未定价模型不计费用')
+                ? t('按模型目录单价计算；未定价模型不计入费用')
                 : draft.metric === 'tokens'
                   ? t('输入（含缓存命中）加输出的 Token 总量')
                   : draft.period === 'minute'
-                    ? t('每分钟请求数适合防止脚本刷接口')
+                    ? t('按分钟限制请求次数，适合防范脚本高频调用')
                     : t('按所选周期内向模型网关发起的请求总次数统计'), amountError),
-          !isMcp && field(t('用完后'), select([['block', t('拦截请求，提示额度已用完')], ['fallback', t('改用指定的模型继续')]], draft.action, (value) => { draft.action = value; setFieldError(fallbackSelect, fallbackError, ''); draw() }, t('用完后'))),
-          !isMcp && draft.action === 'fallback' && field(t('改用的模型'), fallbackSelect,
-            catalog.models.length === 0 ? t('请先在模型目录里添加模型') : t('建议选择更经济的模型，让员工额度用完后仍可继续工作'), fallbackError),
+          !isMcp && field(t('超限处理'), select([['block', t('拦截请求并提示超限')], ['fallback', t('自动切换为备用模型')]], draft.action, (value) => { draft.action = value; setFieldError(fallbackSelect, fallbackError, ''); draw() }, t('超限处理'))),
+          !isMcp && draft.action === 'fallback' && field(t('备用模型'), fallbackSelect,
+            catalog.models.length === 0 ? t('请先在「模型与网关」中添加模型') : t('建议选择更经济的模型，让员工达到上限后仍可继续工作'), fallbackError),
         ].filter(Boolean))
       }
       draw()

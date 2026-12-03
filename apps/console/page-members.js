@@ -22,7 +22,7 @@ export function orgTabs(active) {
   return tabs([
     { id: 'members', label: t('成员'), href: '#/members' },
     { id: 'departments', label: t('部门与权限'), href: '#/departments' },
-    { id: 'identity', label: t('企业 IM 与登录'), href: '#/identity' },
+    { id: 'identity', label: t('登录与通讯录'), href: '#/identity' },
   ], active)
 }
 
@@ -286,7 +286,7 @@ export async function renderList(ctx) {
           rows.push(h('div', { class: 'org-nav-more-hint' },
             makeIndent(depth + 1),
             h('span', { class: 'org-nav-toggle-gap' }),
-            tf('另有 {n} 人请在右侧表格查看', { n: directUsers.length - MAX_INLINE_LEAVES })))
+            tf('其余 {n} 人请在右侧列表查看', { n: directUsers.length - MAX_INLINE_LEAVES })))
         }
       }
     }
@@ -318,7 +318,7 @@ export async function renderList(ctx) {
           rows.push(h('div', { class: 'org-nav-more-hint' },
             makeIndent(1),
             h('span', { class: 'org-nav-toggle-gap' }),
-            tf('另有 {n} 人请在右侧表格查看', { n: unassignedVisible.length - MAX_INLINE_LEAVES })))
+            tf('其余 {n} 人请在右侧列表查看', { n: unassignedVisible.length - MAX_INLINE_LEAVES })))
         }
       }
     }
@@ -334,7 +334,7 @@ export async function renderList(ctx) {
     if (selectedNode.type === 'unassigned') {
       contextHost.replaceChildren(h('div', { class: 'org-context-bar' },
         h('span', { class: 'org-context-title' }, icon('user'), t('未分配部门')),
-        h('span', { class: 'muted' }, t('尚未归属任何部门的成员，点击成员可调整部门'))))
+        h('span', { class: 'muted' }, t('以下成员尚未归属部门，点击成员可设置所属部门'))))
       return
     }
     if (selectedNode.type === 'user') {
@@ -420,7 +420,7 @@ export async function renderList(ctx) {
   const hasDirectory = identityInfo?.directory !== null && identityInfo?.directory !== undefined
   const imQuickBanner = writable && !hasDirectory && h('div', { class: 'im-banner' },
     h('div', { class: 'im-banner-text' },
-      h('div', { class: 'im-banner-title' }, t('接入企业 IM，自动同步组织架构与授权登录'))),
+      h('div', { class: 'im-banner-title' }, t('接入企业通讯录，自动同步组织架构与员工登录'))),
     h('div', { class: 'im-banner-actions' },
       button(t('接入飞书'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'feishu', identityInfo) }),
       button(t('接入钉钉'), { kind: 'small', onclick: () => imConfigDialog(ctx, 'dingtalk', identityInfo) }),
@@ -489,7 +489,7 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
   const initialDept = person?.department_id ?? initialDepartmentId ?? ''
   let selectedDepartmentId = initialDept
   const departmentControl = managed !== null
-    ? h('input', { value: path(person?.department_id) || t('不属于任何部门'), disabled: true })
+    ? h('input', { value: path(person?.department_id) || t('未分配部门'), disabled: true })
     : orgTreePicker({
       orgName: orgDisplayName(ctx.me.organization.name),
       departments,
@@ -499,7 +499,7 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
       allowDepartment: true,
       allowUser: false,
       allowNone: true,
-      noneLabel: t('不属于任何部门'),
+      noneLabel: t('未分配部门'),
       selected: selectedDepartmentId ? [{ type: 'department', id: selectedDepartmentId }] : [],
       compact: true,
       onChange: (items) => { selectedDepartmentId = items[0]?.id ?? '' },
@@ -536,7 +536,7 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
         body: [
           managed !== null && callout('info', tf('姓名、邮箱与部门由{source}通讯录同步，此处仅可调整角色', { source: managed })),
           field(t('姓名'), name, null, nameError),
-          field(t('邮箱'), email, managed !== null ? null : person ? t('修改邮箱后，该成员当前的桌面端和控制台登录会话将立即失效，需用新邮箱重新登录') : t('需与企业登录邮箱一致'), emailError),
+          field(t('邮箱'), email, managed !== null ? null : person ? t('修改邮箱后，该成员需使用新邮箱重新登录客户端与控制台') : t('需与企业登录邮箱一致'), emailError),
           field(t('部门'), departmentControl, t('决定适用的部门场景包')),
           field(t('角色'), role, roleLocked ? roleLockReason : t('管理员可编辑配置，审计员仅可查看')),
         ],
@@ -599,8 +599,8 @@ function importDialog(ctx, users = [], deptPath = () => '') {
         if (pendingDemotions.length > 0) {
           const names = pendingDemotions.map(item => item.name).join('、')
           const confirmed = await confirmAction({
-            title: t('确认降级管理员'),
-            text: tf('本次导入将把 {names} 从管理员改为其他角色，确认继续吗？', { names }),
+            title: t('调整管理员角色？'),
+            text: tf('本次导入将把 {names} 从管理员调整为其他角色，是否继续？', { names }),
             confirmLabel: t('确认导入'),
           })
           if (!confirmed) return
@@ -694,12 +694,12 @@ function importDialog(ctx, users = [], deptPath = () => '') {
         const children = []
         if (badRows.length > 0) children.push(callout('warn', tf('{n} 行格式有误，将自动跳过', { n: badRows.length })))
         if (pendingDemotions.length > 0) {
-          children.push(callout('warn', tf('将降级 {n} 位管理员：{names}（提交时需二次确认）', {
+          children.push(callout('warn', tf('以下 {n} 位管理员将被调整为非管理员角色：{names}（导入前需确认）', {
             n: pendingDemotions.length,
             names: pendingDemotions.map(item => item.name).join('、'),
           })))
         }
-        children.push(callout('info', tf('共 {total} 行：新增 {add} 人，更新 {update} 人，无变更 {same} 人（已有成员的空列保持原值）', {
+        children.push(callout('info', tf('共 {total} 行：新增 {add} 人，更新 {update} 人，无变化 {same} 人（已有成员的空字段保持不变）', {
           total: body.length, add: addRows.length, update: updateRows.length, same: unchangedRows.length,
         })))
 
@@ -739,7 +739,7 @@ function importDialog(ctx, users = [], deptPath = () => '') {
       file.addEventListener('change', async () => { text.value = await file.files[0].text(); check() })
       return {
         body: [
-          h('p', { class: 'muted' }, t('首行为列名（name, email, department, role），部门以 / 分级并自动创建；已有成员仅更新非空列，留空保持原值，新成员 role 默认 member')),
+          h('p', { class: 'muted' }, t('首行需为列名（name、email、department、role）。部门支持用「/」表示多级并自动创建；已有成员仅更新非空字段，留空保持不变，新成员默认角色为 member')),
           h('div', { class: 'inline-add' },
             button(t('选择 CSV 文件'), { iconName: 'upload', onclick: () => file.click() }),
             button(t('下载 CSV 模板'), { kind: 'ghost', iconName: 'download', onclick: downloadTemplate }),
@@ -760,7 +760,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
     api('GET', '/admin/api/audit?limit=50&actor=' + encodeURIComponent(id)), api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'),
   ])
   const person = users.find(user => user.id === id)
-  if (!person) throw new Error(t('这个成员不存在。'))
+  if (!person) throw new Error(t('未找到该成员'))
   const path = departmentPaths(departments)
   const mine = devices.filter(device => device.user_id === id)
   const activeDevices = mine.filter(device => device.status === 'active')
@@ -787,8 +787,8 @@ export async function renderDetail(ctx, id, tab = 'config') {
     const disabling = person.status === 'active'
     if (disabling) {
       const ok = await confirmAction({
-        title: tf('停用 {name}', { name: person.name }),
-        text: tf('将结束 {name} 的所有登录并吊销网关 Key 与全部设备，在线设备几秒内清除组织配置；会话记录保留', { name: person.name }),
+        title: tf('停用「{name}」？', { name: person.name }),
+        text: tf('将立即退出 {name} 的所有登录会话，并吊销其网关 Key 与全部设备；在线设备将自动清除组织配置，个人会话记录会保留', { name: person.name }),
         confirmLabel: t('停用'),
       })
       if (!ok) return
@@ -828,7 +828,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
           : button(t('恢复'), { iconName: 'refresh', onclick: (event) => toggleStatus(event.currentTarget) }))),
     h('div', { class: 'member-hero-stats' },
       h('div', { class: 'member-stat' },
-        h('div', { class: 'member-stat-label' }, t('命中场景包')),
+        h('div', { class: 'member-stat-label' }, t('生效场景包')),
         h('div', { class: 'member-stat-value' },
           effectiveProfiles.length === 0 && person.status === 'active'
             ? badge(t('未分配'), 'warn')
@@ -838,14 +838,14 @@ export async function renderDetail(ctx, id, tab = 'config') {
             ? effectiveProfiles.map(item => item.profile.name).slice(0, 2).join('、')
             : t('暂无生效策略'))),
       h('div', { class: 'member-stat' },
-        h('div', { class: 'member-stat-label' }, t('关联设备')),
+        h('div', { class: 'member-stat-label' }, t('已接入设备')),
         h('div', { class: 'member-stat-value num' }, tf('{n} 台', { n: activeDevices.length })),
         h('div', { class: 'member-stat-sub' },
-          activeDevices.length > 0 ? tf('共 {n} 台记录', { n: mine.length }) : t('暂无在用设备'))),
+          activeDevices.length > 0 ? tf('含历史记录共 {n} 台', { n: mine.length }) : t('暂无在用设备'))),
       h('div', { class: 'member-stat' },
         h('div', { class: 'member-stat-label' }, t('最后在线')),
         h('div', { class: 'member-stat-value' }, latestSeen ? timeCell(latestSeen) : t('从未')),
-        h('div', { class: 'member-stat-sub' }, latestSeen ? t('悬停查看精确时间') : t('尚未登录客户端'))),
+        h('div', { class: 'member-stat-sub' }, latestSeen ? t('最近一次设备活跃') : t('尚未登录客户端'))),
       isDirect
         ? h('div', { class: 'member-stat' },
           h('div', { class: 'member-stat-label' }, t('近 30 天费用')),
@@ -867,13 +867,13 @@ export async function renderDetail(ctx, id, tab = 'config') {
   if (activeTab === 'devices') {
     body = panel({
       title: t('设备'),
-      description: t('该成员名下已注册的客户端设备与配置同步状态'),
+      description: t('该成员名下已接入的客户端设备与配置同步状态'),
       actions: mine.length > 0 ? [h('a', { class: 'btn small ghost', href: '#/devices?user=' + encodeURIComponent(id) }, t('在设备页查看'))] : [],
       flush: true,
       body: table([
         { label: t('设备'), cell: device => h('div', {}, h('div', { class: 'cell-title' }, device.hostname || t('未命名设备')), h('div', { class: 'cell-sub' }, platformLabel(device))) },
-        { label: t('配置'), cell: device => { const state = DEVICE_STATE[deviceState(device)]; return badge(state.label, state.tone) } },
-        { label: t('配置修订'), cell: device => h('span', { class: 'num', title: device.applied_revision === null ? '' : 'r' + device.applied_revision }, device.applied_revision === null ? '—' : 'r' + device.applied_revision) },
+        { label: t('同步状态'), cell: device => { const state = DEVICE_STATE[deviceState(device)]; return badge(state.label, state.tone) } },
+        { label: t('配置版本'), cell: device => h('span', { class: 'num', title: device.applied_revision === null ? '' : 'r' + device.applied_revision }, device.applied_revision === null ? '—' : 'r' + device.applied_revision) },
         { label: t('最后在线'), cell: device => timeCell(device.last_seen_at) },
       ], mine, { onRow: () => { location.hash = '#/devices?user=' + encodeURIComponent(id) }, emptyState: empty({ iconName: 'device', title: t('暂无设备') }) }),
     })
@@ -893,14 +893,14 @@ export async function renderDetail(ctx, id, tab = 'config') {
   } else {
     body = [
       panel({
-        title: t('命中的场景包'),
-        description: t('按「全员 → 上级部门 → 所属部门 → 个人专属」顺序合并'),
+        title: t('已生效的场景包'),
+        description: t('按「全员 → 上级部门 → 所属部门 → 个人」顺序合并，越具体越优先'),
         actions: writable && effectiveProfiles.length > 0 ? [button(t('分配个人场景包'), { kind: 'small', iconName: 'layers', onclick: assignPersonal })] : [],
         flush: true,
         body: table([
           { label: t('场景包'), cell: item => h('a', { class: 'cell-title', href: '#/profiles/' + item.profile.id }, item.profile.name) },
           { label: t('来源'), cell: item => badge(
-            item.sourceType === 'tenant' ? t('全员') : item.sourceType === 'user' ? t('个人专属') : tf('部门：{name}', { name: item.sourceName }),
+            item.sourceType === 'tenant' ? t('全员') : item.sourceType === 'user' ? t('个人分配') : tf('部门：{name}', { name: item.sourceName }),
             'plain') },
           { label: '', className: 'right', cell: item => item.sourceType === 'user' && writable
             ? button(t('移除'), { kind: 'small ghost', onclick: (event) => busy(event.currentTarget, async () => {
@@ -990,21 +990,21 @@ async function loadMemberUsage(ctx, person, departments) {
             { label: t('占比'), cell: row => shareBar(row.tokens, totals.tokens, percent(row.tokens, totals.tokens)) },
           ], summary.byModel.slice(0, 5)),
         ]
-        : h('p', { class: 'muted' }, t('近 30 天暂无网关请求记录。')),
+        : h('p', { class: 'muted' }, t('近 30 天暂无网关请求记录')),
     ],
   })
 
   const quotaPanel = panel({
     title: t('生效的额度'),
     actions: ctx.canWrite()
-      ? [button(t('给他单独设额度'), { kind: 'small', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, undefined, { scopeType: 'user', scopeId: person.id }) })]
+      ? [button(t('设置个人额度'), { kind: 'small', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, undefined, { scopeType: 'user', scopeId: person.id }) })]
       : [],
     body: status.length === 0
-      ? h('p', { class: 'muted' }, t('没有额度限制他的用量。'))
+      ? h('p', { class: 'muted' }, t('当前没有针对该成员的额度限制'))
       : h('ul', { class: 'quota-lines' }, status.map(item => h('li', {},
         h('div', { class: 'quota-head' }, h('span', { class: 'title-line' }, badge(quotaTargetLabel(item.quota, mcpName), item.quota.targetType === 'mcp' ? 'ok' : 'plain'), h('span', {}, scopeName(item.quota, people, deptName) + ' / ' + PERIOD_LABEL[item.quota.period] + ' ' + quotaAmount(item.quota.metric, item.quota.amount))),
           h('span', { class: 'title-line' },
-            h('span', { class: item.spent ? 'bad-text' : 'faint' }, item.spent ? (item.quota.action === 'fallback' ? tf('已用完，改用 {m}', { m: modelName.get(item.quota.fallbackModel) ?? item.quota.fallbackModel }) : t('已用完')) : quotaAmount(item.quota.metric, item.used)),
+            h('span', { class: item.spent ? 'bad-text' : 'faint' }, item.spent ? (item.quota.action === 'fallback' ? tf('已达上限，切换至 {m}', { m: modelName.get(item.quota.fallbackModel) ?? item.quota.fallbackModel }) : t('已达上限')) : quotaAmount(item.quota.metric, item.used)),
             ctx.canWrite() && item.quota.scopeType === 'user' && button(t('编辑'), { kind: 'small ghost', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }, item.quota, { scopeType: 'user', scopeId: person.id }) }))),
         meter(item.used, item.quota.amount),
         h('div', { class: 'cell-sub' }, resetText(item.reset))))),
@@ -1050,7 +1050,7 @@ export function summarizeState(state, memberId = '') {
           h('span', {}, t('可用模型')),
           defaultModel && badge(tf('默认：{m}', { m: defaultModel }), 'plain')),
         routes.length === 0
-          ? h('p', { class: 'muted' }, t('未指定（员工自己配置）'))
+          ? h('p', { class: 'muted' }, t('未指定（由员工自行配置）'))
           : h('div', { class: 'state-ext-rows' }, routes.map(([key, route]) => h('div', { class: 'state-group' },
             h('div', { class: 'state-group-label' }, route.displayName ?? key),
             h('div', { class: 'state-chips' }, route.models.map(model => h('span', { class: 'state-chip' }, model.name ?? model.id))))))),
@@ -1185,9 +1185,9 @@ export async function renderDepartments(ctx) {
     }),
     orgTabs('departments'),
     tenantProfiles.length > 0 && callout('info', h('span', {},
-      t('全员默认生效场景包：'),
+      t('全员默认场景包：'),
       ...tenantProfiles.flatMap((profile, index) => [index > 0 && '、', h('a', { href: '#/profiles/' + profile.id }, profile.name)]),
-      t('；下方部门可叠加专属场景包与部门额度'))),
+      t('。下方可为各部门叠加专属场景包与部门额度'))),
     panel({
       flush: true,
       body: listHost,

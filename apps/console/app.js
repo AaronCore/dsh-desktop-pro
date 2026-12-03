@@ -1,6 +1,7 @@
 // Shell, routing and sign-in.
 import { lang, setLang, t, tf } from './i18n.js'
 import { api, ROLE_LABEL, setUnauthorizedHandler } from './api.js'
+import { sameDirtyScope } from './hash-scope.js'
 import { badge, busy, button, callout, closeAllDialogs, confirmAction, field, h, icon, initials, openDialog, orgDisplayName, setFieldError, toast } from './ui.js'
 import * as overview from './page-overview.js'
 import * as members from './page-members.js'
@@ -115,7 +116,7 @@ function editOrganizationDialog() {
       }) })
       input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click() } })
       return {
-        body: [field(t('组织名称'), input, t('展示在管理控制台、员工登录页与客户端设置中'), error)],
+        body: [field(t('组织名称'), input, t('将显示在控制台、员工登录页和客户端设置中'), error)],
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }
     },
@@ -233,15 +234,9 @@ const ctx = {
     }
   },
   async refreshCounts() {
-    const [users, deviceList, profileList, current] = await Promise.all([
-      api('GET', '/admin/api/users'), api('GET', '/admin/api/devices'), api('GET', '/admin/api/profiles'), api('GET', '/admin/api/me'),
-    ])
-    me = current
-    counts = {
-      members: users.filter(user => user.status === 'active').length,
-      devices: deviceList.filter(device => device.status === 'active').length,
-      profiles: profileList.length,
-    }
+    const navigation = await api('GET', '/admin/api/navigation')
+    me = navigation.me
+    counts = navigation.counts
   },
 }
 
@@ -270,7 +265,7 @@ async function route() {
 window.addEventListener('hashchange', () => {
   if (me === null) { rememberReturnHash(); return }
   const nextHash = location.hash
-  const staying = dirtyScope !== '' && nextHash.startsWith(dirtyScope)
+  const staying = sameDirtyScope(dirtyScope, nextHash)
   const proceed = () => {
     closeAllDialogs()
     const samePage = nextHash.split('/').slice(0, 3).join('/') === lastHash.split('/').slice(0, 3).join('/')
@@ -326,7 +321,7 @@ async function login(prefetchedInfo) {
     } else if (info === null) {
       items.push(h('a', { class: 'btn wide' + (primary ? ' primary' : ''), href: '/admin/login' }, t('使用企业账号登录')))
     } else if (ssoMethods.length === 0) {
-      items.push(h('div', { class: 'login-note' }, t('暂未配置企业登录方式，请先初始化后在「企业 IM 与登录」中接入飞书、钉钉、企业微信或 OIDC。')))
+      items.push(h('div', { class: 'login-note' }, t('尚未配置企业登录方式。完成初始化后，可在「成员与组织 → 登录与通讯录」中接入飞书、钉钉、企业微信或 OIDC')))
     }
     return h('div', { class: 'login-methods' }, items)
   }
@@ -335,10 +330,10 @@ async function login(prefetchedInfo) {
     const error = h('div', { class: 'error', role: 'alert' })
     const token = h('input', {
       type: 'password', autocomplete: 'off', id: 'bootstrap-token',
-      placeholder: t('粘贴部署时生成的初始令牌'),
+      placeholder: t('粘贴部署时配置的初始令牌'),
       oninput: () => { setFieldError(token, error, '') },
     })
-    const submitBtn = button(primary ? t('登录并开始初始化') : t('用令牌登录'), { type: 'submit', kind: primary ? 'primary wide' : 'wide' })
+    const submitBtn = button(primary ? t('登录并开始初始化') : t('使用令牌登录'), { type: 'submit', kind: primary ? 'primary wide' : 'wide' })
     const submit = async (event) => {
       event.preventDefault()
       const value = token.value.trim()
@@ -355,9 +350,9 @@ async function login(prefetchedInfo) {
         location.reload()
       } catch (failure) {
         setFieldError(token, error, failure.code === 'bootstrap_closed'
-          ? t('已有管理员通过企业账号登录，初始令牌已失效，请改用企业账号登录')
+          ? t('已有管理员使用企业账号登录，初始令牌已失效，请改用企业账号登录')
           : failure.status === 401
-            ? t('令牌不正确，请核对服务端配置中的 DSH_BOOTSTRAP_TOKEN')
+            ? t('初始令牌不正确，请核对服务端环境变量 DSH_BOOTSTRAP_TOKEN')
             : failure.message)
         token.focus()
       } finally {
@@ -367,10 +362,10 @@ async function login(prefetchedInfo) {
     }
     const help = h('span', {},
       primary
-        ? t('来自服务端部署配置的 DSH_BOOTSTRAP_TOKEN，创建正式管理员并登录后自动失效。')
-        : t('来自服务端部署配置的 DSH_BOOTSTRAP_TOKEN。'),
+        ? t('取自服务端环境变量 DSH_BOOTSTRAP_TOKEN，正式管理员首次登录后自动失效')
+        : t('取自服务端环境变量 DSH_BOOTSTRAP_TOKEN'),
       ' ',
-      h('a', { href: DOCS_ENTERPRISE_URL(), target: '_blank', rel: 'noreferrer' }, t('查看获取方式 ↗')))
+      h('a', { href: DOCS_ENTERPRISE_URL(), target: '_blank', rel: 'noreferrer' }, t('如何获取 ↗')))
     return {
       input: token,
       node: h('form', { onsubmit: submit },
@@ -381,7 +376,7 @@ async function login(prefetchedInfo) {
   }
 
   const subtitle = needsInitialSetup
-    ? t('使用初始管理员令牌登录控制台')
+    ? t('使用初始令牌完成控制台初始化')
     : t('管理员与审计员登录')
 
   const body = []
@@ -392,12 +387,12 @@ async function login(prefetchedInfo) {
     body.push(
       form.node,
       h('details', {},
-        h('summary', {}, t('已有管理员账号？使用其他方式登录')),
+        h('summary', {}, t('已有管理员账号？切换登录方式')),
         buildSignInMethods(false)),
     )
   } else {
     if (missingBootstrap) {
-      body.push(callout('warn', t('尚未创建管理员账号，且服务端未配置初始令牌（DSH_BOOTSTRAP_TOKEN），请配置后重启服务端')))
+      body.push(callout('warn', t('尚未创建管理员，且服务端未配置 DSH_BOOTSTRAP_TOKEN。请配置后重启服务端')))
     }
     body.push(buildSignInMethods(!missingBootstrap))
     if (setupOpen) {
@@ -405,7 +400,7 @@ async function login(prefetchedInfo) {
       body.push(
         h('p', { class: 'login-hint' }, t('管理员首次通过上方方式登录后，初始令牌将自动失效')),
         h('details', {},
-          h('summary', {}, t('使用初始管理员令牌（应急）')),
+          h('summary', {}, t('使用初始令牌登录')),
           form.node),
       )
     }
@@ -423,7 +418,7 @@ document.title = t('DSH Desktop Pro 控制台')
 setUnauthorizedHandler(() => {
   if (me === null) return
   me = null
-  toast(t('登录已过期，请重新登录。'), 'bad')
+  toast(t('登录状态已过期，请重新登录'), 'bad')
   void login()
 })
 let initialBootstrap = null

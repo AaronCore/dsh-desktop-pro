@@ -613,10 +613,26 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   // ---------- admin API ----------
 
-  router.get('/admin/api/me', async (ctx) => {
-    const me = await admin(ctx, false)
+  async function adminMe(me: Admin) {
     const tenant = await store.tenant()
-    sendJson(ctx.res, 200, { ...me, serverVersion: SERVER_VERSION, protocolVersion: PROTOCOL_VERSION, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision, allowPersonal: tenant.allow_personal !== 0 }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, mcpGatewayUrl: config.publicUrl + MCP_PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) })
+    return { ...me, serverVersion: SERVER_VERSION, protocolVersion: PROTOCOL_VERSION, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision, allowPersonal: tenant.allow_personal !== 0 }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, mcpGatewayUrl: config.publicUrl + MCP_PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) }
+  }
+
+  router.get('/admin/api/me', async (ctx) => {
+    sendJson(ctx.res, 200, await adminMe(await admin(ctx, false)))
+  })
+
+  /** One small shell payload: identity plus navigation counts, without downloading member/device/profile rows. */
+  router.get('/admin/api/navigation', async (ctx) => {
+    const current = await admin(ctx, false)
+    const count = async (sql: string): Promise<number> => Number((await db.get<{ n: number }>(sql, [store.tenantId]))?.n ?? 0)
+    const [payload, members, devices, profiles] = await Promise.all([
+      adminMe(current),
+      count("SELECT COUNT(*) AS n FROM users WHERE tenant_id = $1 AND status = 'active'"),
+      count("SELECT COUNT(*) AS n FROM devices WHERE tenant_id = $1 AND status = 'active'"),
+      count('SELECT COUNT(*) AS n FROM profiles WHERE tenant_id = $1 AND archived_at IS NULL'),
+    ])
+    sendJson(ctx.res, 200, { me: payload, counts: { members, devices, profiles } })
   })
   router.patch('/admin/api/organization', async (ctx) => {
     const me = await admin(ctx)
@@ -1261,10 +1277,21 @@ export async function createApp(options: AppOptions): Promise<App> {
     await admin(ctx, false)
     sendJson(ctx.res, 200, await metering.summary(await usageFilter(ctx)))
   })
+  function usageCursor(url: URL): { at: number; id: string } | undefined {
+    const raw = url.searchParams.get('cursor') ?? ''
+    const separator = raw.indexOf(':')
+    if (separator <= 0) return undefined
+    const at = Number(raw.slice(0, separator))
+    const id = raw.slice(separator + 1)
+    return Number.isFinite(at) && at > 0 && /^[A-Za-z0-9_-]{1,100}$/.test(id) ? { at, id } : undefined
+  }
+  function legacyBefore(url: URL): number | undefined {
+    const before = Number(url.searchParams.get('before') ?? '')
+    return Number.isFinite(before) && before > 0 ? before : undefined
+  }
   router.get('/admin/api/usage/requests', async (ctx) => {
     await admin(ctx, false)
-    const before = Number(ctx.url.searchParams.get('before') ?? '')
-    sendJson(ctx.res, 200, await metering.requests(await usageFilter(ctx), Number(ctx.url.searchParams.get('limit') ?? 50) || 50, Number.isFinite(before) && before > 0 ? before : undefined))
+    sendJson(ctx.res, 200, await metering.requests(await usageFilter(ctx), Number(ctx.url.searchParams.get('limit') ?? 50) || 50, legacyBefore(ctx.url), usageCursor(ctx.url)))
   })
   async function mcpUsageFilter(ctx: Context): Promise<Parameters<Metering['mcpSummary']>[0]> {
     const query = ctx.url.searchParams
@@ -1285,8 +1312,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
   router.get('/admin/api/usage/mcp/requests', async (ctx) => {
     await admin(ctx, false)
-    const before = Number(ctx.url.searchParams.get('before') ?? '')
-    sendJson(ctx.res, 200, await metering.mcpRequests(await mcpUsageFilter(ctx), Number(ctx.url.searchParams.get('limit') ?? 50) || 50, Number.isFinite(before) && before > 0 ? before : undefined))
+    sendJson(ctx.res, 200, await metering.mcpRequests(await mcpUsageFilter(ctx), Number(ctx.url.searchParams.get('limit') ?? 50) || 50, legacyBefore(ctx.url), usageCursor(ctx.url)))
   })
   router.get('/admin/api/usage/mcp/export', async (ctx) => {
     const me = await admin(ctx, false)

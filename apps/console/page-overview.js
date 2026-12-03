@@ -36,7 +36,7 @@ function createFirstAdminDialog(ctx) {
         if (setFieldError(email, emailError, !EMAIL_RE.test(trimmedEmail) ? t('请填写正确的邮箱地址，例如 name@example.com') : '')) firstInvalid ??= email
         if (firstInvalid) { firstInvalid.focus(); return }
         await api('POST', '/admin/api/users', { name: trimmedName, email: trimmedEmail, role: 'admin' })
-        toast(tf('已新建管理员 {name}，请退出并改用企业账号登录控制台', { name: trimmedName }))
+        toast(tf('已新建管理员「{name}」，请退出并改用企业账号登录', { name: trimmedName }))
         close(true)
         ctx.refresh()
       }) })
@@ -46,7 +46,7 @@ function createFirstAdminDialog(ctx) {
       return {
         body: [
           field(t('姓名'), name, null, nameError),
-          field(t('邮箱'), email, t('需与后续登录控制台的企业邮箱一致'), emailError),
+          field(t('邮箱'), email, t('须与后续登录控制台的企业邮箱一致'), emailError),
         ],
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }
@@ -124,7 +124,7 @@ function miniTrendChart(summary, today) {
   const totalCost = values.reduce((sum, v) => sum + v, 0)
   const totalReqs = days.reduce((sum, day) => sum + (byDay.get(day)?.requests ?? 0), 0)
   if (totalReqs === 0) {
-    return empty({ iconName: 'chart', title: t('近 14 天暂无网关请求'), text: t('员工通过内置网关发起对话后，每日趋势会展示在这里') })
+    return empty({ iconName: 'chart', title: t('近 14 天暂无请求'), text: t('员工通过模型网关发起对话后，每日趋势将显示在此') })
   }
   const useCost = totalCost > 0
   const pick = (row) => (row === undefined ? 0 : useCost ? row.costMicros : row.requests)
@@ -215,23 +215,23 @@ export async function render(ctx) {
       h('div', { class: 'bootstrap-banner-text' },
         h('div', { class: 'bootstrap-banner-title' }, t('当前使用初始令牌登录'), badge(t('临时会话'), 'warn plain')),
         h('div', { class: 'bootstrap-banner-sub' }, hasRealSso
-          ? t('新建正式管理员并用企业账号登录后，初始令牌将自动失效')
-          : t('新建管理员或接入企业 IM 后，改用正式账号登录即可关闭初始令牌'))),
+          ? t('新建正式管理员并改用企业账号登录后，初始令牌将自动失效')
+          : t('新建正式管理员或接入企业通讯录后，改用正式账号登录即可停用初始令牌'))),
       h('div', { class: 'bootstrap-banner-actions' },
         button(t('新建管理员'), { kind: 'small primary', iconName: 'plus', onclick: () => createFirstAdminDialog(ctx) }),
-        !hasRealSso && h('a', { class: 'btn small', href: '#/identity' }, t('接入企业 IM / SSO'))))
+        !hasRealSso && h('a', { class: 'btn small', href: '#/identity' }, t('配置登录与通讯录'))))
     : h('div', { class: 'bootstrap-banner' },
       h('div', { class: 'bootstrap-banner-text' },
         h('div', { class: 'bootstrap-banner-title' }, activeAdmins.length === 1
-          ? tf('已新建管理员 {name}，请切换正式账号登录', { name: activeAdmins[0].name })
+          ? tf('已新建管理员「{name}」，请切换正式账号登录', { name: activeAdmins[0].name })
           : tf('已有 {n} 位管理员，请切换正式账号登录', { n: activeAdmins.length }), badge(t('待切换'), 'plain')),
         h('div', { class: 'bootstrap-banner-sub' }, t('使用正式管理员账号登录后，初始令牌将永久失效'))),
       h('div', { class: 'bootstrap-banner-actions' },
-        button(hasRealSso ? t('退出并切换企业账号') : t('退出并切换管理员'), { kind: 'small primary', iconName: 'logout', onclick: (event) => busy(event.currentTarget, () => ctx.signOut()) }))))
+        button(t('退出并切换账号'), { kind: 'small primary', iconName: 'logout', onclick: (event) => busy(event.currentTarget, () => ctx.signOut()) }))))
 
   const steps = [
-    ...isDirect ? [{ done: catalog.models.length > 0, label: t('配置模型上游与模型'), href: '#/models' }] : [],
-    { done: profiles.length > 0 && bindings.length > 0, label: t('创建并分配场景包'), href: profiles.length === 1 && bindings.length === 0 ? '#/profiles/' + profiles[0].id + '/assign' : '#/profiles' },
+    ...isDirect ? [{ done: catalog.models.length > 0, label: t('添加模型服务商与模型'), href: '#/models' }] : [],
+    { done: profiles.length > 0 && bindings.length > 0, label: t('新建并分配场景包'), href: profiles.length === 1 && bindings.length === 0 ? '#/profiles/' + profiles[0].id + '/assign' : '#/profiles' },
     { done: activeUsers.length > 0, label: t('添加成员或接入企业通讯录'), href: '#/members' },
     { done: devices.length > 0, label: t('邀请员工接入设备'), href: '#/distribution' },
   ]
@@ -252,7 +252,7 @@ export async function render(ctx) {
   for (const device of attentionDevices.slice(0, 3)) {
     issues.push({
       tone: 'bad',
-      title: tf('{user} 的 {host} 应用配置失败', { user: device.user_name ?? device.user_id, host: device.hostname || t('设备') }),
+      title: tf('{user} 的「{host}」配置应用失败', { user: device.user_name ?? device.user_id, host: device.hostname || t('设备') }),
       sub: (device.applied_problems ?? []).join('；') || t('部分配置未生效'),
       href: '#/devices?state=attention',
       actionLabel: t('查看设备'),
@@ -264,14 +264,14 @@ export async function render(ctx) {
       tone: 'bad',
       title: tf('另有 {n} 台设备配置异常', { n: attentionDevices.length - 3 }),
       href: '#/devices?state=attention',
-      actionLabel: t('全部异常设备'),
+      actionLabel: t('查看全部'),
     })
   }
   if (lastSync && (lastSync.status === 'blocked' || lastSync.status === 'failed')) {
     issues.push({
       tone: lastSync.status === 'failed' ? 'bad' : 'warn',
-      title: lastSync.status === 'blocked' ? t('企业通讯录同步被安全拦截') : t('企业通讯录同步失败'),
-      sub: lastSync.status === 'blocked' ? t('停用人数超过安全上限，请预览变更后确认') : (lastSync.error || t('请检查企业 IM 权限与网络连接')),
+      title: lastSync.status === 'blocked' ? t('通讯录同步已暂停') : t('通讯录同步失败'),
+      sub: lastSync.status === 'blocked' ? t('本次将停用过多成员，请预览变更后确认') : (lastSync.error || t('请检查应用权限与网络连接')),
       href: '#/identity',
       actionLabel: t('前往处理'),
       time: relative(lastSync.startedAt),
@@ -280,17 +280,17 @@ export async function render(ctx) {
   if (quotaAlerts.length > 0) {
     issues.push({
       tone: 'warn',
-      title: tf('{n} 项额度接近或已达上限', { n: quotaAlerts.length }),
-      sub: t('用量已达到 80% 及以上，可能影响员工继续使用模型'),
+      title: tf('{n} 项额度接近或达到上限', { n: quotaAlerts.length }),
+      sub: t('用量已达 80% 及以上，超限后将按规则拦截或切换备用模型'),
       href: '#/quotas',
-      actionLabel: t('查看预警'),
+      actionLabel: t('查看额度'),
     })
   }
   if (unassignedActive > 0 && profiles.length > 0) {
     issues.push({
       tone: 'warn',
-      title: tf('{n} 位在职成员尚未分配场景包', { n: unassignedActive }),
-      sub: t('未分配场景包的成员登录后不会自动获得公司模型与工具策略'),
+      title: tf('{n} 位在职成员未分配场景包', { n: unassignedActive }),
+      sub: t('登录后将无法自动获取公司模型与工具策略'),
       href: '#/profiles',
       actionLabel: t('去分配'),
     })
@@ -298,8 +298,8 @@ export async function render(ctx) {
   if (isDirect && unpricedEnabled.length > 0 && (hasCostQuota || (usage?.totals?.unpriced ?? 0) > 0)) {
     issues.push({
       tone: 'warn',
-      title: tf('{n} 个已启用模型尚未设置单价', { n: unpricedEnabled.length }),
-      sub: t('未定价模型的调用不会计入费用统计和费用额度'),
+      title: tf('{n} 个已启用模型未设置单价', { n: unpricedEnabled.length }),
+      sub: t('这些模型的调用不会计入费用统计与费用额度'),
       href: '#/models',
       actionLabel: t('设置单价'),
     })
@@ -307,15 +307,15 @@ export async function render(ctx) {
   if (deviceCounts.personal > 0) {
     issues.push({
       tone: '',
-      title: tf('{n} 台已注册设备当前处于个人模式', { n: deviceCounts.personal }),
-      sub: t('个人模式下客户端不会应用组织下发的模型与策略'),
+      title: tf('{n} 台设备正处于个人模式', { n: deviceCounts.personal }),
+      sub: t('个人模式下不会应用组织配置的模型与策略'),
       href: '#/devices?state=personal',
       actionLabel: t('查看设备'),
     })
   }
 
   const actionCenter = issues.length > 0 && panel({
-    title: t('需要处理'),
+    title: t('待处理事项'),
     actions: [badge(tf('{n} 项', { n: issues.length }), 'warn')],
     flush: true,
     body: h('ul', { class: 'feed' }, issues.map(item => h('li', {},
@@ -335,15 +335,15 @@ export async function render(ctx) {
 
   const deliveryKpi = enterpriseTotal > 0
     ? kpi(
-      t('配置生效率'),
+      t('配置同步率'),
       percent(deviceCounts.current, enterpriseTotal),
-      tf('{n} / {total} 台企业设备已生效', { n: deviceCounts.current, total: enterpriseTotal }) + (deviceCounts.personal > 0 ? tf('，另有 {p} 台个人模式', { p: deviceCounts.personal }) : ''),
+      tf('{n} / {total} 台设备已同步', { n: deviceCounts.current, total: enterpriseTotal }) + (deviceCounts.personal > 0 ? tf('，另有 {p} 台处于个人模式', { p: deviceCounts.personal }) : ''),
       deviceCounts.attention > 0 ? '#/devices?state=attention' : '#/devices',
       deviceCounts.attention > 0,
     )
     : deviceCounts.personal > 0
-      ? kpi(t('配置生效率'), t('未受管'), tf('{n} 台设备处于个人模式', { n: deviceCounts.personal }), '#/devices?state=personal')
-      : kpi(t('配置生效率'), '—', t('尚未接入企业设备'), '#/distribution')
+      ? kpi(t('配置同步率'), t('仅个人模式'), tf('{n} 台设备处于个人模式', { n: deviceCounts.personal }), '#/devices?state=personal')
+      : kpi(t('配置同步率'), '—', t('尚未接入企业设备'), '#/distribution')
 
   const adoptionKpi = usage
     ? kpi(
@@ -379,17 +379,17 @@ export async function render(ctx) {
   const safetyKpi = usage
     ? kpi(
       t('30 天异常与拦截'),
-      usageIssues > 0 ? tf('{n} 次', { n: full(usageIssues) }) : t('全部正常'),
+      usageIssues > 0 ? tf('{n} 次', { n: full(usageIssues) }) : t('无异常'),
       usageIssues > 0
         ? tf('失败 {e} 次，拦截 {r} 次', { e: full(usage.totals.errors), r: full(usage.totals.refused) })
-        : t('无失败或策略拦截'),
+        : t('无请求失败或拦截'),
       usageIssues > 0 ? '#/usage?status=error' : '#/usage',
       usageIssues > 0,
     )
     : kpi(
       t('场景包覆盖'),
       activeUsers.length > 0 ? tf('{n} / {total} 人', { n: full(coveredActive), total: full(activeUsers.length) }) : '—',
-      unassignedActive > 0 ? tf('{n} 人尚未分配', { n: full(unassignedActive) }) : t('在职成员已全部覆盖'),
+      unassignedActive > 0 ? tf('{n} 人尚未分配', { n: full(unassignedActive) }) : t('已覆盖全部在职成员'),
       '#/profiles',
       unassignedActive > 0,
     )
@@ -402,7 +402,7 @@ export async function render(ctx) {
     h('span', { class: 'stat-end' }, h('span', { class: 'value' }, value), icon('chevron'))))
 
   const capabilityPanel = panel({
-    title: t('工作区能力'),
+    title: t('工作区资源'),
     flush: true,
     body: h('ul', { class: 'stat-list' }, [
       statRow(t('场景包覆盖'), activeUsers.length > 0 ? tf('{n} / {total} 人', { n: full(coveredActive), total: full(activeUsers.length) }) : tf('{n} 个', { n: full(profiles.length) }), '#/profiles'),

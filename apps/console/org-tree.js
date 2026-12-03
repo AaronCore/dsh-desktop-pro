@@ -72,8 +72,8 @@ export function buildOrgTree(departments = [], users = [], { onlyActive = false 
     const out = new Set()
     if (!deptId || !deptById.has(deptId)) return out
     const queue = [deptId]
-    while (queue.length > 0) {
-      const id = queue.shift()
+    for (let index = 0; index < queue.length; index += 1) {
+      const id = queue[index]
       if (out.has(id)) continue
       out.add(id)
       for (const child of childrenByParent.get(id) ?? []) {
@@ -146,7 +146,7 @@ export function orgTreePicker({
   allowDepartment = true,
   allowUser = true,
   allowNone = false,
-  noneLabel = t('不属于任何部门'),
+  noneLabel = t('未分配部门'),
   selected = [],
   extraSelected = [],
   showSelectedPane = false,
@@ -576,7 +576,7 @@ export function orgTreePicker({
   }
   render()
 
-  const searchPlaceholderText = searchPlaceholder ?? (allowUser ? t('搜索部门或成员姓名、邮箱') : t('搜索部门名称'))
+  const searchPlaceholderText = searchPlaceholder ?? (allowUser ? t('搜索部门、成员姓名或邮箱') : t('搜索部门名称'))
   const searchNode = h('div', { class: 'org-picker-search' },
     searchBox(searchPlaceholderText, (value) => { query = value; renderTree() }))
 
@@ -711,13 +711,14 @@ export function orgTreePopover({ orgName, departments, users, value, onSelect })
       const onKey = (event) => {
         if (event.key === 'Escape') close(true)
       }
+      const onResize = () => close(false)
       document.addEventListener('pointerdown', onOutside, true)
       document.addEventListener('keydown', onKey)
-      window.addEventListener('resize', close)
+      window.addEventListener('resize', onResize)
       cleanup = () => {
         document.removeEventListener('pointerdown', onOutside, true)
         document.removeEventListener('keydown', onKey)
-        window.removeEventListener('resize', close)
+        window.removeEventListener('resize', onResize)
       }
     },
   }, icon(leadIcon), h('span', { class: 'org-filter-label' }, currentLabel))
