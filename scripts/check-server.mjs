@@ -265,6 +265,7 @@ try {
   await session.reportStatus({ revision: state.revision, result: 'partial', problems: ['could not install dsh-im@1.2.3'], clientVersion: '1.0.0', appliedAt: new Date().toISOString() })
   const device = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === session.deviceId())
   assert.deepEqual([device.applied_revision, device.applied_result, device.applied_problems[0]], [state.revision, 'partial', 'could not install dsh-im@1.2.3'])
+  assert.deepEqual(device.profiles, [{ id: company.id, name: 'Company', version: 1 }, { id: financeProfile.id, name: 'Finance', version: 1 }], 'FIX-032: devices endpoint includes active profile versions')
   await session.sendAudit([{ at: new Date().toISOString(), action: 'tool.denied', target: 'bash' }])
   console.log('✓ status reports and client audit events reach the console')
 

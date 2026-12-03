@@ -1978,4 +1978,7 @@ export const EN = {
   '目标 MCP 服务不存在。': 'The target MCP server does not exist.',
   'MCP 额度仅支持按调用次数统计。': 'MCP quotas only support call-count limits.',
   'MCP 额度仅支持超限拦截。': 'MCP quotas only support blocking when exceeded.',
+  '配置修订': 'Config revision',
+  '生效场景包': 'Active profiles',
+  'r{applied}（组织最新 r{current}）': 'r{applied} (org latest r{current})',
 }

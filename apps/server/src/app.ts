@@ -734,11 +734,22 @@ export async function createApp(options: AppOptions): Promise<App> {
       "SELECT id, user_id, protocol, applied_fingerprint FROM devices WHERE tenant_id = $1 AND status = 'active'", [store.tenantId])
     const expected = await composer.expected(fingerprints)
     const inSync = new Map(fingerprints.map(row => [row.id, row.applied_fingerprint !== null && row.applied_fingerprint === expected.get(row.id)]))
+    const [users, allProfiles] = await Promise.all([store.users(), store.profiles()])
+    const userById = new Map(users.map(u => [u.id, u]))
+    const profileNameById = new Map(allProfiles.map(p => [p.id, p.name]))
+    const profilesByUser = new Map<string, Array<{ id: string; name: string; version: number }>>()
+    for (const userId of new Set(rows.map(r => String(r['user_id'] ?? '')).filter(Boolean))) {
+      const person = userById.get(userId)
+      if (!person) continue
+      const resolved = await store.profilesFor(person)
+      profilesByUser.set(userId, resolved.map(p => ({ id: p.id, name: profileNameById.get(p.id) ?? p.id, version: p.version })))
+    }
     sendJson(ctx.res, 200, rows.map(row => ({
       ...row,
       applied_problems: typeof row['applied_problems'] === 'string' ? JSON.parse(row['applied_problems']) as unknown : [],
       // Whether the device holds what its person should have now: per device, not the organisation-wide revision.
       in_sync: inSync.get(String(row['id'])) === true,
+      profiles: typeof row['user_id'] === 'string' ? (profilesByUser.get(row['user_id']) ?? []) : [],
     })))
   })
   router.post('/admin/api/devices/:id/revoke', async (ctx) => {

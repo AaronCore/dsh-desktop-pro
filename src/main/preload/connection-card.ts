@@ -714,7 +714,7 @@ export function injectEnhance(panel: Element): void {
     entSignOutEl.hidden = ent.mode !== 'server'
     const facts: Array<[string, string]> = []
     if (ent.user !== undefined) facts.push(['账号', ent.user])
-    if (ent.revision !== undefined) facts.push(['配置版本', 'r' + String(ent.revision)])
+    if (ent.revision !== undefined) facts.push(['配置修订', 'r' + String(ent.revision)])
     if (ent.mode === 'server') {
       const minutes = ent.lastCheckedAt === undefined ? undefined : Math.round((Date.now() - ent.lastCheckedAt) / 60000)
       facts.push(['上次同步', minutes === undefined ? '等待首次同步' : minutes < 1 ? '刚刚' : minutes < 60 ? String(minutes) + ' 分钟前' : String(Math.round(minutes / 60)) + ' 小时前'])
