@@ -6,6 +6,7 @@ import { full } from './format.js'
 import { badge, busy, button, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, setFieldError, timeCell, toast } from './ui.js'
 
 export const DISTRIBUTION = {
+  profile: { label: t('仅场景包下发'), help: t('作为中央仓库保存，仅对引用了该 Skill 的场景包生效，修改后自动联动更新') },
   everyone: { label: t('所有人'), help: t('每位员工的电脑自动安装，员工不可移除') },
   optional: { label: t('员工自选'), help: t('员工在客户端「设置 → 公司 Skill」中按需安装') },
 }
@@ -21,16 +22,13 @@ function starter(id, title) {
 function pushSkillToProfile(ctx, skill) {
   return addResourceToProfileDialog(ctx, {
     title: tf('将 Skill「{name}」加入场景包', { name: skill.title }),
-    summary: t('按部门或岗位定向强制下发此 Skill（含附带参考文件）；若希望所有员工自动安装，直接设为「所有人」即可。'),
+    summary: t('按部门或岗位定向强制下发此 Skill（含附带参考文件），后续在 Skill 库修改会自动同步；若希望所有员工自动安装，直接设为「所有人」即可。'),
     note: 'add skill ' + skill.id,
-    alreadyIn: spec => (spec.skills ?? []).some(item => item.name === skill.id),
-    apply: async spec => {
-      const detail = typeof skill.files === 'object' && !Array.isArray(skill.files)
-        ? skill
-        : await api('GET', '/admin/api/skills/' + encodeURIComponent(skill.id))
-      spec.skills = [...(spec.skills ?? []).filter(item => item.name !== skill.id), { name: skill.id, files: detail.files }]
+    alreadyIn: spec => (spec.skillLibrary ?? []).includes(skill.id) || (spec.skills ?? []).some(item => item.name === skill.id),
+    apply: spec => {
+      spec.skillLibrary = [...new Set([...(spec.skillLibrary ?? []), skill.id])]
     },
-    createExtra: { summary: tf('将自动包含 Skill「{name}」', { name: skill.title }) },
+    createExtra: { summary: tf('将自动引用 Skill「{name}」', { name: skill.title }), apply: spec => { spec.skillLibrary = [skill.id] } },
   })
 }
 
@@ -39,9 +37,13 @@ export async function renderList(ctx) {
   const writable = ctx.canWrite()
   const usedIn = new Map()
   for (const profile of profiles) {
-    for (const skill of profile.spec?.skills ?? []) {
-      if (!usedIn.has(skill.name)) usedIn.set(skill.name, [])
-      usedIn.get(skill.name).push(profile)
+    const ids = new Set([
+      ...(profile.spec?.skillLibrary ?? []),
+      ...(profile.spec?.skills ?? []).map(skill => skill.name),
+    ])
+    for (const skillId of ids) {
+      if (!usedIn.has(skillId)) usedIn.set(skillId, [])
+      usedIn.get(skillId).push(profile)
     }
   }
 
@@ -58,7 +60,7 @@ export async function renderList(ctx) {
         subtitle: h('span', { class: 'mono' }, skill.id),
         description: skill.description,
         meta: [
-          { label: t('已安装'), value: skill.distribution === 'everyone' ? t('全员') : tf('{n} 人', { n: full(skill.subscribers) }) },
+          { label: t('已安装'), value: skill.distribution === 'everyone' ? t('全员') : skill.distribution === 'profile' ? t('按场景包') : tf('{n} 人', { n: full(skill.subscribers) }) },
           { label: t('文件'), value: tf('{n} 个', { n: full(skill.files.length) }) },
           { label: t('场景包'), value: (usedIn.get(skill.id)?.length ?? 0) === 0
             ? '—'
@@ -102,7 +104,11 @@ export async function renderDetail(ctx, rawId) {
     const saved = await api('PUT', '/admin/api/skills/' + encodeURIComponent(target), { title: draft.title.trim(), description: draft.description, distribution: draft.distribution, files: draft.files })
     ctx.setDirty(false)
     toast(creating
-      ? draft.distribution === 'everyone' ? t('已新建 Skill，在线员工电脑几秒内同步') : t('已新建 Skill，员工可在客户端「设置 → 公司 Skill」中安装')
+      ? draft.distribution === 'everyone'
+        ? t('已新建 Skill，在线员工电脑几秒内同步')
+        : draft.distribution === 'profile'
+          ? t('已新建 Skill，可在「加入场景包」或场景包扩展页引用下发')
+          : t('已新建 Skill，员工可在客户端「设置 → 公司 Skill」中安装')
       : tf('已保存，当前版本 v{n}', { n: saved.version }))
     if (creating) location.hash = '#/skills/' + encodeURIComponent(saved.id)
     else ctx.refresh()
@@ -110,8 +116,8 @@ export async function renderDetail(ctx, rawId) {
   const remove = () => busy(null, async () => {
     const copies = (await api('GET', '/admin/api/profiles')).filter(profile => (profile.spec?.skills ?? []).some(item => item.name === skill.id))
     const text = copies.length > 0
-      ? tf('删除后，以下场景包中的内嵌副本仍会继续下发，请按需单独移除：{profiles}', { profiles: copies.map(profile => profile.name).join('、') })
-      : t('删除后，员工电脑在下次同步时移除该 Skill')
+      ? tf('删除后，已通过 Skill 库引用的场景包会自动停止下发；以下场景包中的历史内嵌副本仍会继续下发，请按需单独移除：{profiles}', { profiles: copies.map(profile => profile.name).join('、') })
+      : t('删除后，员工电脑及通过 Skill 库引用的场景包将在下次同步时移除该 Skill')
     if (!await confirmAction({ title: tf('删除 Skill {name}', { name: skill.title }), text, confirmLabel: t('删除') })) return
     await api('DELETE', '/admin/api/skills/' + encodeURIComponent(skill.id))
     ctx.setDirty(false)

@@ -224,6 +224,27 @@ try {
   await admin('DELETE', '/admin/api/skills/contract-review')
   assert.deepEqual((await session.listSkills()).map(skill => skill.id), ['weekly'])
   assert.deepEqual((await session.fetchDesiredState()).skills.map(skill => skill.name), ['weekly'], 'a deleted skill leaves every document')
+
+  // ---- FIX-014: profile-scoped skills via skillLibrary reference (live updates & deletions) ----
+  const profileSkillRes = await admin('PUT', '/admin/api/skills/team-guide', {
+    title: 'Team guide', distribution: 'profile', files: { 'SKILL.md': '# Guide v1\n' },
+  })
+  assert.equal(profileSkillRes.status, 200, 'FIX-014: skill library accepts distribution=profile')
+  assert.equal((await session.listSkills()).some(s => s.id === 'team-guide'), false, 'profile-scoped skill is hidden from employee self-service list')
+  await assert.rejects(session.setSkill('team-guide', true), /HTTP 409/, 'profile-scoped skill cannot be self-subscribed')
+  assert.equal((await bob.fetchDesiredState()).skills.some(s => s.name === 'team-guide'), false, 'unbound employee does not receive profile skill')
+  const libProfile = (await admin('POST', '/admin/api/profiles', { name: 'SkillLib', spec: { skillLibrary: ['team-guide'] } })).body
+  const libBinding = (await admin('POST', '/admin/api/bindings', { profileId: libProfile.id, targetType: 'user', targetId: alice.id })).body
+  state = await session.fetchDesiredState()
+  assert.equal(state.skills.find(s => s.name === 'team-guide')?.files['SKILL.md'], '# Guide v1\n', 'FIX-014: bound user gets live skillLibrary content')
+  await admin('PUT', '/admin/api/skills/team-guide', { title: 'Team guide', distribution: 'profile', files: { 'SKILL.md': '# Guide v2\n' } })
+  state = await session.fetchDesiredState()
+  assert.equal(state.skills.find(s => s.name === 'team-guide')?.files['SKILL.md'], '# Guide v2\n', 'FIX-014: updating library skill propagates without re-saving profile')
+  await admin('DELETE', '/admin/api/skills/team-guide')
+  state = await session.fetchDesiredState()
+  assert.equal(state.skills.some(s => s.name === 'team-guide'), false, 'FIX-014: deleting library skill removes it from profile-bound devices')
+  await admin('DELETE', '/admin/api/bindings/' + libBinding.id)
+
   console.log('✓ the skill library delivers skills for everyone, and optional ones each person installs')
 
   // ---- people leaving, and the audit trail ----

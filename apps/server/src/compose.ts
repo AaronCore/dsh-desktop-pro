@@ -21,7 +21,7 @@
 
 import {
   canonicalJson, DESIRED_STATE_SCHEMA, DESIRED_STATE_VERSION, mergeProfiles, signDocument, validateDesiredState,
-  type DesiredState, type ManagedMcpServer, type ProfileSpec, type SignedDocument,
+  type DesiredState, type ManagedMcpServer, type ManagedSkill, type ProfileSpec, type SignedDocument,
 } from '@dsh-desktop-pro/protocol'
 import type { ServerConfig } from './config.ts'
 import { sha256, type Sealer } from './crypto.ts'
@@ -150,7 +150,7 @@ export function createComposer(
       if (fromMarket.skills.length > 0) base.skills = fromMarket.skills
       if (fromMarket.mcp.length > 0) base.mcp = fromMarket.mcp
     }
-    const merged = mergeProfiles([base, ...layers.map(({ spec: { mcp: inlineMcp, mcpLibrary, ...spec } }) => {
+    const merged = mergeProfiles([base, ...layers.map(({ spec: { mcp: inlineMcp, mcpLibrary, skills: inlineSkills, skillLibrary, ...spec } }) => {
       const mcp: ManagedMcpServer[] = []
       for (const id of mcpLibrary ?? []) {
         const config = fromMarket?.mcpById.get(id)
@@ -163,7 +163,13 @@ export function createComposer(
         const resolved = masked ? fromMarket?.mcpById.get(config.name) : config
         if (resolved !== undefined) mcp.push(resolved)
       }
-      return { ...spec, ...mcp.length > 0 && { mcp } }
+      const skills: ManagedSkill[] = []
+      for (const id of skillLibrary ?? []) {
+        const resolved = fromMarket?.skillsById.get(id)
+        if (resolved !== undefined) skills.push(resolved)
+      }
+      for (const entry of inlineSkills ?? []) skills.push(entry)
+      return { ...spec, ...mcp.length > 0 && { mcp }, ...skills.length > 0 && { skills } }
     })])
     // Managed MCP arrived after protocol 2 clients. Those clients validate the
     // document closed-world and would reject every setting if this optional key

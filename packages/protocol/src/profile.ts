@@ -12,11 +12,12 @@
  * @module @dsh-desktop-pro/protocol/profile
  */
 
-import { DESIRED_STATE_SCHEMA, DESIRED_STATE_VERSION, MCP_NAME, validateDesiredState, type DesiredState } from './desired-state.ts'
+import { DESIRED_STATE_SCHEMA, DESIRED_STATE_VERSION, MCP_NAME, SKILL_NAME, validateDesiredState, type DesiredState } from './desired-state.ts'
 import { array, asResult, string, type Result } from './validation.ts'
 
 export type ProfileSpec = Pick<DesiredState, 'models' | 'plugins' | 'skills' | 'mcp' | 'tools' | 'updates' | 'offline'> & {
   /** Library IDs resolved by the server before composing a device document. */
+  skillLibrary?: string[]
   mcpLibrary?: string[]
 }
 
@@ -25,7 +26,7 @@ const PROFILE_KEYS = ['models', 'plugins', 'skills', 'mcp', 'tools', 'updates', 
 /** Validate an authored profile with the desired-state rules for the same fields. */
 export function validateProfileSpec(value: unknown): Result<ProfileSpec> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return { ok: false, path: '$', reason: 'must be an object' }
-  const { mcpLibrary, ...settings } = value as Record<string, unknown>
+  const { mcpLibrary, skillLibrary, ...settings } = value as Record<string, unknown>
   for (const key of Object.keys(settings)) {
     if (!(PROFILE_KEYS as readonly string[]).includes(key)) return { ok: false, path: '$.' + key, reason: 'is not a profile field' }
   }
@@ -41,6 +42,11 @@ export function validateProfileSpec(value: unknown): Result<ProfileSpec> {
   const spec: ProfileSpec = {}
   for (const key of PROFILE_KEYS) {
     if (checked.value[key] !== undefined) (spec as Record<string, unknown>)[key] = checked.value[key]
+  }
+  if (skillLibrary !== undefined) {
+    const ids = asResult(() => array(skillLibrary, '$.skillLibrary', 200).map((id, i) => string(id, '$.skillLibrary[' + i + ']', { pattern: SKILL_NAME })))
+    if (!ids.ok) return ids
+    spec.skillLibrary = [...new Set(ids.value)]
   }
   if (mcpLibrary !== undefined) {
     const ids = asResult(() => array(mcpLibrary, '$.mcpLibrary', 200).map((id, i) => string(id, '$.mcpLibrary[' + i + ']', { pattern: MCP_NAME })))
@@ -86,6 +92,10 @@ export function mergeProfiles(layers: readonly ProfileSpec[]): ProfileSpec {
       const byName = new Map((merged.skills ?? []).map(skill => [skill.name, skill]))
       for (const skill of layer.skills) byName.set(skill.name, skill)
       merged.skills = [...byName.values()]
+    }
+    if (layer.skillLibrary !== undefined) {
+      const refs = unionInOrder(merged.skillLibrary, layer.skillLibrary)
+      if (refs !== undefined) merged.skillLibrary = refs
     }
     if (layer.mcp !== undefined) {
       const byName = new Map((merged.mcp ?? []).map(server => [server.name, server]))
