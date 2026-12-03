@@ -88,6 +88,7 @@ function describeError(code, status) {
     invalid_metric: t('MCP 额度仅支持按调用次数统计。'),
     invalid_action: t('MCP 额度仅支持超限拦截。'),
     invalid_organization_name: t('请填写 1–120 个字符的组织名称。'),
+    invalid_allow_personal: t('个人模式开关参数无效。'),
     invalid_identity_config: t('请完整填写接入所需的必填凭据。'),
     invalid_oidc_issuer: t('OIDC Issuer 必须使用 https://；仅本机开发 IdP 可使用 http:// 回环地址，且不能带凭据、查询或 fragment。'),
     identity_provider_switch: t('检测到旧通讯录服务商同步的成员或部门。为避免复制整套组织架构，不能直接切换服务商；请先按迁移流程清理或转移旧数据。'),

@@ -164,12 +164,20 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   const retiredNoticePath = join(root, 'retired-notice.json')
   /** Present when the person chose personal mode on an enrolled machine that allows it. */
   const personalChoicePath = join(root, 'personal-mode.json')
-  // Server mode: the enrollment says so before anyone signs in. File mode: the managed file.
-  // Someone who joined by themselves can always step back to personal use.
-  const personalAllowed = joined || (source.kind === 'server' && source.enrollment.allowPersonal === true)
-    || (source.kind === 'file' && source.state.allowPersonal === true)
+  // Server mode: synced DesiredState overrides enrollment default so IT can tighten or relax centrally.
+  function isPersonalAllowed(): boolean {
+    if (source.kind === 'file') return source.state.allowPersonal === true
+    if (source.kind === 'server') {
+      const cached = readCache()
+      if (cached !== undefined && cached.source === 'server' && cached.state.allowPersonal !== undefined) {
+        return cached.state.allowPersonal === true
+      }
+      return joined || source.enrollment.allowPersonal === true
+    }
+    return false
+  }
   // Read once: switching either way restarts the client.
-  const personalChosen = personalAllowed && existsSync(personalChoicePath)
+  const personalChosen = isPersonalAllowed() && existsSync(personalChoicePath)
   let session: ServerSession | undefined
   let problems: string[] = []
   /** The newest revision whose local application finished, and whether it finished cleanly. */
@@ -308,6 +316,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     }
     const changed = cached === undefined || JSON.stringify(cached.state) !== JSON.stringify(state)
     writeCache(state, from)
+    if (state.allowPersonal === false) rmSync(personalChoicePath, { force: true })
     return changed
   }
 
@@ -372,6 +381,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     const current = serverSession()
     if (current === undefined) return { kind: 'ready' }
     const organization = source.enrollment.organization.name
+    const personalAllowed = isPersonalAllowed()
     const gate = { organization, server: source.enrollment.server, personalAllowed }
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!current.isSignedIn()) {
@@ -417,7 +427,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
           kind: 'blocked',
           title: zh('无法连接企业服务', 'Cannot reach the organisation server'),
           reason: explainSyncFailure(error),
-          personalAllowed,
+          personalAllowed: isPersonalAllowed(),
         }
       }
     }
@@ -551,7 +561,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
           onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: error.message })
         } else if (error instanceof SessionError && error.kind === 'sign-in-required') {
           writeRetiredNotice(error.message, 'sign-in-required')
-          onRetired({ kind: 'sign-in', organization: source.enrollment.organization.name, server: source.enrollment.server, personalAllowed, reason: error.message, reasonKind: 'sign-in-required' })
+          onRetired({ kind: 'sign-in', organization: source.enrollment.organization.name, server: source.enrollment.server, personalAllowed: isPersonalAllowed(), reason: error.message, reasonKind: 'sign-in-required' })
         } else {
           wentOffline(error)
           options.log('[enterprise] refresh failed: ' + (error instanceof Error ? error.message : String(error)))
@@ -661,7 +671,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       ...source.kind === 'server' && { credentialProtection: options.secrets().encrypted ? 'os' : 'file-permissions' },
       ...lastCheckedAt !== undefined && { lastCheckedAt },
       ...source.kind === 'file' && { managedFile: join(source.dir, 'managed.json') },
-      ...personalAllowed && { personalAllowed: true },
+      ...isPersonalAllowed() && { personalAllowed: true },
       ...joined && { joined: true },
       ...policy !== undefined && { policy },
       ...cached?.state.updates !== undefined && { updates: {
@@ -841,7 +851,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
 
   /** The organisation's name when this machine lets the person opt out to personal mode. */
   function personalOption(): string | undefined {
-    if (!personalAllowed) return undefined
+    if (!isPersonalAllowed()) return undefined
     return source.kind === 'server' ? source.enrollment.organization.name : source.kind === 'file' ? source.state.organization.name : undefined
   }
 
@@ -851,7 +861,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
    * The organisation's data home is left as it is, so coming back is quick.
    */
   async function choosePersonal(personal: boolean): Promise<boolean> {
-    if (!personalAllowed) return false
+    if (!isPersonalAllowed()) return false
     if (personal) {
       // Tell the console, so the device does not just look abandoned. Best effort.
       const current = serverSession()

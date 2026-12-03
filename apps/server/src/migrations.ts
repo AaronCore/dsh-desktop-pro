@@ -237,6 +237,13 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       `ALTER TABLE profiles ADD COLUMN archived_at BIGINT`,
     ],
   },
+  {
+    id: 12,
+    statements: [
+      // Organisation-level control over whether enrolled / self-joined members may switch to personal mode.
+      `ALTER TABLE tenants ADD COLUMN allow_personal INTEGER NOT NULL DEFAULT 1`,
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

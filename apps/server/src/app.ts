@@ -616,14 +616,16 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.get('/admin/api/me', async (ctx) => {
     const me = await admin(ctx, false)
     const tenant = await store.tenant()
-    sendJson(ctx.res, 200, { ...me, serverVersion: SERVER_VERSION, protocolVersion: PROTOCOL_VERSION, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, mcpGatewayUrl: config.publicUrl + MCP_PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) })
+    sendJson(ctx.res, 200, { ...me, serverVersion: SERVER_VERSION, protocolVersion: PROTOCOL_VERSION, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision, allowPersonal: tenant.allow_personal !== 0 }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, mcpGatewayUrl: config.publicUrl + MCP_PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) })
   })
   router.patch('/admin/api/organization', async (ctx) => {
     const me = await admin(ctx)
-    const body = await readJson(ctx.req) as { name?: unknown }
-    const updated = await store.updateTenantName(body.name)
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'organization.updated', target: updated.id, detail: { name: updated.name } })
-    sendJson(ctx.res, 200, { id: updated.id, name: updated.name, revision: updated.config_revision })
+    const body = await readJson(ctx.req) as { name?: unknown; allowPersonal?: unknown }
+    if (body.name === undefined && body.allowPersonal === undefined) throw new HttpError(400, 'invalid_organization_name')
+    const updated = await store.updateTenant({ ...body.name !== undefined && { name: body.name }, ...body.allowPersonal !== undefined && { allowPersonal: body.allowPersonal } })
+    const allowPersonal = updated.allow_personal !== 0
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'organization.updated', target: updated.id, detail: { name: updated.name, allowPersonal } })
+    sendJson(ctx.res, 200, { id: updated.id, name: updated.name, revision: updated.config_revision, allowPersonal })
   })
 
   router.get('/admin/api/users', async (ctx) => { await admin(ctx, false); sendJson(ctx.res, 200, await store.users()) })
@@ -1058,7 +1060,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     await admin(ctx, false)
     const tenant = await store.tenant()
     const enrollment: Enrollment = { schema: ENROLLMENT_SCHEMA, version: 1, server: config.publicUrl, organization: { id: tenant.id, name: tenant.name }, keys: await store.publicKeys() }
-    // IT decides per distribution whether employees may opt out to personal mode.
+    // IT decides per distribution whether MDM enrollment.json grants pre-sign-in opt-out; DesiredState carries the live org toggle.
     if (ctx.url.searchParams.get('personal') === '1') enrollment.allowPersonal = true
     ctx.res.setHeader('content-disposition', 'attachment; filename="enrollment.json"')
     sendJson(ctx.res, 200, enrollment)
