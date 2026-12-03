@@ -1,6 +1,6 @@
 /** Settings read diagnostics must explain corruption without echoing file contents. */
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -59,6 +59,19 @@ try {
     mockApi.closeAllConnections()
     await new Promise(resolve => mockApi.close(resolve))
   }
+
+  // FIX-033: leave-organisation copy is consistent across settings surfaces and confirmation dialog.
+  for (const file of ['src/main/preload/connection-card.ts', 'src/main/pages/settings-script.ts', 'src/main/index.ts']) {
+    const content = readFileSync(file, 'utf8')
+    assert.ok(!content.includes('解除组织关联'), file + ' still contains legacy copy 解除组织关联')
+    assert.ok(content.includes('离开组织'), file + ' is missing unified copy 离开组织')
+  }
+  assert.match(readFileSync('src/main/index.ts', 'utf8'), /离开组织 ' \+ organization/)
+
+  // FIX-034: managed discover notice is wired into settings observer.
+  const noticeSource = readFileSync('src/main/preload/managed-discover-notice.ts', 'utf8')
+  assert.ok(noticeSource.includes('由公司统一管理') && noticeSource.includes('managed by your organisation'))
+  assert.ok(readFileSync('src/main/preload/settings-observer.ts', 'utf8').includes('injectManagedDiscoverNotice'))
 } finally {
   console.warn = originalWarn
   rmSync(home, { recursive: true, force: true })

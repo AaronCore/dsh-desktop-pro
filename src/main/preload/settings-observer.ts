@@ -7,6 +7,7 @@ import { removeSettingsIntegration, reconcileSettingsNavigation } from './settin
 import { paintUpdateCard } from './update-card.ts'
 import { injectKeyHelp } from './key-help.ts'
 import { injectManagedChatNotice } from './managed-chat-notice.ts'
+import { injectManagedDiscoverNotice } from './managed-discover-notice.ts'
 import { currentEnglish } from './language.ts'
 import { clearManagedQuotaNotices, reconcileManagedQuotaNotice } from './managed-quota-notice.ts'
 
@@ -43,6 +44,7 @@ export function watchSettingsDialog(): () => void {
     injectKeyHelp()
     injectManagedChatNotice()
     reconcileManagedQuotaNotice(currentEnglish())
+    injectManagedDiscoverNotice()
     try {
       const host = inspectSettingsHost()
       if (host.state !== 'absent' && observedDialog !== host.dialog) {

@@ -125,8 +125,8 @@ export function renderSettingsPageScript(chinese: boolean): string {
     + '$("ent-join").hidden=!joinable;$("ent-body").hidden=joinable;'
     // Someone who joined by themselves leaves rather than signs out; in personal mode, unlink the saved organisation.
     + 'const out=$("ent-sign-out");const outRow=out.closest(".action-row");'
-    + 'out.textContent=offer&&e.joined?' + t('解除关联', 'Unlink organisation') + ':e&&e.joined?' + t('离开组织', 'Leave organisation') + ':' + t('退出企业账号', 'Sign out') + ';'
-    + 'outRow.querySelector(".row-label").textContent=offer&&e.joined?' + t('解除组织关联', 'Unlink organisation') + ':e&&e.joined?' + t('离开组织', 'Leave organisation') + ':' + t('退出登录', 'Sign out') + ';'
+    + 'out.textContent=e&&e.joined?' + t('离开组织', 'Leave organisation') + ':' + t('退出企业账号', 'Sign out') + ';'
+    + 'outRow.querySelector(".row-label").textContent=e&&e.joined?' + t('离开组织', 'Leave organisation') + ':' + t('退出登录', 'Sign out') + ';'
     + 'outRow.querySelector(".row-help").textContent=offer&&e.joined?' + t('移除已保存的组织关联，仅保留个人使用。', 'Remove the saved organisation link and stay in personal mode.') + ':e&&e.joined?' + t('退出企业账号并回到个人使用，组织的对话记录保留在这台电脑上。', 'Sign out and return to personal use. The organisation\'s conversations stay on this computer.') + ':' + t('清除组织下发的配置，保留对话记录', 'Clear managed configuration while keeping conversations') + ';'
     + '$("nav-skills").hidden=!(managed&&e.mode==="server"&&!!e.user);if($("nav-skills").hidden&&currentPane==="skills")showPane("connection");'
     + '$("nav-mcp").hidden=!(managed&&e.mode==="server"&&!!e.user);if($("nav-mcp").hidden&&currentPane==="mcp")showPane("connection");'

@@ -718,7 +718,7 @@ export function injectEnhance(panel: Element): void {
     entEl.hidden = !managed && !offer && !joinable
     entJoinEl.hidden = !joinable
     entBodyEl.hidden = joinable
-    entSignOutEl.textContent = offer && ent?.joined === true ? '解除组织关联' : ent?.joined === true ? '离开组织' : '退出企业账号'
+    entSignOutEl.textContent = ent?.joined === true ? '离开组织' : '退出企业账号'
     const showSkills = managed && ent.mode === 'server' && ent.user !== undefined
     skillsBlockEl.hidden = !showSkills
     mcpsBlockEl.hidden = !showSkills
