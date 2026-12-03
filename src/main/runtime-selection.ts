@@ -39,7 +39,10 @@ export function installRuntimeSelection(options: {
     root.setAttribute('aria-busy', String(busy))
   }
   const pending = (): void => {
-    status.textContent = draft.length === 0 ? t('至少保留一种来源', 'Keep at least one source')
+    const empty = draft.length === 0
+    status.classList.toggle('is-error', empty)
+    status.classList.toggle('error', empty)
+    status.textContent = empty ? t('至少保留一种来源', 'Keep at least one source')
       : dirty() ? t('有未应用的更改', 'Unapplied changes') : ''
   }
   for (const button of buttons) button.addEventListener('click', () => {

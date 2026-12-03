@@ -1,6 +1,7 @@
 import { app, ipcMain } from 'electron'
 import type { ClientSettings } from './client-settings.ts'
 import type { DshDataMode } from './data-home.ts'
+import type { DeepSeekKeyCheckResult } from './deepseek-key-check.ts'
 import type { SmartRuntimeId } from './smart-runtimes.ts'
 import type { DesktopUpdater, UpdateState } from './updater.ts'
 interface BridgeCaller { trusted: boolean; remote: boolean }
@@ -14,6 +15,7 @@ interface Options {
   setEnterpriseMcp: (value: unknown) => Promise<{ saved: boolean; mcps?: unknown; synced?: boolean; error?: string }>
   enterpriseQuotas?: () => Promise<{ ok: boolean; timeZone?: string; quotas?: unknown; error?: string }>
   setBundledMarketEnabled: (enabled: unknown, remoteCaller: boolean) => Promise<{ enabled: boolean }>
+  validateDeepSeekKey?: (key: unknown) => Promise<DeepSeekKeyCheckResult>
   bridgeCaller: (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => BridgeCaller
   bridgeDenied: () => Error
   getStatusJson: (includeLocalDetail?: boolean) => Record<string, unknown>
@@ -106,6 +108,12 @@ export function createDesktopIpc(options: Options) {
       const caller = bridgeCaller(event)
       if (!caller.trusted) throw bridgeDenied()
       return options.setBundledMarketEnabled(enabled, caller.remote)
+    })
+    ipcMain.handle('desktop:validate-deepseek-key', async (event, key: unknown) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      if (options.validateDeepSeekKey === undefined) return { status: 'unknown' as const }
+      return options.validateDeepSeekKey(key)
     })
     ipcMain.handle('desktop:connection:smartRuntimes', async (event, runtimes: unknown) => {
       const caller = bridgeCaller(event)

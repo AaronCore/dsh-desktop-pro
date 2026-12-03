@@ -19,7 +19,12 @@ if (locale !== undefined) {
   mkdirSync(join(home, 'dsh'))
   writeFileSync(join(home, 'dsh/settings.yaml'), 'locale:\n  preference: ' + locale + '\n')
 }
-const server = createServer((_req, res) => {
+const server = createServer((req, res) => {
+  if (req.url === '/models') {
+    res.writeHead(401, { 'content-type': 'application/json' })
+    res.end('{"error":{"message":"Authentication Fails"}}')
+    return
+  }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
   res.end('<!doctype html><meta charset="utf-8"><title>Settings compatibility fixture</title>'
     + '<style>body{font:14px sans-serif} [role=dialog]{width:800px;min-height:400px}'
@@ -260,6 +265,49 @@ try {
   console.log('✓ absent / mounted / unsupported diagnostics, bounded warnings, Chinese and English remount')
   console.log('✓ structural changes restore official styles and navigation; programmatic tab changes regain control')
   console.log('✓ native settings and embedded desktop settings both load live status, organisation join and bundled-market controls')
+
+  // FIX-022: invalid DeepSeek API key on local first-run modal (caller.remote === false) displays Chinese validation error within 3s.
+  await app.close()
+  app = undefined
+  const localDesktop = join(home, 'desktop-local')
+  const localDsh = join(home, 'dsh-local')
+  mkdirSync(localDesktop, { recursive: true })
+  mkdirSync(localDsh, { recursive: true })
+  writeFileSync(join(localDesktop, 'settings.json'), JSON.stringify({ connectionMode: 'smart', smartRuntimes: ['bundled'] }))
+  app = await electron.launch({
+    args: [join(root, '.build/main.mjs'), '--user-data-dir=' + join(home, 'chromium-local')],
+    env: sanitizedElectronEnv({
+      DSH_HOME: localDsh,
+      DSH_DESKTOP_HOME: localDesktop,
+      DSH_DESKTOP_DSH: join(root, 'scripts', 'fixtures', 'fake-dsh.mjs'),
+      DSH_DESKTOP_NODE: process.execPath,
+      DSH_DESKTOP_SKIP_PROBE: '1',
+      DSH_DESKTOP_SKIP_INSTALLED_DSH: '1',
+      DSH_DESKTOP_SKIP_UPDATE_PROMPT: '1',
+      DSH_DESKTOP_DEEPSEEK_API_BASE: origin,
+    }),
+  })
+  const localPage = await app.firstWindow()
+  await localPage.waitForFunction(() => document.title === 'Installed Harness Fixture', null, { timeout: 15_000 })
+  await localPage.evaluate(() => {
+    const modal = document.createElement('section')
+    modal.setAttribute('role', 'dialog')
+    modal.innerHTML = '<h2>DeepSeek 官方模型 · 添加一个 API Key 开始使用</h2>'
+      + '<div><input id="fixture-api-key" type="password" placeholder="输入 API Key"></div>'
+      + '<button id="fixture-save-key" type="button">保存</button>'
+    modal.querySelector('#fixture-save-key').addEventListener('click', () => {
+      modal.remove()
+    })
+    document.body.append(modal)
+  })
+  await localPage.locator('.dsh-desktop-key-help').waitFor({ state: 'visible', timeout: 3_000 })
+  await localPage.locator('#fixture-api-key').fill('sk-invalid-fixture-key')
+  await localPage.locator('#fixture-save-key').click()
+  await localPage.waitForFunction(() => {
+    const err = document.querySelector('.dsh-desktop-key-error, .dsh-desktop-key-toast')
+    return err !== null && /无效/.test(err.textContent ?? '')
+  }, null, { timeout: 3_000 })
+  console.log('✓ invalid DeepSeek API key displays Chinese validation notice within 3s (FIX-022)')
 } finally {
   await app?.close().catch(() => {})
   await new Promise(resolve => server.close(resolve))

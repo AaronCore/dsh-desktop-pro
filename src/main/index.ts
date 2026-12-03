@@ -37,6 +37,7 @@ import { createRuntimeEnvironment } from './runtime-environment.ts'
 import { installEmergencyRuntimeDisposal } from './runtime-process.ts'
 
 import { createClientSettingsStore,type ClientSettings } from './client-settings.ts'
+import { validateDeepSeekApiKey } from './deepseek-key-check.ts'
 import { createConnectionController } from './connection-controller.ts'
 import { appOrigin, normalizeServerUrl, originIsLoopback, usesConfiguredServer } from './connection-policy.ts'
 import type { ConnectionFailure } from './connection-types.ts'
@@ -2282,6 +2283,7 @@ const desktopIpc = createDesktopIpc({
   setEnterpriseMcp,
   enterpriseQuotas,
   setBundledMarketEnabled,
+  validateDeepSeekKey: (key) => validateDeepSeekApiKey(typeof key === 'string' && key.length <= 512 ? key : ''),
   bridgeCaller,
   bridgeDenied,
   getStatusJson,

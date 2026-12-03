@@ -129,6 +129,8 @@ export const connection = {
     ipcRenderer.invoke('desktop:enterprise:quotas') as Promise<{ ok: boolean; timeZone?: string; quotas?: CompanyQuotaItem[]; error?: string }>,
   setBundledMarketEnabled: (enabled: boolean): Promise<{ enabled: boolean }> =>
     ipcRenderer.invoke('desktop:market:set', enabled) as Promise<{ enabled: boolean }>,
+  validateDeepSeekApiKey: (key: string): Promise<{ status: 'valid' | 'invalid' | 'unknown'; httpStatus?: number }> =>
+    ipcRenderer.invoke('desktop:validate-deepseek-key', key) as Promise<{ status: 'valid' | 'invalid' | 'unknown'; httpStatus?: number }>,
   /** An official Web UI answering on the default port right now, if any. */
   probeLocal: (): Promise<{ url: string | null }> =>
     ipcRenderer.invoke('desktop:connection:probe') as Promise<{ url: string | null }>,
