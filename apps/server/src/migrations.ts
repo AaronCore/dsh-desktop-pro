@@ -230,6 +230,13 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       `ALTER TABLE quotas ADD COLUMN target_id TEXT`,
     ],
   },
+  {
+    id: 11,
+    statements: [
+      // Soft-archived profiles are hidden from default lists and never pushed, while preserving version history and audit links.
+      `ALTER TABLE profiles ADD COLUMN archived_at BIGINT`,
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

@@ -110,12 +110,19 @@ export function effectiveProfilesForUser(user, profiles, bindings, departments) 
 // ---------- list ----------
 
 export async function renderList(ctx) {
-  const [profiles, bindings, departments, users] = await Promise.all([
-    api('GET', '/admin/api/profiles'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/users'),
+  const [allProfiles, bindings, departments, users] = await Promise.all([
+    api('GET', '/admin/api/profiles?includeArchived=1'), api('GET', '/admin/api/bindings'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/users'),
   ])
+  const profiles = allProfiles.filter(profile => !profile.archived_at)
+  const archived = allProfiles.filter(profile => profile.archived_at)
   // The list response carries each profile's current spec — no per-profile round trips.
-  const specs = new Map(profiles.map(profile => [profile.id, profile.spec ?? {}]))
+  const specs = new Map(allProfiles.map(profile => [profile.id, profile.spec ?? {}]))
   const writable = ctx.canWrite()
+  const restore = async (profile, node) => busy(node, async () => {
+    await api('POST', '/admin/api/profiles/' + profile.id + '/restore', {})
+    toast(tf('已恢复场景包「{name}」', { name: profile.name }))
+    ctx.refresh()
+  })
   ctx.render([{ label: t('场景包') }], [
     pageHead({
       title: t('场景包'),
@@ -139,6 +146,20 @@ export async function renderList(ctx) {
         emptyState: empty({ iconName: 'layers', title: t('暂无场景包'), text: t('新建场景包并分配给全员或部门后自动下发'), action: writable ? button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) }) : null }),
       }),
     }),
+    archived.length > 0 && h('details', { class: 'panel-details' },
+      h('summary', { class: 'section-title' }, tf('已归档场景包（{n}）', { n: archived.length })),
+      panel({
+        flush: true,
+        body: table([
+          { label: t('场景包'), cell: profile => h('div', {}, h('div', { class: 'cell-title' }, profile.name), profile.description && h('div', { class: 'cell-sub' }, profile.description)) },
+          { label: t('内容'), cell: profile => contentSummary(specs.get(profile.id) ?? {}) },
+          { label: t('版本'), cell: profile => h('span', { class: 'num' }, 'v' + profile.current_version) },
+          { label: t('归档时间'), cell: profile => timeCell(profile.archived_at) },
+          { label: '', className: 'right', cell: profile => h('div', { class: 'row-actions' },
+            writable && button(t('恢复'), { kind: 'small', onclick: (event) => restore(profile, event.currentTarget) })) },
+        ], archived, { onRow: profile => { location.hash = '#/profiles/' + profile.id } }),
+      }),
+    ),
   ])
 }
 
@@ -501,9 +522,11 @@ export async function renderDetail(ctx, id, tab = 'config') {
     drafts.set(id, draft)
   }
   const writable = ctx.canWrite()
+  const archived = Boolean(profile.archived_at)
+  const editable = writable && !archived
   const mine = bindings.filter(binding => binding.profile_id === id)
   const scope = '#/profiles/' + id
-  const isDirty = () => JSON.stringify(draft.spec) !== JSON.stringify(saved) || draft.name !== profile.name || draft.description !== (profile.description ?? '')
+  const isDirty = () => !archived && (JSON.stringify(draft.spec) !== JSON.stringify(saved) || draft.name !== profile.name || draft.description !== (profile.description ?? ''))
   const modelsDirty = () => stableJson(draft.spec.models ?? null) !== stableJson(saved.models ?? null)
   const toolsDirty = () => stableJson(draft.spec.tools ?? null) !== stableJson(saved.tools ?? null)
   const extensionsDirty = () => stableJson({ p: draft.spec.plugins ?? null, s: draft.spec.skills ?? null, m: draft.spec.mcp ?? null, ml: draft.spec.mcpLibrary ?? null })
@@ -573,7 +596,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
     const value = isDirty()
     if (value) saveStoredDraft(id, draft)
     else clearStoredDraft(id)
-    savebar.classList.toggle('hidden', !value || !writable)
+    savebar.classList.toggle('hidden', !value || !editable)
     ctx.setDirty(value, scope)
     drawTabs()
     clearTimeout(validateTimer)
@@ -602,27 +625,58 @@ export async function renderDetail(ctx, id, tab = 'config') {
 
   let body
   if (normalizedTab === 'assign') body = assignTab(ctx, profile, mine, departments, users, devices, reach)
-  else if (normalizedTab === 'tools') body = toolsTab(draft, changed, writable)
-  else if (normalizedTab === 'extensions') body = extensionsTab(draft, changed, writable)
-  else if (normalizedTab === 'advanced') body = advancedTab(ctx, profile, users, draft, changed, writable, tab === 'json')
+  else if (normalizedTab === 'tools') body = toolsTab(draft, changed, editable)
+  else if (normalizedTab === 'extensions') body = extensionsTab(draft, changed, editable)
+  else if (normalizedTab === 'advanced') body = advancedTab(ctx, profile, users, draft, changed, editable, tab === 'json')
   else {
     const catalog = ctx.me.gateway === 'direct' ? await api('GET', '/admin/api/catalog') : { upstreams: [], models: [] }
-    body = modelsTab(ctx, draft, changed, writable, catalog)
+    body = modelsTab(ctx, draft, changed, editable, catalog)
   }
+
+  const archiveProfile = async () => {
+    if (mine.length > 0) {
+      toast(t('这个场景包仍有生效分配，请先在「分配与生效」中取消所有分配后再归档。'), 'bad')
+      return
+    }
+    if (!await confirmAction({ title: tf('归档场景包 {name}', { name: profile.name }), text: t('归档后场景包将从常规列表隐藏且不可再修改或分配，历史版本与审计记录会保留，可随时恢复。'), confirmLabel: t('归档') })) return
+    await busy(null, async () => {
+      await api('POST', '/admin/api/profiles/' + id + '/archive', {})
+      drafts.delete(id)
+      ctx.setDirty(false)
+      toast(tf('已归档场景包「{name}」', { name: profile.name }))
+      ctx.refresh()
+    })
+  }
+  const restoreCurrent = async (node) => busy(node, async () => {
+    await api('POST', '/admin/api/profiles/' + id + '/restore', {})
+    toast(tf('已恢复场景包「{name}」', { name: profile.name }))
+    ctx.refresh()
+  })
 
   const head = pageHead({
     title: draft.name,
-    badges: [badge('v' + profile.current_version, 'plain'), mine.length === 0 ? badge(t('未分配'), 'warn') : badge(tf('影响 {n} 人', { n: reach.size }), 'plain')],
-    actions: writable ? [button(t('编辑名称'), { iconName: 'edit', onclick: () => renameDialog(draft, () => {
-      const h1 = head.querySelector('h1')
-      if (h1) h1.textContent = draft.name
-      const crumbHere = document.querySelector('.crumbs .here')
-      if (crumbHere) crumbHere.textContent = draft.name
-      changed()
-    }) })] : [],
+    badges: [
+      badge('v' + profile.current_version, 'plain'),
+      archived ? badge(t('已归档'), 'warn') : mine.length === 0 ? badge(t('未分配'), 'warn') : badge(tf('影响 {n} 人', { n: reach.size }), 'plain'),
+    ],
+    actions: writable
+      ? (archived
+        ? [button(t('恢复场景包'), { kind: 'primary', onclick: (event) => restoreCurrent(event.currentTarget) })]
+        : [
+            button(t('编辑名称'), { iconName: 'edit', onclick: () => renameDialog(draft, () => {
+              const h1 = head.querySelector('h1')
+              if (h1) h1.textContent = draft.name
+              const crumbHere = document.querySelector('.crumbs .here')
+              if (crumbHere) crumbHere.textContent = draft.name
+              changed()
+            }) }),
+            button(t('归档'), { kind: 'ghost', onclick: () => archiveProfile() }),
+          ])
+      : [],
   })
   ctx.render([{ label: t('场景包'), href: '#/profiles' }, { label: draft.name }], [
     head,
+    archived && callout('warn', t('此场景包已归档：内容、分配和版本回滚均已锁定，点击右上角「恢复场景包」即可重新启用。')),
     tabsHost,
     body,
     savebar,
@@ -1162,7 +1216,7 @@ async function pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw) {
 // ---------- assign tab ----------
 
 function assignTab(ctx, profile, mine, departments, users, devices, reach) {
-  const writable = ctx.canWrite()
+  const writable = ctx.canWrite() && !profile.archived_at
   const activeUsers = users.filter(user => user.status === 'active')
   const scoped = devices.filter(device => device.status === 'active' && reach.has(device.user_id))
   const renderTarget = (binding) => {
@@ -1296,7 +1350,7 @@ function assignDialog(ctx, profile, departments, users, existingBindings = []) {
 // ---------- history tab ----------
 
 function historyTab(ctx, profile, users) {
-  const writable = ctx.canWrite()
+  const writable = ctx.canWrite() && !profile.archived_at
   const names = new Map(users.map(user => [user.id, user.name]))
   const versions = profile.versions
   return panel({
