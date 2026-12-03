@@ -302,3 +302,9 @@ DSH_TIMEZONE=Asia/Shanghai
 - 一人多部门时只取主部门。
 - 飞书、钉钉、企业微信的接入已经按官方文档的接口和返回格式做了自动检查，但只有真实企业的应用能确认平台现在仍是这样返回的；第一次接入请先在控制台「预览」。
 - 灰度发布、离线安装包还在后续版本里。
+
+## 排错
+
+- **服务端 `/healthz` 不通或启动后反复重启**：先执行 `docker compose logs server` 查看日志。服务端启动时会打印 `[db] connecting to database at <host>:<port>/<db>`（不含密码）；如果日志停在这里或报连接超时/拒绝连接，检查 PostgreSQL 容器是否已就绪、两者是否在同一 Docker Compose 网络下，以及 `DATABASE_URL` 中的主机名与端口是否可达。
+- **单机 SQLite 启动失败**：确认 Node.js 版本满足 `^22.19.0 || >=24.0.0`（SQLite 依赖内置 `node:sqlite`），且 `DATABASE_URL`（未设置时默认为 `sqlite:./data/dsh-server.sqlite`）所在目录有写权限。
+- **客户端提示签名或公钥问题**：在控制台「注册与分发」重新核对加入地址校验码或 `enrollment.json` 是否与当前服务端公钥一致；确认 `DSH_PUBLIC_URL` 与员工实际访问地址一致。

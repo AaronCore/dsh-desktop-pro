@@ -10,7 +10,7 @@ Source development requires Node.js `^22.19.0 || >=24.0.0` and [pnpm](https://pn
 
 ```sh
 git clone https://github.com/bruc3van/dsh-desktop-pro.git
-cd dsh-desktop
+cd dsh-desktop-pro
 pnpm install
 pnpm run dev          # builds and prepares the separated offline runtime payload
 ```

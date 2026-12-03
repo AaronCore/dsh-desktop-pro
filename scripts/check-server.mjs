@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { API, keyFingerprint, normalizeKeyFingerprint, validateEnrollment, verifyDocument } from '@dsh-desktop-pro/protocol'
 import { createApp } from '../apps/server/src/app.ts'
 import { loadConfig } from '../apps/server/src/config.ts'
-import { openDb } from '../apps/server/src/db.ts'
+import { describePostgresTarget, openDb } from '../apps/server/src/db.ts'
 import { discoverServer, PLAIN_CODEC, ServerSession, SessionError } from '../src/main/enterprise/server-session.ts'
 import { createEnterpriseController, parseJoinAddress } from '../src/main/enterprise/controller.ts'
 
@@ -86,6 +86,9 @@ function client(email, enrollment, dir) {
 }
 
 try {
+  // ---- database target logging omits credentials ----
+  assert.equal(describePostgresTarget('postgres://admin:topsecret@db.internal:5433/dsh'), 'db.internal:5433/dsh')
+  assert.equal(describePostgresTarget('postgresql://u:pw@pg-host/prod'), 'pg-host:5432/prod')
   // ---- administration ----
   assert.equal((await admin('GET', '/admin/api/me', undefined, '')).status, 401)
   const initialBoot = (await admin('GET', '/admin/api/bootstrap', undefined, '')).body

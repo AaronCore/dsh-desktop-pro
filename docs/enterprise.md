@@ -152,3 +152,9 @@ Denied tools are taken out of the model's tool list. A call that still arrives (
 - A person in several departments gets their primary department.
 - The Feishu, DingTalk and WeCom connectors are checked against the documented endpoints and shapes; only a real organisation's app confirms the platforms still answer that way, so preview the first sync in the console.
 - Staged rollout and offline install bundles are planned.
+
+## Troubleshooting
+
+- **Management server `/healthz` is unreachable or restarts in a loop**: check `docker compose logs server` first. On startup the server logs `[db] connecting to database at <host>:<port>/<db>` (without credentials); if it stalls there or fails to connect, verify the PostgreSQL container is healthy, both containers share the Docker Compose network, and the host/port in `DATABASE_URL` are reachable.
+- **Standalone SQLite fails to start**: confirm Node.js matches `^22.19.0 || >=24.0.0` (`node:sqlite` is required) and the directory for `DATABASE_URL` (default `sqlite:./data/dsh-server.sqlite`) is writable.
+- **Client reports signature or public-key mismatches**: verify that `enrollment.json` or the join address check code matches the running server under Enrollment & distribution in the console, and that `DSH_PUBLIC_URL` matches the URL employees actually reach.

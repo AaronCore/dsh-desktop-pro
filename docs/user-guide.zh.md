@@ -6,7 +6,7 @@
 
 ## Linux x64 安装
 
-**Ubuntu 24.04 安装版（DEB）**：下载 `linux-amd64.deb` 结尾的包，在下载目录执行 `sudo apt install ./实际文件名.deb`，然后从应用菜单打开 **DSH Desktop Pro**，或运行 `dsh-desktop`。安装会设置菜单、图标及限定应用路径的 AppArmor 策略，不需要 FUSE。升级前请使用“退出”结束客户端，再执行同一安装命令；`sudo apt remove dsh-desktop` 卸载应用并保留用户设置及会话数据。
+**Ubuntu 24.04 安装版（DEB，Debian 13 已验证）**：下载 `linux-amd64.deb` 结尾的包，在下载目录执行 `sudo apt install ./实际文件名.deb`，然后从应用菜单打开 **DSH Desktop Pro**，或运行 `dsh-desktop`。安装会设置菜单、图标及限定应用路径的 AppArmor 策略，不需要 FUSE。升级前请使用“退出”结束客户端，再执行同一安装命令；`sudo apt remove dsh-desktop` 卸载应用并保留用户设置及会话数据。
 
 **AppImage 便携版**：
 

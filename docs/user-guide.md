@@ -6,7 +6,7 @@ This guide covers the desktop client in detail: installing on Linux, connection 
 
 ## Install on Linux x64
 
-**Ubuntu 24.04 installer (DEB):** Download the file ending in `linux-amd64.deb` and run `sudo apt install ./actual-filename.deb` from its folder. Open **DSH Desktop Pro** from the application menu or run `dsh-desktop`. Installation sets up the launcher, icons and an application-scoped AppArmor profile; FUSE is not required. Quit the client before upgrading with the same command. `sudo apt remove dsh-desktop` removes the app while preserving settings and session data.
+**Ubuntu 24.04 installer (DEB, verified on Debian 13):** Download the file ending in `linux-amd64.deb` and run `sudo apt install ./actual-filename.deb` from its folder. Open **DSH Desktop Pro** from the application menu or run `dsh-desktop`. Installation sets up the launcher, icons and an application-scoped AppArmor profile; FUSE is not required. Quit the client before upgrading with the same command. `sudo apt remove dsh-desktop` removes the app while preserving settings and session data.
 
 **Portable AppImage:**
 
