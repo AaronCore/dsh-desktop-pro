@@ -153,7 +153,7 @@ try {
   console.log('✓ plain and streamed chat completions pass through to the upstream')
 
   const refused = await llm(key, 'chat/completions', { model: 'gpt-secret', messages: [] })
-  assert.equal(refused.status, 403)
+  assert.equal(refused.status, 400)
   assert.equal((await refused.json()).error.type, 'model_not_allowed')
   assert.equal((await llm('sk-dsh-forged', 'chat/completions', { model: 'deepseek-chat' })).status, 401)
   // A profile change applies to the next request, without reissuing keys.
@@ -310,6 +310,26 @@ try {
     assert.equal(beforeDone.error, 'stream_interrupted')
     console.log('✓ streamed completions record ok when client disconnects after [DONE], and stream_interrupted before [DONE]')
   }
+
+  // FIX-004: disabling a catalog model bumps revision, filters it out of desired-state, and rejects calls with 400 + Chinese reason (never 403 AUTH).
+  const revBeforeDisable = (await admin('GET', '/admin/api/me')).body.organization.revision
+  await admin('PUT', '/admin/api/catalog/models/company-chat', { upstreamId: added.id, upstreamModel: 'vendor-model', enabled: false })
+  const revAfterDisable = (await admin('GET', '/admin/api/me')).body.organization.revision
+  assert.ok(revAfterDisable > revBeforeDisable, 'disabling a model bumps config revision')
+  const stateAfterDisable = await session.fetchDesiredState()
+  const listedIds = Object.values(stateAfterDisable.models?.providers ?? {}).flatMap(route => route.models.map(m => m.id))
+  assert.equal(listedIds.includes('company-chat'), false, 'disabled model is excluded from desired state')
+  const disabledCall = await llm(key, 'chat/completions', { model: 'company-chat', messages: [] })
+  assert.equal(disabledCall.status, 400, 'disabled model refusal must not return 403 AUTH')
+  const disabledErr = (await disabledCall.json()).error
+  assert.equal(disabledErr.type, 'model_disabled')
+  assert.match(disabledErr.message, /停用/)
+  await admin('PUT', '/admin/api/catalog/models/company-chat', { upstreamId: added.id, upstreamModel: 'vendor-model', enabled: true })
+  const revAfterEnable = (await admin('GET', '/admin/api/me')).body.organization.revision
+  assert.ok(revAfterEnable > revAfterDisable, 're-enabling a model bumps config revision')
+  const stateAfterEnable = await session.fetchDesiredState()
+  assert.ok(Object.values(stateAfterEnable.models?.providers ?? {}).flatMap(route => route.models.map(m => m.id)).includes('company-chat'))
+  console.log('✓ disabling a model bumps revision, filters desired state, and returns 400 with Chinese reason (FIX-004)')
 
   // Each device has its own key: revoking one leaves the person's others working.
   const laptop = new ServerSession({ enrollment, home: join(work, 'alice-laptop'), secrets: PLAIN_CODEC, openBrowser: browserFor('alice@acme.example'), clientVersion: '1.0.0', signInTimeoutMs: 3000 })

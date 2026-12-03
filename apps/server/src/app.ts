@@ -200,8 +200,9 @@ export async function createApp(options: AppOptions): Promise<App> {
   const auth = createAuth(store, config, initialIdentity.signIn)
   const market = createMarket(db, store.tenantId, config, fetchImpl, sealer)
   await market.sealMcpConfigsAtRest()
-  const composer = createComposer(store, config, sealer, createGateway(config.gateway, fetchImpl, db, store.tenantId), market)
   const metering = createMetering(db, store.tenantId, sealer, config)
+  const disabledModels = async (): Promise<Set<string>> => new Set((await metering.models()).filter(model => !model.enabled).map(model => model.id))
+  const composer = createComposer(store, config, sealer, createGateway(config.gateway, fetchImpl, db, store.tenantId), market, disabledModels)
   const router = createRouter()
   /** The server's own address, named on browser pages so people can see who serves them. */
   const host = (): string => { try { return new URL(config.publicUrl).host } catch { return '' } }
@@ -1114,12 +1115,14 @@ export async function createApp(options: AppOptions): Promise<App> {
     const me = await admin(ctx)
     const body = await readJson(ctx.req) as Record<string, unknown>
     const saved = await metering.saveModel(ctx.params['id'] ?? '', body, body['createOnly'] === true)
+    await store.bumpRevision()
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'catalog.model.saved', target: saved.id, detail: { upstream: saved.upstreamId, upstreamModel: saved.upstreamModel, prices: saved.prices, enabled: saved.enabled } })
     sendJson(ctx.res, 200, saved)
   })
   router.delete('/admin/api/catalog/models/:id', async (ctx) => {
     const me = await admin(ctx)
     await metering.deleteModel(ctx.params['id'] ?? '')
+    await store.bumpRevision()
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'catalog.model.deleted', target: ctx.params['id'] })
     sendJson(ctx.res, 200, { ok: true })
   })
