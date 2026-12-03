@@ -137,6 +137,9 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
         api: route.api,
         baseURL: route.baseURL,
         ...route.credential !== undefined && { apiKeyEnv: route.credential },
+        timeoutMs: 25_000,
+        streamIdleTimeoutMs: 30_000,
+        retryPolicy: { mode: 'normal', maxRetries: 1 },
         models: route.models.map(model => ({ ...model })),
       }
     }

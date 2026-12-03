@@ -31,6 +31,10 @@ export { MANAGED_STATE_VARIABLE }
 
 /** How often server mode asks for a newer document. */
 export const POLL_INTERVAL_MS = 5 * 60 * 1000
+/** Initial delay before retrying synchronisation after going offline. */
+export const OFFLINE_RETRY_BASE_MS = 10_000
+/** Maximum delay between synchronisation retries while offline (< 2 min recovery). */
+export const OFFLINE_RETRY_MAX_MS = 30_000
 
 export type Readiness =
   | { kind: 'ready' }
@@ -56,6 +60,10 @@ export interface EnterpriseOptions {
   runPluginCommand: PluginCommandRunner
   /** The bundled runtime version, for status reports. */
   dshVersion(): string | undefined
+  /** Override poll / offline-retry intervals in tests. */
+  pollIntervalMs?: number
+  offlineRetryBaseMs?: number
+  offlineRetryMaxMs?: number
   log(line: string): void
 }
 
@@ -201,20 +209,44 @@ export function createEnterpriseController(options: EnterpriseOptions) {
    * reason cannot be represented, so the status and the report always say why.
    */
   let offlineReason: string | undefined
-  function wentOffline(error: unknown): void {
-    // explainSyncFailure already says what failed and what to do; the only fact
-    // to add up front is that the cached configuration is still in use.
-    offlineReason = zh('正在使用上次的配置。', 'Using the last configuration. ') + explainSyncFailure(error)
-  }
-  function backOnline(): void { offlineReason = undefined }
-  /** The problems to show and report, led by the outage when there is one. */
-  function knownProblems(): string[] {
-    return offlineReason === undefined ? problems : [offlineReason, ...problems]
-  }
+  let offlineFailures = 0
+  let offlineRetryTimer: NodeJS.Timeout | undefined
   let lastCheckedAt: number | undefined
   let pollTimer: NodeJS.Timeout | undefined
   let pollTick: (() => Promise<SyncOutcome>) | undefined
   let stopped = false
+
+  function scheduleOfflineRetry(): void {
+    if (stopped || offlineReason === undefined || pollTick === undefined || offlineRetryTimer !== undefined) return
+    const base = options.offlineRetryBaseMs ?? OFFLINE_RETRY_BASE_MS
+    const max = options.offlineRetryMaxMs ?? OFFLINE_RETRY_MAX_MS
+    const delay = Math.min(max, base * 2 ** Math.min(offlineFailures, 3))
+    offlineFailures += 1
+    offlineRetryTimer = setTimeout(() => {
+      offlineRetryTimer = undefined
+      if (!stopped && offlineReason !== undefined) void pollTick?.()
+    }, delay)
+    offlineRetryTimer.unref()
+  }
+
+  function wentOffline(error: unknown): void {
+    // explainSyncFailure already says what failed and what to do; the only fact
+    // to add up front is that the cached configuration is still in use.
+    offlineReason = zh('正在使用上次的配置。', 'Using the last configuration. ') + explainSyncFailure(error)
+    scheduleOfflineRetry()
+  }
+  function backOnline(): void {
+    offlineReason = undefined
+    offlineFailures = 0
+    if (offlineRetryTimer !== undefined) {
+      clearTimeout(offlineRetryTimer)
+      offlineRetryTimer = undefined
+    }
+  }
+  /** The problems to show and report, led by the outage when there is one. */
+  function knownProblems(): string[] {
+    return offlineReason === undefined ? problems : [offlineReason, ...problems]
+  }
 
   function active(): boolean { return source.kind !== 'personal' && !personalChosen }
   function dshHome(): string { return join(root, 'dsh') }
@@ -526,7 +558,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       }
     }
     pollTick = tick
-    pollTimer = setInterval(() => { void tick() }, POLL_INTERVAL_MS)
+    pollTimer = setInterval(() => { void tick() }, options.pollIntervalMs ?? POLL_INTERVAL_MS)
     pollTimer.unref()
     void watchLoop(tick)
   }
@@ -543,16 +575,17 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       const current = serverSession()
       const revision = readCache()?.state.revision
       if (current === undefined || !current.isSignedIn() || revision === undefined) {
-        await new Promise(resolve => setTimeout(resolve, 30_000).unref())
+        await new Promise(resolve => setTimeout(resolve, options.offlineRetryBaseMs ?? 30_000).unref())
         continue
       }
+      const wasOffline = offlineReason !== undefined
       try {
         const answer = await current.watch(revision)
         failures = 0
         // Either answer means the server was reached and the document is current.
         backOnline()
         lastCheckedAt = Date.now()
-        if (answer.changed) await tick()
+        if (wasOffline || answer.changed) await tick()
         else await uploadDenials()
       } catch (error) {
         failures += 1
@@ -560,8 +593,14 @@ export function createEnterpriseController(options: EnterpriseOptions) {
           await tick()
           return
         }
-        // Older servers have no watch endpoint; back off and rely on the timer.
-        await new Promise(resolve => setTimeout(resolve, Math.min(300_000, 15_000 * 2 ** Math.min(failures, 4))).unref())
+        const unsupportedWatch = error instanceof SessionError && /HTTP 404\b/.test(error.message)
+        if (!unsupportedWatch) wentOffline(error)
+        const base = options.offlineRetryBaseMs ?? OFFLINE_RETRY_BASE_MS
+        const max = options.offlineRetryMaxMs ?? OFFLINE_RETRY_MAX_MS
+        const delay = unsupportedWatch
+          ? Math.min(300_000, 15_000 * 2 ** Math.min(failures, 4))
+          : Math.min(max, base * 2 ** Math.min(failures - 1, 3))
+        await new Promise(resolve => setTimeout(resolve, delay).unref())
       }
     }
   }
@@ -795,7 +834,11 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   return {
     source, active, dshHome, prepare, launchRequest, afterRuntimeReady, startPolling, checkNow,
     overlaySettings, status, diagnostics, signOut, joinOrganisation, companySkills, setCompanySkill, companyMcps, setCompanyMcp, managedUpdates, personalOption, choosePersonal, beforeLaunch,
-    stop: () => { stopped = true; if (pollTimer !== undefined) clearInterval(pollTimer) },
+    stop: () => {
+      stopped = true
+      if (pollTimer !== undefined) clearInterval(pollTimer)
+      if (offlineRetryTimer !== undefined) clearTimeout(offlineRetryTimer)
+    },
   }
 }
 

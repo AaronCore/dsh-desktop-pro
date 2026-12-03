@@ -6,11 +6,15 @@
  * signed file mode, and fail-closed handling of broken files.
  */
 import assert from 'node:assert/strict'
+import { generateKeyPairSync } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateOrganizationKey, signDocument } from '@dsh-desktop-pro/protocol'
-import { applyDesiredState, LEDGER_FILE, MANAGED_BLOCK_END, MANAGED_BLOCK_START, patchWithManagedBlock, removeManagedConfiguration } from '../src/main/enterprise/reconcile.ts'
+import { applyDesiredState, LEDGER_FILE, MANAGED_BLOCK_END, MANAGED_BLOCK_START, managedPatchEntries, patchWithManagedBlock, removeManagedConfiguration } from '../src/main/enterprise/reconcile.ts'
+import { createEnterpriseController } from '../src/main/enterprise/controller.ts'
+import { PLAIN_CODEC } from '../src/main/enterprise/server-session.ts'
 import { loadManagedSource } from '../src/main/enterprise/managed-source.ts'
 import { planPluginSync } from '../src/main/enterprise/plugin-sync.ts'
 import { createGuard, DEFAULT_MESSAGE, maskableNames } from '../src/main/enterprise/policy-plugin.ts'
@@ -222,6 +226,96 @@ try {
     writeFileSync(join(server, 'managed.json'), JSON.stringify(state))
     assert.equal(loadManagedSource(server).kind, 'server', 'an enrollment wins over a managed file')
     console.log('✓ managed sources: personal, file, signed file, server, and fail-closed invalid files')
+  }
+  {
+    // FIX-018: managed gateway providers carry explicit timeouts so a paused server errors promptly instead of hanging.
+    const entries = managedPatchEntries(state, policy, '/tmp/dsh-home')
+    const piAi = entries.find(entry => entry && typeof entry === 'object' && entry.id === 'llm-pi-ai')
+    const gw = piAi?.config?.providers?.gw
+    assert.ok(gw, 'managedPatchEntries includes llm-pi-ai gateway provider')
+    assert.ok(typeof gw.timeoutMs === 'number' && gw.timeoutMs > 0 && gw.timeoutMs <= 30_000, 'provider sets bounded timeoutMs: ' + String(gw.timeoutMs))
+    assert.ok(typeof gw.streamIdleTimeoutMs === 'number' && gw.streamIdleTimeoutMs > 0 && gw.streamIdleTimeoutMs <= 30_000, 'provider sets bounded streamIdleTimeoutMs: ' + String(gw.streamIdleTimeoutMs))
+    assert.equal(gw.retryPolicy?.mode, 'normal')
+    assert.ok(typeof gw.retryPolicy?.maxRetries === 'number' && gw.retryPolicy.maxRetries <= 1, 'provider bounds retries so worst-case failure stays under 60s')
+    console.log('✓ managed llm-pi-ai provider carries bounded timeoutMs, streamIdleTimeoutMs, and retryPolicy (FIX-018)')
+  }
+  {
+    // FIX-019: after going offline, the client retries quickly with short backoff and clears offline state automatically on recovery.
+    const org = generateOrganizationKey()
+    let serverHealthy = true
+    const signed = signDocument(state, org.privateKeyPem)
+    const mockServer = createServer((req, res) => {
+      const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+      if (path === '/v1/auth/token') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ access_token: 'at1', token_type: 'Bearer', expires_in: 3600, refresh_token: 'rt2', user: { id: 'u1', email: 'u@example.com', name: 'U' } }))
+        return
+      }
+      if (!serverHealthy) {
+        res.writeHead(503, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'service_unavailable' }))
+        return
+      }
+      if (path === '/v1/desired-state') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(signed))
+        return
+      }
+      if (path === '/v1/watch') {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ revision: 1, changed: false }))
+          }
+        }, 80)
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{}')
+    })
+    await new Promise((resolve, reject) => {
+      mockServer.once('error', reject)
+      mockServer.listen(0, '127.0.0.1', resolve)
+    })
+    const addr = mockServer.address()
+    const base = 'http://127.0.0.1:' + String(typeof addr === 'object' && addr !== null ? addr.port : 0)
+    const clientHome = join(work, 'offline-recovery-client')
+    const entRoot = join(clientHome, 'enterprise')
+    const emptyManaged = join(work, 'offline-recovery-managed')
+    mkdirSync(entRoot, { recursive: true })
+    mkdirSync(emptyManaged, { recursive: true })
+    const kp = generateKeyPairSync('ed25519')
+    writeFileSync(join(emptyManaged, 'enrollment.json'), JSON.stringify({ schema: 'dsh-desktop-pro/enrollment', version: 1, server: base, organization: { id: 'acme', name: 'Acme' }, keys: [org.record] }))
+    writeFileSync(join(entRoot, 'session.json'), JSON.stringify({ server: base, user: { id: 'u1', email: 'u@example.com', name: 'U' }, sealed: PLAIN_CODEC.seal('rt1') }))
+    writeFileSync(join(entRoot, 'device.json'), JSON.stringify({
+      server: base, deviceId: 'dev_1',
+      publicKey: kp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+      privateKey: PLAIN_CODEC.seal(kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()),
+    }))
+    const ctrl = createEnterpriseController({
+      clientHome, managedDir: emptyManaged, clientVersion: '1.0.0', chinese: () => true,
+      policyPluginPath: () => policy, secrets: () => PLAIN_CODEC, openBrowser: async () => {},
+      runPluginCommand: async () => ({ ok: true }), dshVersion: () => undefined, log: () => {},
+      pollIntervalMs: 60_000, offlineRetryBaseMs: 40, offlineRetryMaxMs: 120,
+    })
+    try {
+      assert.deepEqual(await ctrl.prepare(false), { kind: 'ready' })
+      ctrl.startPolling(() => {})
+      serverHealthy = false
+      await ctrl.checkNow()
+      assert.equal(ctrl.status().offline, true, 'client marks itself offline when server fails')
+      serverHealthy = true
+      const deadline = Date.now() + 2_000
+      while (Date.now() < deadline && ctrl.status().offline === true) {
+        await new Promise(resolve => setTimeout(resolve, 30))
+      }
+      assert.equal(ctrl.status().offline, false, 'client recovers to online automatically without waiting for 5m poll or manual sync')
+      console.log('✓ client recovers from offline state via short backoff without manual sync (FIX-019)')
+    } finally {
+      ctrl.stop()
+      mockServer.closeAllConnections()
+      await new Promise(resolve => mockServer.close(resolve))
+    }
   }
 } finally {
   rmSync(work, { recursive: true, force: true })
