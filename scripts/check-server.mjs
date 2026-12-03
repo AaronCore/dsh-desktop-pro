@@ -292,6 +292,8 @@ try {
   assert.equal(await inSync(), true, 'adding someone else moves the revision but does not put this device behind')
   await admin('PUT', '/admin/api/profiles/' + financeProfile.id, { spec: { tools: { deny: ['web_search'] } }, note: 'finance only' })
   assert.equal(await inSync(), false, 'a change to its own configuration does')
+  const updatedDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === session.deviceId())
+  assert.deepEqual(updatedDevice.profiles, [{ id: company.id, name: 'Company', version: 1 }, { id: financeProfile.id, name: 'Finance', version: 4 }], 'devices endpoint reflects latest profile versions even before device syncs')
   console.log('✓ a device is up to date when it holds what its person should have, whatever else changed')
 
   // ---- console writes come from the console's own pages ----
@@ -315,8 +317,15 @@ try {
 
   // ---- off-boarding and device revocation ----
   const bobSession = client('bob@acme.example', enrollment.value, 'bob')
-  const bobDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === bobSession.deviceId())
+  await bobSession.sendAudit([{ at: new Date().toISOString(), action: 'mode.personal' }])
+  const bobPersonalDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === bobSession.deviceId())
+  assert.equal(bobPersonalDevice.mode, 'personal')
+  assert.deepEqual(bobPersonalDevice.profiles, [], 'personal-mode devices return empty profiles')
+  const bobDevice = bobPersonalDevice
   await admin('POST', '/admin/api/devices/' + bobDevice.id + '/revoke')
+  const bobRevokedDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === bobDevice.id)
+  assert.equal(bobRevokedDevice.status, 'revoked')
+  assert.deepEqual(bobRevokedDevice.profiles, [], 'revoked devices return empty profiles')
   await assert.rejects(bobSession.fetchDesiredState(), error => error instanceof SessionError && error.kind === 'device-revoked')
 
   await admin('PATCH', '/admin/api/users/' + alice.id, { status: 'disabled' })

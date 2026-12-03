@@ -734,22 +734,69 @@ export async function createApp(options: AppOptions): Promise<App> {
       "SELECT id, user_id, protocol, applied_fingerprint FROM devices WHERE tenant_id = $1 AND status = 'active'", [store.tenantId])
     const expected = await composer.expected(fingerprints)
     const inSync = new Map(fingerprints.map(row => [row.id, row.applied_fingerprint !== null && row.applied_fingerprint === expected.get(row.id)]))
-    const [users, allProfiles] = await Promise.all([store.users(), store.profiles()])
+    const [users, allBindings, allDepartments, profileSummaries] = await Promise.all([
+      store.users(),
+      store.bindings(),
+      store.departments(),
+      db.all<{ id: string; name: string; current_version: number }>(
+        'SELECT id, name, current_version FROM profiles WHERE tenant_id = $1', [store.tenantId]),
+    ])
     const userById = new Map(users.map(u => [u.id, u]))
-    const profileNameById = new Map(allProfiles.map(p => [p.id, p.name]))
+    const departmentById = new Map(allDepartments.map(d => [d.id, d]))
+    const profileById = new Map(profileSummaries.map(p => [p.id, { id: p.id, name: p.name, version: p.current_version }]))
+    const tenantBindings = allBindings.filter(b => b.target_type === 'tenant')
+    const bindingsByDept = new Map<string, typeof allBindings>()
+    const bindingsByUser = new Map<string, typeof allBindings>()
+    for (const binding of allBindings) {
+      if (binding.target_type === 'department') {
+        const list = bindingsByDept.get(binding.target_id) ?? []
+        list.push(binding)
+        bindingsByDept.set(binding.target_id, list)
+      } else if (binding.target_type === 'user') {
+        const list = bindingsByUser.get(binding.target_id) ?? []
+        list.push(binding)
+        bindingsByUser.set(binding.target_id, list)
+      }
+    }
     const profilesByUser = new Map<string, Array<{ id: string; name: string; version: number }>>()
-    for (const userId of new Set(rows.map(r => String(r['user_id'] ?? '')).filter(Boolean))) {
+    for (const userId of new Set(
+      rows
+        .filter(r => r['status'] === 'active' && r['mode'] !== 'personal')
+        .map(r => String(r['user_id'] ?? ''))
+        .filter(Boolean),
+    )) {
       const person = userById.get(userId)
       if (!person) continue
-      const resolved = await store.profilesFor(person)
-      profilesByUser.set(userId, resolved.map(p => ({ id: p.id, name: profileNameById.get(p.id) ?? p.id, version: p.version })))
+      const chain: string[] = []
+      let current = person.department_id
+      while (current !== null && departmentById.has(current) && !chain.includes(current)) {
+        chain.unshift(current)
+        current = departmentById.get(current)?.parent_id ?? null
+      }
+      const ordered = [
+        ...tenantBindings,
+        ...chain.flatMap(dep => bindingsByDept.get(dep) ?? []),
+        ...(bindingsByUser.get(person.id) ?? []),
+      ]
+      const resolved: Array<{ id: string; name: string; version: number }> = []
+      const seen = new Set<string>()
+      for (const binding of ordered) {
+        if (seen.has(binding.profile_id)) continue
+        const entry = profileById.get(binding.profile_id)
+        if (entry === undefined) continue
+        seen.add(binding.profile_id)
+        resolved.push(entry)
+      }
+      profilesByUser.set(userId, resolved)
     }
     sendJson(ctx.res, 200, rows.map(row => ({
       ...row,
       applied_problems: typeof row['applied_problems'] === 'string' ? JSON.parse(row['applied_problems']) as unknown : [],
       // Whether the device holds what its person should have now: per device, not the organisation-wide revision.
       in_sync: inSync.get(String(row['id'])) === true,
-      profiles: typeof row['user_id'] === 'string' ? (profilesByUser.get(row['user_id']) ?? []) : [],
+      profiles: row['status'] === 'active' && row['mode'] !== 'personal' && typeof row['user_id'] === 'string'
+        ? (profilesByUser.get(row['user_id']) ?? [])
+        : [],
     })))
   })
   router.post('/admin/api/devices/:id/revoke', async (ctx) => {
