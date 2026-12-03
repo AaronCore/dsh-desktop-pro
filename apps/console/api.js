@@ -16,6 +16,7 @@ export async function api(method, path, body) {
     const error = new Error(known ?? (data?.message && data.message !== data.error ? data.message : describeError(data?.error, response.status)))
     error.status = response.status
     error.code = data?.error
+    if (data !== null && typeof data === 'object' && 'currentVersion' in data) error.currentVersion = data.currentVersion
     throw error
   }
   return data
@@ -32,6 +33,8 @@ function describeError(code, status) {
     unauthorized: t('登录已过期，请重新登录。'),
     read_only: t('审计员只能查看，不能修改。'),
     invalid_profile: t('场景包配置有误。'),
+    invalid_base_version: t('版本号参数无效。'),
+    profile_conflict: t('该场景包已被其他管理员修改，请刷新对比后再保存。'),
     profile_not_found: t('这个场景包不存在。'),
     user_not_found: t('这个成员不存在。'),
     invalid_name: t('请填写姓名。'),

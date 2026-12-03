@@ -221,17 +221,24 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   }
 
   /** Every change is a new immutable version; rollback writes an old spec as the next version. */
-  async function updateProfile(id: string, input: { spec: unknown; note?: string; name?: string; description?: string }, actor: string): Promise<Profile> {
+  async function updateProfile(id: string, input: { spec: unknown; note?: string; name?: string; description?: string; baseVersion?: number }, actor: string): Promise<Profile> {
     const spec = checkSpec(input.spec)
     await db.transaction(async (tx) => {
       const current = await tx.get<{ current_version: number; name: string; description: string | null }>(
         'SELECT current_version, name, description FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
       if (current === undefined) throw new HttpError(404, 'profile_not_found')
+      if (input.baseVersion !== undefined && input.baseVersion !== current.current_version) {
+        throw new HttpError(409, 'profile_conflict', 'profile was modified by another administrator', { currentVersion: current.current_version })
+      }
       const version = current.current_version + 1
       const now = Date.now()
+      const updated = await tx.run('UPDATE profiles SET current_version = $1, name = $2, description = $3, updated_at = $4 WHERE tenant_id = $5 AND id = $6 AND current_version = $7',
+        [version, input.name ?? current.name, input.description ?? current.description, now, tenantId, id, current.current_version])
+      if (updated !== 1) {
+        const latest = await tx.get<{ current_version: number }>('SELECT current_version FROM profiles WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+        throw new HttpError(409, 'profile_conflict', 'profile was modified by another administrator', { currentVersion: latest?.current_version ?? current.current_version })
+      }
       await tx.run('INSERT INTO profile_versions (tenant_id, profile_id, version, spec, note, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)', [tenantId, id, version, JSON.stringify(spec), input.note ?? null, actor, now])
-      await tx.run('UPDATE profiles SET current_version = $1, name = $2, description = $3, updated_at = $4 WHERE tenant_id = $5 AND id = $6',
-        [version, input.name ?? current.name, input.description ?? current.description, now, tenantId, id])
     })
     await bumpRevision()
     return (await profile(id)) as Profile

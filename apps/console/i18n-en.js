@@ -2002,4 +2002,10 @@ export const EN = {
   '另有 {n} 行新增未展开': '{n} more new rows not shown',
   '新增 {add} 人，更新 {update} 人': 'Add {add}, update {update}',
   '首行为列名（name, email, department, role），部门以 / 分级并自动创建；已有成员仅更新非空列，留空保持原值，新成员 role 默认 member': 'Header row: name, email, department, role. Departments use / and are created automatically; existing members only update non-blank columns, and new members default to member.',
+  '版本号参数无效。': 'Invalid base version.',
+  '该场景包已被其他管理员修改，请刷新对比后再保存。': 'This profile was modified by another administrator; reload and review before saving.',
+  '场景包已被他人修改': 'Profile modified by another administrator',
+  '你基于 v{base} 编辑，但服务端已更新到 v{latest}。重新载入会丢弃当前未保存修改，或取消以保留当前草稿并手动对比。': 'Your edits are based on v{base}, while the server is now at v{latest}. Reloading discards your unsaved edits, or keep your draft to review.',
+  '保留当前修改': 'Keep my edits',
+  '重新载入最新内容': 'Reload latest',
 }

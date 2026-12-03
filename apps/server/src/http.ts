@@ -9,10 +9,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 export class HttpError extends Error {
   readonly status: number
   readonly code: string
-  constructor(status: number, code: string, message?: string) {
+  readonly detail: Record<string, unknown> | undefined
+  constructor(status: number, code: string, message?: string, detail?: Record<string, unknown>) {
     super(message ?? code)
     this.status = status
     this.code = code
+    this.detail = detail
   }
 }
 

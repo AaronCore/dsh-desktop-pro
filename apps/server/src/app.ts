@@ -749,10 +749,14 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
   router.put('/admin/api/profiles/:id', async (ctx) => {
     const me = await admin(ctx)
-    const body = await readJson(ctx.req) as { spec?: unknown; note?: unknown; name?: unknown; description?: unknown }
+    const body = await readJson(ctx.req) as { spec?: unknown; note?: unknown; name?: unknown; description?: unknown; baseVersion?: unknown }
+    if (body.baseVersion !== undefined && (typeof body.baseVersion !== 'number' || !Number.isInteger(body.baseVersion) || body.baseVersion < 1)) {
+      throw new HttpError(400, 'invalid_base_version')
+    }
     const profile = await store.updateProfile(ctx.params['id'] ?? '', {
       spec: body.spec ?? {}, ...typeof body.note === 'string' && { note: body.note.slice(0, 500) },
       ...typeof body.name === 'string' && { name: body.name }, ...typeof body.description === 'string' && { description: body.description },
+      ...body.baseVersion !== undefined && { baseVersion: body.baseVersion },
     }, me.id)
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'profile.updated', target: profile.id, detail: { version: profile.current_version } })
     sendJson(ctx.res, 200, profile)
@@ -1473,7 +1477,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           }
           sendHtml(res, error.status, messagePage(lang, zh ? '登录没有完成' : 'Sign-in did not complete', reason, host(), actions))
         }
-        else sendJson(res, error.status, { error: error.code, message: error.message })
+        else sendJson(res, error.status, { error: error.code, message: error.message, ...error.detail })
         return
       }
       console.error('[server]', error)

@@ -282,6 +282,19 @@ try {
   assert.equal(preview.credentials.DSH_ORG_GATEWAY_KEY, '••••••', 'previews never show keys')
   console.log('✓ edits bump the revision; rollback is a new version; previews mask credentials')
 
+  // FIX-001: concurrent PUTs with the same baseVersion reject the second save with 409 profile_conflict.
+  const lockProfile = (await admin('POST', '/admin/api/profiles', { name: 'ConcurrentGuard', spec: { tools: { deny: ['bash'] } } })).body
+  assert.equal(lockProfile.current_version, 1)
+  const saveA = await admin('PUT', '/admin/api/profiles/' + lockProfile.id, { baseVersion: 1, spec: { tools: { deny: ['pwsh'] } }, note: 'admin A' })
+  assert.equal(saveA.status, 200)
+  assert.equal(saveA.body.current_version, 2)
+  const saveB = await admin('PUT', '/admin/api/profiles/' + lockProfile.id, { baseVersion: 1, spec: { tools: { deny: ['web_fetch'] } }, note: 'admin B' })
+  assert.equal(saveB.status, 409, 'stale baseVersion must be rejected with 409')
+  assert.equal(saveB.body.error, 'profile_conflict')
+  assert.equal(saveB.body.currentVersion, 2)
+  assert.equal((await admin('GET', '/admin/api/profiles/' + lockProfile.id)).body.versions.length, 2, 'only one new version created on conflict')
+  console.log('✓ baseVersion optimistic locking rejects stale concurrent saves with 409 profile_conflict (FIX-001)')
+
   // ---- up to date is decided per device ----
   const latest = await session.fetchDesiredState()
   await session.reportStatus({ revision: latest.revision, result: 'applied', problems: [], clientVersion: '1.0.0', appliedAt: new Date().toISOString() })
