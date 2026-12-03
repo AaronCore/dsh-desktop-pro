@@ -46,7 +46,8 @@ function contentSummary(spec) {
   if (routes) parts.push(badge(tf('{n} 个模型路由', { n: routes }), 'plain'))
   const plugins = (spec.plugins?.required?.length ?? 0) + (spec.plugins?.indexes?.length ?? 0)
   if (plugins) parts.push(badge(tf('插件 {n}', { n: plugins }), 'plain'))
-  if (spec.skills?.length) parts.push(badge('Skill ' + spec.skills.length, 'plain'))
+  const skillCount = (spec.skills?.length ?? 0) + (spec.skillLibrary?.length ?? 0)
+  if (skillCount) parts.push(badge('Skill ' + skillCount, 'plain'))
   const mcpCount = (spec.mcp?.length ?? 0) + (spec.mcpLibrary?.length ?? 0)
   if (mcpCount) parts.push(badge('MCP ' + mcpCount, 'plain'))
   if (spec.tools?.deny?.length) parts.push(badge(tf('禁用 {n} 个工具', { n: spec.tools.deny.length }), 'warn plain'))
@@ -454,8 +455,8 @@ export async function renderDetail(ctx, id, tab = 'config') {
   const isDirty = () => JSON.stringify(draft.spec) !== JSON.stringify(saved) || draft.name !== profile.name || draft.description !== (profile.description ?? '')
   const modelsDirty = () => stableJson(draft.spec.models ?? null) !== stableJson(saved.models ?? null)
   const toolsDirty = () => stableJson(draft.spec.tools ?? null) !== stableJson(saved.tools ?? null)
-  const extensionsDirty = () => stableJson({ p: draft.spec.plugins ?? null, s: draft.spec.skills ?? null, m: draft.spec.mcp ?? null, ml: draft.spec.mcpLibrary ?? null })
-    !== stableJson({ p: saved.plugins ?? null, s: saved.skills ?? null, m: saved.mcp ?? null, ml: saved.mcpLibrary ?? null })
+  const extensionsDirty = () => stableJson({ p: draft.spec.plugins ?? null, s: draft.spec.skills ?? null, sl: draft.spec.skillLibrary ?? null, m: draft.spec.mcp ?? null, ml: draft.spec.mcpLibrary ?? null })
+    !== stableJson({ p: saved.plugins ?? null, s: saved.skills ?? null, sl: saved.skillLibrary ?? null, m: saved.mcp ?? null, ml: saved.mcpLibrary ?? null })
   const advancedDirty = () => stableJson({ u: draft.spec.updates ?? null, o: draft.spec.offline ?? null })
     !== stableJson({ u: saved.updates ?? null, o: saved.offline ?? null })
 
@@ -514,7 +515,10 @@ export async function renderDetail(ctx, id, tab = 'config') {
   let body
   if (normalizedTab === 'assign') body = assignTab(ctx, profile, mine, departments, users, devices, reach)
   else if (normalizedTab === 'tools') body = toolsTab(draft, changed, writable)
-  else if (normalizedTab === 'extensions') body = extensionsTab(draft, changed, writable)
+  else if (normalizedTab === 'extensions') {
+    const librarySkills = await api('GET', '/admin/api/skills').catch(() => [])
+    body = extensionsTab(draft, changed, writable, librarySkills)
+  }
   else if (normalizedTab === 'advanced') body = advancedTab(ctx, profile, users, draft, changed, writable, tab === 'json')
   else {
     const catalog = ctx.me.gateway === 'direct' ? await api('GET', '/admin/api/catalog') : { upstreams: [], models: [] }
@@ -700,8 +704,10 @@ function toolsTab(draft, changed, writable) {
   return host
 }
 
-function extensionsTab(draft, changed, writable) {
+function extensionsTab(draft, changed, writable, librarySkills = []) {
   const spec = draft.spec
+  const skillById = new Map(librarySkills.map(item => [item.id, item]))
+  const globalSkills = librarySkills.filter(item => item.distribution === 'everyone')
   const host = h('div')
   const redraw = () => { changed(); host.replaceChildren(...sections()) }
   const sections = () => [
@@ -754,12 +760,31 @@ function extensionsTab(draft, changed, writable) {
           redraw()
         } }),
       ] : [],
-      body: (spec.skills ?? []).length === 0 ? h('p', { class: 'muted' }, t('暂无下发 Skill')) : spec.skills.map(skill => h('div', { class: 'subsection' },
-        h('div', { class: 'subsection-head' }, icon('book'),
-          h('input', { value: skill.name, disabled: !writable, 'aria-label': t('Skill 名称'), class: 'mono', oninput: (event) => { skill.name = event.target.value; changed() } }),
-          Object.keys(skill.files).length > 1 && h('span', { class: 'faint' }, tf('另有 {n} 个附带文件，在 JSON 里编辑', { n: Object.keys(skill.files).length - 1 })),
-          writable && button(t('移除'), { kind: 'small ghost', onclick: () => { spec.skills = spec.skills.filter(item => item !== skill); if (spec.skills.length === 0) delete spec.skills; redraw() } })),
-        h('textarea', { class: 'skill', disabled: !writable, 'aria-label': tf('{name} 的 SKILL.md', { name: skill.name }), value: skill.files['SKILL.md'] ?? '', oninput: (event) => { skill.files['SKILL.md'] = event.target.value; changed() } }))),
+      body: [
+        globalSkills.length > 0 && callout('info', h('span', {},
+          tf('Skill 库已设为「所有人」自动下发的 Skill（{n} 个）：', { n: globalSkills.length }),
+          ...globalSkills.flatMap((item, index) => [index > 0 && '、', h('a', { href: '#/skills/' + encodeURIComponent(item.id) }, item.title)]),
+          ' ',
+          h('a', { href: '#/skills' }, t('前往 Skill 库调整')))),
+        (spec.skillLibrary ?? []).length > 0 && table([
+          { label: 'Skill', cell: id => h('div', {},
+            h('a', { class: 'cell-title', href: '#/skills/' + encodeURIComponent(id) }, skillById.get(id)?.title ?? id),
+            h('div', { class: 'cell-sub mono' }, id)) },
+          { label: t('来源'), cell: id => badge(skillById.has(id) ? t('Skill 库 · v{n}').replace('{n}', String(skillById.get(id).version)) : t('库中已删除'), skillById.has(id) ? 'plain' : 'warn') },
+          { label: '', className: 'right', cell: id => writable && button('', { kind: 'ghost icon-only small', iconName: 'x', title: tf('移除 {name}', { name: id }), onclick: () => {
+            spec.skillLibrary = spec.skillLibrary.filter(item => item !== id)
+            if (spec.skillLibrary.length === 0) delete spec.skillLibrary
+            redraw()
+          } }) },
+        ], spec.skillLibrary ?? []),
+        ...(spec.skills ?? []).map(skill => h('div', { class: 'subsection' },
+          h('div', { class: 'subsection-head' }, icon('book'),
+            h('input', { value: skill.name, disabled: !writable, 'aria-label': t('Skill 名称'), class: 'mono', oninput: (event) => { skill.name = event.target.value; changed() } }),
+            Object.keys(skill.files).length > 1 && h('span', { class: 'faint' }, tf('另有 {n} 个附带文件，在 JSON 里编辑', { n: Object.keys(skill.files).length - 1 })),
+            writable && button(t('移除'), { kind: 'small ghost', onclick: () => { spec.skills = spec.skills.filter(item => item !== skill); if (spec.skills.length === 0) delete spec.skills; redraw() } })),
+          h('textarea', { class: 'skill', disabled: !writable, 'aria-label': tf('{name} 的 SKILL.md', { name: skill.name }), value: skill.files['SKILL.md'] ?? '', oninput: (event) => { skill.files['SKILL.md'] = event.target.value; changed() } }))),
+        (spec.skillLibrary ?? []).length === 0 && (spec.skills ?? []).length === 0 && h('p', { class: 'muted' }, t('暂无场景包专属 Skill')),
+      ],
     }),
     // mcp
     panel({
@@ -794,7 +819,8 @@ function extensionsTab(draft, changed, writable) {
 
 async function pickSkillFromLibrary(spec, redraw) {
   const list = await api('GET', '/admin/api/skills')
-  const chosen = new Set((spec.skills ?? []).map(item => item.name))
+  const inline = new Set((spec.skills ?? []).map(item => item.name))
+  const chosen = new Set(spec.skillLibrary ?? [])
   const initial = new Set(chosen)
   const picked = await openDialog({
     title: t('从 Skill 库选择'),
@@ -804,9 +830,9 @@ async function pickSkillFromLibrary(spec, redraw) {
       body: list.length === 0
         ? empty({ iconName: 'book', title: t('Skill 库还是空的'), text: t('先在 Skill 库创建或导入 Skill，再在这里按场景包下发。'), action: h('a', { class: 'btn', href: '#/skills', onclick: () => close() }, t('去 Skill 库')) })
         : [
-          h('p', { class: 'muted' }, t('勾选的 Skill（含附带参考文件）将随此场景包自动下发到对应成员设备。')),
-          h('div', { class: 'checks' }, list.map(item => h('label', { class: 'check' + (chosen.has(item.id) ? ' on' : '') },
-            h('input', { type: 'checkbox', checked: chosen.has(item.id), onchange: (event) => {
+          h('p', { class: 'muted' }, t('勾选的 Skill 将按引用随此场景包下发到对应成员设备，Skill 库更新后自动同步。')),
+          h('div', { class: 'checks' }, list.map(item => h('label', { class: 'check' + (chosen.has(item.id) || inline.has(item.id) ? ' on' : '') },
+            h('input', { type: 'checkbox', checked: chosen.has(item.id) || inline.has(item.id), disabled: inline.has(item.id), onchange: (event) => {
               if (event.target.checked) chosen.add(item.id); else chosen.delete(item.id)
               event.target.closest('.check').classList.toggle('on', event.target.checked)
             } }),
@@ -818,14 +844,8 @@ async function pickSkillFromLibrary(spec, redraw) {
     }),
   })
   if (!picked) return
-  const fromLib = new Set(list.map(item => item.id))
-  const kept = (spec.skills ?? []).filter(item => !fromLib.has(item.name) || chosen.has(item.name))
-  const byName = new Map(kept.map(item => [item.name, item]))
-  const toFetch = list.filter(item => chosen.has(item.id) && !byName.has(item.id))
-  const details = await Promise.all(toFetch.map(item => api('GET', '/admin/api/skills/' + encodeURIComponent(item.id))))
-  for (const detail of details) byName.set(detail.id, { name: detail.id, files: detail.files })
-  spec.skills = [...byName.values()]
-  if (spec.skills.length === 0) delete spec.skills
+  if (chosen.size > 0) spec.skillLibrary = [...chosen]
+  else delete spec.skillLibrary
   redraw()
 }
 

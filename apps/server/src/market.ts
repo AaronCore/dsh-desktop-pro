@@ -18,15 +18,17 @@
  */
 
 import { createHmac } from 'node:crypto'
-import { validateProfileSpec, type ManagedMcpServer } from '@dsh-desktop-pro/protocol'
+import { validateProfileSpec, type ManagedMcpServer, type ManagedSkill } from '@dsh-desktop-pro/protocol'
 import type { ServerConfig } from './config.ts'
 import { newId, safeEqual, type Sealer } from './crypto.ts'
 import type { Db } from './db.ts'
 import { HttpError } from './http.ts'
 import type { User } from './store.ts'
 
-export const SKILL_DISTRIBUTIONS = ['everyone', 'optional'] as const
+export const SKILL_DISTRIBUTIONS = ['everyone', 'optional', 'profile'] as const
 export type SkillDistribution = typeof SKILL_DISTRIBUTIONS[number]
+export const MCP_DISTRIBUTIONS = ['everyone', 'optional'] as const
+export type McpDistribution = typeof MCP_DISTRIBUTIONS[number]
 
 /** Literal text, or translations keyed by language with an English fallback (the official LocalizedText). */
 export type LocalizedText = string | Record<string, string>
@@ -92,7 +94,7 @@ export interface LibraryMcp {
   id: string
   title: string
   description: string | null
-  distribution: SkillDistribution
+  distribution: McpDistribution
   version: number
   config: ManagedMcpServer
   proxy: boolean
@@ -539,9 +541,10 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
   // ---------- skills ----------
 
   function toSkill(row: SkillRow, subscribers: number): LibrarySkill {
+    const distribution: SkillDistribution = row.distribution === 'optional' ? 'optional' : row.distribution === 'profile' ? 'profile' : 'everyone'
     return {
       id: row.id, title: row.title, description: row.description,
-      distribution: row.distribution === 'optional' ? 'optional' : 'everyone',
+      distribution,
       version: row.version, files: JSON.parse(row.files) as Record<string, string>, subscribers,
       createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
     }
@@ -596,11 +599,14 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
   /** What the client's skill list shows one person. */
   async function skillsForClient(userId: string) {
     const mine = await subscribed(userId)
-    return (await skills()).map(item => ({
-      id: item.id, title: item.title, ...item.description !== null && { description: item.description },
-      distribution: item.distribution, version: item.version, updatedAt: new Date(item.updatedAt).toISOString(),
-      installed: item.distribution === 'everyone' || mine.has(item.id),
-    }))
+    return (await skills())
+      .filter(item => item.distribution !== 'profile')
+      .map(item => ({
+        id: item.id, title: item.title, ...item.description !== null && { description: item.description },
+        distribution: item.distribution === 'optional' ? 'optional' as const : 'everyone' as const,
+        version: item.version, updatedAt: new Date(item.updatedAt).toISOString(),
+        installed: item.distribution === 'everyone' || mine.has(item.id),
+      }))
   }
 
   /** Whether the call changed anything. */
@@ -645,7 +651,7 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     const title = typeof input['title'] === 'string' && input['title'].trim() !== '' && input['title'].length <= 120 ? input['title'].trim() : undefined
     if (title === undefined) throw new HttpError(400, 'invalid_title')
     const distribution = input['distribution']
-    if (!(SKILL_DISTRIBUTIONS as readonly unknown[]).includes(distribution)) throw new HttpError(400, 'invalid_distribution')
+    if (!(MCP_DISTRIBUTIONS as readonly unknown[]).includes(distribution)) throw new HttpError(400, 'invalid_distribution')
     const rawConfig = input['config'] !== null && typeof input['config'] === 'object' && !Array.isArray(input['config'])
       ? input['config'] as Record<string, unknown>
       : {}
@@ -732,13 +738,15 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
   async function forPerson(person: User) {
     const all = await plugins()
     const mine = await subscribed(person.id)
-    const library = (await skills()).filter(item => item.distribution === 'everyone' || mine.has(item.id))
+    const allSkills = await skills()
+    const library = allSkills.filter(item => item.distribution === 'everyone' || (item.distribution === 'optional' && mine.has(item.id)))
     const mineMcp = await subscribedMcps(person.id)
     const mcpLibrary = await mcps()
     return {
       ...all.some(item => item.status === 'approved') && { indexUrl: indexUrl(person.id) },
       blocked: all.filter(item => item.status === 'blocked').map(item => item.name),
       skills: library.map(item => ({ name: item.id, files: item.files })),
+      skillsById: new Map<string, ManagedSkill>(allSkills.map(item => [item.id, { name: item.id, files: item.files }])),
       mcp: mcpLibrary.filter(item => item.distribution === 'everyone' || mineMcp.has(item.id)).map(item => item.config),
       mcpById: new Map(mcpLibrary.map(item => [item.id, item.config])),
       proxiedMcpIds: new Set(mcpLibrary.filter(item => item.proxy && item.config.transport === 'streamable-http').map(item => item.id)),
