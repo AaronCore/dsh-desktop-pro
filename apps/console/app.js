@@ -29,7 +29,7 @@ const NAV = [
   { group: null, items: [{ href: '#/overview', label: t('概览'), icon: 'overview' }] },
   { group: t('工作区配置'), items: [
     { href: '#/profiles', label: t('场景包'), icon: 'layers', count: () => counts.profiles },
-    { href: '#/models', label: t('模型与网关'), icon: 'cpu' },
+    { href: '#/models', label: t('模型库'), icon: 'cpu' },
     { href: '#/market', label: t('插件市场'), icon: 'store' },
     { href: '#/skills', label: t('Skill 库'), icon: 'book' },
     { href: '#/mcps', label: t('MCP 库'), icon: 'plug' },

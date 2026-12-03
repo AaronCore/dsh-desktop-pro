@@ -69,7 +69,7 @@ export async function render(ctx) {
       })
       return
     }
-    if (!await confirmAction({ title: tf('删除模型「{name}」？', { name: model.name }), text: t('删除后将从目录中移除，无法再通过模型网关调用'), confirmLabel: t('删除') })) return
+    if (!await confirmAction({ title: tf('删除模型「{name}」？', { name: model.name }), text: t('删除后将从模型库移除，员工无法再调用该模型'), confirmLabel: t('删除') })) return
     await busy(null, async () => { await api('DELETE', '/admin/api/catalog/models/' + encodeURIComponent(model.id)); toast(t('已删除模型')); ctx.refresh() })
   }
   const toggle = async (model, node) => {
@@ -81,7 +81,7 @@ export async function render(ctx) {
           profiles: used.map(profile => profile.name).join('、'),
           n: affected,
         })
-        : t('停用后，员工将无法通过模型网关调用该模型')
+        : t('停用后，员工将无法继续调用该模型')
       if (!await confirmAction({ title: tf('停用模型「{name}」？', { name: model.name }), text, confirmLabel: t('停用') })) return
     }
     await busy(node, async () => {
@@ -92,12 +92,12 @@ export async function render(ctx) {
   }
 
   const hasProviders = catalog.upstreams.length > 0
-  ctx.render([{ label: t('模型与网关') }], [
+  ctx.render([{ label: t('模型库') }], [
     pageHead({
-      title: t('模型与网关'),
+      title: t('模型库'),
       actions: writable && hasProviders ? [button(t('添加服务商'), { kind: 'primary', iconName: 'plus', onclick: () => providerPickerDialog(ctx, catalog) })] : [],
     }),
-    ctx.me.gateway !== 'direct' && callout('warn', t('模型目录仅对内置网关生效（DSH_GATEWAY=direct）')),
+    ctx.me.gateway !== 'direct' && callout('warn', t('模型库仅在内置托管模式下生效（DSH_GATEWAY=direct）')),
     !hasProviders && panel({ body: empty({
       iconName: 'gateway',
       title: t('暂无模型服务商'),
@@ -153,10 +153,10 @@ function gatewayAccess(ctx) {
     : [
       h('p', { class: 'muted' }, t('在服务端环境变量中设置 DSH_GATEWAY=direct 并重启后，即可在本页添加模型服务商')),
       h('p', { class: 'muted' }, t('如需对接 LiteLLM，请设置 DSH_GATEWAY=litellm，并配置 LITELLM_URL 与 LITELLM_MASTER_KEY')),
-      h('p', { class: 'muted' }, t('未启用网关时，可由员工在客户端自行配置模型与 API Key')),
+      h('p', { class: 'muted' }, t('未启用服务端托管时，可由员工在客户端自行配置模型与 API Key')),
     ]
   return h('details', { class: 'panel gateway-access', open: ctx.query.get('section') === 'gateway' },
-    h('summary', { class: 'panel-head' }, h('h2', {}, t('网关接入'))),
+    h('summary', { class: 'panel-head' }, h('h2', {}, t('服务端部署配置'))),
     h('div', { class: 'panel-body' }, body))
 }
 
@@ -601,7 +601,7 @@ function modelDialog(ctx, catalog, model, upstreamId) {
               : h('div', {}, upstreamId === 'default' ? t('默认服务商') : catalog.upstreams.find(upstream => upstream.id === upstreamId)?.name)),
             field(t('从服务商选择'), picker, pickerHelp)),
           h('div', { class: 'field-row' },
-            field(t('模型 ID'), idInput, t('在场景包与网关请求中使用的标识，保存后不可修改'), idError),
+            field(t('模型 ID'), idInput, t('在场景包与模型调用中使用的标识，保存后不可修改'), idError),
             field(t('显示名称'), nameInput)),
           h('div', { class: 'field-row' },
             field(t('服务商模型 ID'), upstreamModelInput, t('向服务商发起请求时使用的真实模型 ID，留空则与上方一致'))),

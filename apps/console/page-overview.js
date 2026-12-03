@@ -124,7 +124,7 @@ function miniTrendChart(summary, today) {
   const totalCost = values.reduce((sum, v) => sum + v, 0)
   const totalReqs = days.reduce((sum, day) => sum + (byDay.get(day)?.requests ?? 0), 0)
   if (totalReqs === 0) {
-    return empty({ iconName: 'chart', title: t('近 14 天暂无请求'), text: t('员工通过模型网关发起对话后，每日趋势将显示在此') })
+    return empty({ iconName: 'chart', title: t('近 14 天暂无请求'), text: t('员工开始使用模型后，每日趋势将显示在此') })
   }
   const useCost = totalCost > 0
   const pick = (row) => (row === undefined ? 0 : useCost ? row.costMicros : row.requests)
@@ -369,9 +369,9 @@ export async function render(ctx) {
       '#/usage',
     )
     : kpi(
-      t('模型网关'),
-      ctx.me.gateway === 'litellm' ? 'LiteLLM' : ctx.me.gateway === 'direct' ? t('内置网关') : t('未接入'),
-      t('查看网关配置'),
+      t('模型托管'),
+      ctx.me.gateway === 'litellm' ? 'LiteLLM' : ctx.me.gateway === 'direct' ? t('内置托管') : t('未接入'),
+      t('查看模型配置'),
       '#/models',
     )
 

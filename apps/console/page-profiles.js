@@ -785,7 +785,7 @@ function modelsTab(ctx, draft, changed, writable, catalog) {
         ? [button(t('选择模型'), { kind: 'small', iconName: 'cpu', onclick: () => busy(null, () => pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw)) })]
         : [],
       body: [
-        ctx.me.gateway !== 'direct' && callout('info', t('从模型目录选择模型需启用内置网关；现有模型配置仍可查看或移除')),
+        ctx.me.gateway !== 'direct' && callout('info', t('从模型库选择模型需启用服务端内置托管（DSH_GATEWAY=direct）；现有模型配置仍可查看或移除')),
         rows.length === 0
           ? h('p', { class: 'muted' }, t('未指定模型。员工需在客户端自行配置模型与 API Key'))
           : [
@@ -1212,8 +1212,8 @@ async function pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw) {
     isDirty: () => !sameMembers(chosen, initial),
     build: (close) => ({
       body: choices.length === 0
-        ? empty({ iconName: 'cpu', title: t('暂无可选模型'), text: t('请先在「模型与网关」中添加并启用模型'), action: h('a', { class: 'btn', href: '#/models', onclick: () => close() }, t('前往模型与网关')) })
-        : [h('p', { class: 'muted' }, t('勾选的模型将显示在员工的模型列表中，请求经公司网关转发并按目录单价计费')), choices],
+        ? empty({ iconName: 'cpu', title: t('暂无可选模型'), text: t('请先在「模型库」中添加并启用模型'), action: h('a', { class: 'btn', href: '#/models', onclick: () => close() }, t('前往模型库')) })
+        : [h('p', { class: 'muted' }, t('勾选的模型将显示在员工的模型列表中，并按模型库单价统计费用')), choices],
       actions: choices.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('使用这些模型'), { kind: 'primary', onclick: () => close(true) })],
     }),
   })
@@ -1229,7 +1229,7 @@ async function pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw) {
   else {
     const key = 'org-gateway-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
     spec.models ??= { providers: {} }
-    spec.models.providers[key] = { displayName: t('公司模型网关'), api: 'openai-completions', baseURL: ctx.me.gatewayUrl, credential: gatewayCredential, models }
+    spec.models.providers[key] = { displayName: t('公司模型'), api: 'openai-completions', baseURL: ctx.me.gatewayUrl, credential: gatewayCredential, models }
   }
   redraw()
 }

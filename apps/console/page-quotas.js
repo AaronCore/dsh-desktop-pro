@@ -91,9 +91,9 @@ export async function render(ctx) {
       actions: writable && rows.length > 0 ? [button(t('新建额度'), { kind: 'primary', iconName: 'plus', onclick: () => quotaDialog(ctx, { users, departments, catalog, mcps }) })] : [],
     }),
     usageNavTabs('quotas'),
-    ctx.me.gateway !== 'direct' && callout('warn', t('额度仅对内置网关生效（DSH_GATEWAY=direct）')),
+    ctx.me.gateway !== 'direct' && callout('warn', t('额度管控仅在内置托管模式下生效（DSH_GATEWAY=direct）')),
     ctx.me.gateway === 'direct' && hasCostQuota && unpricedEnabled.length > 0 && callout('warn', h('span', {},
-      tf('模型目录中有 {n} 个已启用模型尚未设置单价，它们的请求不会计入费用额度', { n: unpricedEnabled.length }), ' ',
+      tf('模型库中有 {n} 个已启用模型尚未设置单价，它们的调用不会计入费用额度', { n: unpricedEnabled.length }), ' ',
       h('a', { href: '#/models' }, t('前往设置单价')))),
     quotaPresets,
     panel({
@@ -192,7 +192,7 @@ export function quotaDialog(ctx, { users, departments, catalog, mcps = [] }, quo
           ? select([['', t('选择模型')], ...catalog.models.filter(model => model.enabled).map(model => [model.id, model.name + ' / ' + model.id])], draft.fallbackModel ?? '', (value) => { draft.fallbackModel = value || null; setFieldError(fallbackSelect, fallbackError, '') }, t('备用模型'))
           : null
         host.replaceChildren(...[
-          field(t('管控对象'), select([['llm', t('模型网关')], ['mcp', t('MCP 代理调用')]], draft.targetType, (value) => {
+          field(t('管控对象'), select([['llm', t('模型调用')], ['mcp', t('MCP 调用')]], draft.targetType, (value) => {
             draft.targetType = value
             if (value === 'mcp') {
               draft.metric = 'requests'
@@ -207,7 +207,7 @@ export function quotaDialog(ctx, { users, departments, catalog, mcps = [] }, quo
           }, t('管控对象'))),
           isMcp && field(t('目标 MCP'), select(mcpOptions, draft.targetId ?? '', (value) => { draft.targetId = value || null }, t('目标 MCP')),
             proxiedMcps.length === 0
-              ? h('span', {}, t('当前暂无开启网关代理的 MCP，'), h('a', { href: '#/mcps', onclick: () => close() }, t('前往 MCP 库开启')))
+              ? h('span', {}, t('当前暂无开启服务端代理的 MCP，'), h('a', { href: '#/mcps', onclick: () => close() }, t('前往 MCP 库开启')))
               : t('仅统计工具调用（tools/call），查询工具列表不计入额度')),
           field(t('适用范围'), select(Object.entries(SCOPE_LABEL), draft.scopeType, (value) => { draft.scopeType = value; draft.scopeId = null; setFieldError(null, scopeError, ''); draw() }, t('适用范围')),
             { tenant: t('全公司所有人的用量合并计算'), department: t('该部门及下级部门所有人的用量合并计算'), member_default: t('每位成员分别计算，适合设置人均上限'), user: t('仅对该成员生效，优先于人均默认上限') }[draft.scopeType]),
@@ -244,15 +244,15 @@ export function quotaDialog(ctx, { users, departments, catalog, mcps = [] }, quo
             isMcp
               ? t('达到上限后将拦截工具调用，并向模型返回超限提示')
               : draft.metric === 'cost'
-                ? t('按模型目录单价计算；未定价模型不计入费用')
+                ? t('按模型库单价计算；未定价模型不计入费用')
                 : draft.metric === 'tokens'
                   ? t('输入（含缓存命中）加输出的 Token 总量')
                   : draft.period === 'minute'
                     ? t('按分钟限制请求次数，适合防范脚本高频调用')
-                    : t('按所选周期内向模型网关发起的请求总次数统计'), amountError),
+                    : t('按所选周期内的模型请求总次数统计'), amountError),
           !isMcp && field(t('超限处理'), select([['block', t('拦截请求并提示超限')], ['fallback', t('自动切换为备用模型')]], draft.action, (value) => { draft.action = value; setFieldError(fallbackSelect, fallbackError, ''); draw() }, t('超限处理'))),
           !isMcp && draft.action === 'fallback' && field(t('备用模型'), fallbackSelect,
-            catalog.models.length === 0 ? t('请先在「模型与网关」中添加模型') : t('建议选择更经济的模型，让员工达到上限后仍可继续工作'), fallbackError),
+            catalog.models.length === 0 ? t('请先在「模型库」中添加模型') : t('建议选择更经济的模型，让员工达到上限后仍可继续工作'), fallbackError),
         ].filter(Boolean))
       }
       draw()

@@ -788,7 +788,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
     if (disabling) {
       const ok = await confirmAction({
         title: tf('停用「{name}」？', { name: person.name }),
-        text: tf('将立即退出 {name} 的所有登录会话，并吊销其网关 Key 与全部设备；在线设备将自动清除组织配置，个人会话记录会保留', { name: person.name }),
+        text: tf('将立即退出 {name} 的所有登录会话，并吊销其访问密钥与全部设备；在线设备将自动清除组织配置，个人会话记录会保留', { name: person.name }),
         confirmLabel: t('停用'),
       })
       if (!ok) return
@@ -933,7 +933,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
   }
 
   ctx.render([{ label: t('成员与组织'), href: '#/members' }, { label: person.name }], [
-    person.status !== 'active' ? callout('warn', t('该成员已停用，无法登录且网关 Key 已吊销')) : null,
+    person.status !== 'active' ? callout('warn', t('该成员已停用，无法登录且访问密钥已吊销')) : null,
     hero,
     tabs(tabItems, activeTab),
     body,
@@ -990,7 +990,7 @@ async function loadMemberUsage(ctx, person, departments) {
             { label: t('占比'), cell: row => shareBar(row.tokens, totals.tokens, percent(row.tokens, totals.tokens)) },
           ], summary.byModel.slice(0, 5)),
         ]
-        : h('p', { class: 'muted' }, t('近 30 天暂无网关请求记录')),
+        : h('p', { class: 'muted' }, t('近 30 天暂无使用记录')),
     ],
   })
 

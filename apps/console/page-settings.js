@@ -90,7 +90,7 @@ export async function renderDistribution(ctx) {
     }),
     panel({
       title: t('个人模式策略'),
-      description: t('决定已接入设备是否允许员工切换回个人模式。个人模式下将使用个人密钥，不受企业策略与网关额度管控'),
+      description: t('决定已接入设备是否允许员工切换回个人模式。个人模式下将使用个人密钥，不受企业策略与额度管控'),
       body: [
         h('div', { class: 'filters' },
           h('div', { class: 'segmented small', role: 'group', 'aria-label': t('个人模式权限') },

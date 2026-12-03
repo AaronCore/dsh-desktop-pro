@@ -194,7 +194,7 @@ function previewDialog(ctx, source) {
     wide: true,
     build: (close) => {
       const apply = button(t('按预览同步'), { kind: 'primary', disabled: true, onclick: () => busy(apply, async () => {
-        if (plan.blocked && !await confirmAction({ title: t('确认强制同步？'), text: tf('将立即停用 {n} 位成员，他们的登录会话、网关 Key 与设备将同时失效', { n: plan.blocked.disabling }), confirmLabel: t('强制同步'), typeToConfirm: String(plan.blocked.disabling) })) return
+        if (plan.blocked && !await confirmAction({ title: t('确认强制同步？'), text: tf('将立即停用 {n} 位成员，他们的登录会话、访问密钥与设备将同时失效', { n: plan.blocked.disabling }), confirmLabel: t('强制同步'), typeToConfirm: String(plan.blocked.disabling) })) return
         await syncNow(ctx, plan.blocked !== null)
         close(true)
       }) })

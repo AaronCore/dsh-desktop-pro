@@ -32,7 +32,7 @@ export async function render(ctx) {
     ctx.render([{ label: t('用量与额度') }], [
       pageHead({ title: t('用量与额度') }),
       usageTabs,
-      panel({ body: empty({ iconName: 'chart', title: t('需要启用内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）后，所有模型请求与费用将记录在此。若使用 LiteLLM，请在 LiteLLM 控制台查看用量'), action: h('a', { class: 'btn', href: '#/models?section=gateway' }, t('网关接入')) }) }),
+      panel({ body: empty({ iconName: 'chart', title: t('需要启用服务端内置托管'), text: t('在服务端启用内置托管（DSH_GATEWAY=direct）后，所有模型请求与费用将记录在此。若使用 LiteLLM，请在 LiteLLM 控制台查看用量'), action: h('a', { class: 'btn', href: '#/models?section=gateway' }, t('查看配置')) }) }),
     ])
     return
   }
@@ -82,7 +82,7 @@ export async function render(ctx) {
   const kpis = h('div', { class: 'kpis' },
     kpi(t('请求'), full(totals.requests), tf('成功率 {p}', { p: percent(totals.ok, totals.requests) }) + ' / ' + t('首字延迟') + ' ' + duration(totals.ttftP50)),
     kpi('Token', compact(totals.tokens), tf('输入 {i} / 输出 {o}', { i: compact(totals.input + totals.cacheRead), o: compact(totals.output) })),
-    kpi(t('费用'), yuan(totals.costMicros), totals.unpriced > 0 ? tf('{n} 次请求使用了未定价模型', { n: full(totals.unpriced) }) : t('按模型目录单价估算'), totals.unpriced > 0 ? 'warn' : ''),
+    kpi(t('费用'), yuan(totals.costMicros), totals.unpriced > 0 ? tf('{n} 次请求使用了未定价模型', { n: full(totals.unpriced) }) : t('按模型库单价估算'), totals.unpriced > 0 ? 'warn' : ''),
     kpi(t('活跃成员'), full(totals.people), totals.refused > 0 ? tf('被拦截 {n} 次', { n: full(totals.refused) }) : t('无拦截请求')))
 
   const breakdownRows = { user: summary.byUser, department: summary.byDepartment, model: summary.byModel, client: summary.byClient }[breakdown]
@@ -229,7 +229,7 @@ export async function renderMcp(ctx) {
     ctx.render([{ label: t('用量与额度') }], [
       pageHead({ title: t('用量与额度') }),
       usageTabs,
-      panel({ body: empty({ iconName: 'chart', title: t('需要启用内置网关'), text: t('启用内置网关（DSH_GATEWAY=direct）并开启 MCP 网关代理后，工具调用次数、耗时与成功率将记录在此'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) }),
+      panel({ body: empty({ iconName: 'chart', title: t('需要启用服务端内置托管'), text: t('在服务端启用内置托管（DSH_GATEWAY=direct）并为 MCP 开启服务端代理后，工具调用次数、耗时与成功率将记录在此'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) }),
     ])
     return
   }
@@ -296,7 +296,7 @@ export async function renderMcp(ctx) {
     usageTabs,
     filters,
     totals.calls === 0
-      ? panel({ body: empty({ iconName: 'chart', title: t('暂无 MCP 调用记录'), text: t('在「MCP 库」中为远程 MCP 开启网关代理后，工具调用记录将显示在此'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) })
+      ? panel({ body: empty({ iconName: 'chart', title: t('暂无 MCP 调用记录'), text: t('在「MCP 库」中为远程 MCP 开启服务端代理后，工具调用记录将显示在此'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) })
       : [
         kpis,
         panel({ title: t('调用趋势'), body: mcpTrendChart(summary) }),
