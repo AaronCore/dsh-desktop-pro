@@ -416,7 +416,8 @@ try {
   assert.deepEqual([pendingBoot.open, pendingBoot.hasAdmin], [true, true], 'bootstrap stays open until an admin signs in, while reporting hasAdmin')
   const adaCookie = 'dsh_console=' + await app.auth.consoleSession(await app.store.user(firstAdmin.id))
   const closedBoot = (await admin('GET', '/admin/api/bootstrap', undefined, '')).body
-  assert.deepEqual([closedBoot.open, closedBoot.hasAdmin], [false, true], 'bootstrap closes once an admin signs in')
+  assert.deepEqual([closedBoot.open, closedBoot.hasAdmin, closedBoot.authenticated], [false, true, false], 'bootstrap closes once an admin signs in and reports authenticated:false without cookie')
+  assert.equal((await admin('GET', '/admin/api/bootstrap', undefined, adaCookie)).body.authenticated, true, 'FIX-031: /admin/api/bootstrap reports authenticated:true when signed in')
   assert.equal((await admin('GET', '/admin/api/me')).status, 401, 'the bootstrap session stops working')
   const again = await fetch(base + '/admin/api/session', { method: 'POST', body: JSON.stringify({ token: 'bootstrap-secret' }) })
   assert.equal(again.status, 403, 'and the token opens nothing any more')

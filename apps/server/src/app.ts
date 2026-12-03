@@ -564,12 +564,35 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendHtml(res, 200, signInPage({ organization: (await store.tenant()).name, flowId: flow.id, methods, devLogin: config.devLogin, audience: 'console', lang, host: host() }))
   })
 
+  interface Admin { id: string; name: string; role: Role | 'bootstrap' }
+  async function optionalAdmin(ctx: Context): Promise<Admin | undefined> {
+    const cookie = cookies(ctx.req)[CONSOLE_COOKIE] ?? bearer(ctx.req) ?? ''
+    if (cookie === '') return undefined
+    if (cookie.startsWith('bootstrap:')) {
+      return (await auth.bootstrapValid(cookie.slice(10)))
+        ? { id: 'bootstrap', name: 'Bootstrap administrator', role: 'bootstrap' }
+        : undefined
+    }
+    const person = await auth.consolePerson(cookie)
+    return person === undefined ? undefined : { id: person.id, name: person.name, role: person.role }
+  }
+
+  async function admin(ctx: Context, write = true): Promise<Admin> {
+    const current = await optionalAdmin(ctx)
+    if (current === undefined) throw new HttpError(401, 'unauthorized')
+    // Auditors read everything and change nothing; bootstrap and full admins may write.
+    if (write && current.role !== 'admin' && current.role !== 'bootstrap') throw new HttpError(403, 'read_only')
+    return current
+  }
+
   // Unauthenticated by design: the console's sign-in page asks whether
   // first-run setup is still open, so it can point a first-time operator at
   // the bootstrap token. Reveals one bit of setup state, never the token.
-  router.get('/admin/api/bootstrap', async ({ res }) => {
-    const [open, hasAdmin, tenant] = await Promise.all([auth.bootstrapOpen(), hasActiveAdmin(), store.tenant()])
-    sendJson(res, 200, { open, hasAdmin, organization: { name: tenant.name }, signIn: auth.signInMethods() })
+  router.get('/admin/api/bootstrap', async (ctx) => {
+    const [open, hasAdmin, tenant, current] = await Promise.all([
+      auth.bootstrapOpen(), hasActiveAdmin(), store.tenant(), optionalAdmin(ctx),
+    ])
+    sendJson(ctx.res, 200, { open, hasAdmin, authenticated: current !== undefined, organization: { name: tenant.name }, signIn: auth.signInMethods() })
   })
 
   router.post('/admin/api/session', async ({ req, res }) => {
@@ -587,20 +610,6 @@ export async function createApp(options: AppOptions): Promise<App> {
     setCookie(res, CONSOLE_COOKIE, '', { secure: secureCookies, maxAge: 0 })
     sendJson(res, 200, { ok: true })
   })
-
-  interface Admin { id: string; name: string; role: Role | 'bootstrap' }
-  async function admin(ctx: Context, write = true): Promise<Admin> {
-    const cookie = cookies(ctx.req)[CONSOLE_COOKIE] ?? bearer(ctx.req) ?? ''
-    if (cookie.startsWith('bootstrap:')) {
-      if (await auth.bootstrapValid(cookie.slice(10))) return { id: 'bootstrap', name: 'Bootstrap administrator', role: 'bootstrap' }
-      throw new HttpError(401, 'unauthorized')
-    }
-    const person = await auth.consolePerson(cookie)
-    if (person === undefined) throw new HttpError(401, 'unauthorized')
-    // Auditors read everything and change nothing.
-    if (write && person.role !== 'admin') throw new HttpError(403, 'read_only')
-    return { id: person.id, name: person.name, role: person.role }
-  }
 
   // ---------- admin API ----------
 

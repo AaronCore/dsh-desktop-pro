@@ -291,13 +291,15 @@ window.addEventListener('hashchange', () => {
 })
 window.addEventListener('beforeunload', (event) => { if (dirty) event.preventDefault() })
 
-async function login() {
+async function login(prefetchedInfo) {
   closeAllDialogs({ includeLeaveGuard: true })
   rememberReturnHash()
   // Ask the server for first-run setup state and configured sign-in methods
   // (never the token). An older server without the endpoint answers 404.
-  let info = null
-  try { info = await api('GET', '/admin/api/bootstrap') } catch { info = null }
+  let info = prefetchedInfo ?? null
+  if (info === null) {
+    try { info = await api('GET', '/admin/api/bootstrap') } catch { info = null }
+  }
   const setupOpen = info?.open === true
   const hasAdmin = info?.hasAdmin ?? !setupOpen
   const needsInitialSetup = setupOpen && !hasAdmin
@@ -418,6 +420,7 @@ async function login() {
 }
 
 document.title = t('DSH Desktop Pro 控制台')
+<<<<<<< HEAD
 setUnauthorizedHandler(() => {
   if (me === null) return
   me = null
@@ -433,4 +436,21 @@ try {
 } catch (error) {
   if (error.status === 401) login()
   else toast(error.message, 'bad')
+=======
+let initialBootstrap = null
+try { initialBootstrap = await api('GET', '/admin/api/bootstrap') } catch { initialBootstrap = null }
+if (initialBootstrap?.authenticated === false) {
+  await login(initialBootstrap)
+} else {
+  try {
+    me = await api('GET', '/admin/api/me')
+    const savedHash = consumeReturnHash()
+    if (!location.hash) history.replaceState(null, '', savedHash || '#/overview')
+    lastHash = location.hash
+    await route()
+  } catch (error) {
+    if (error.status === 401) await login(initialBootstrap)
+    else toast(error.message, 'bad')
+  }
+>>>>>>> fix/batch-13-fix-031
 }
