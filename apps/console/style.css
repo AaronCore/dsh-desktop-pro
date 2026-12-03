@@ -148,6 +148,7 @@ svg.icon { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: no
 /* ---------- toolbar & tables ---------- */
 .toolbar { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-bottom: 1px solid var(--dsw-alias-border-l2); flex-wrap: wrap; }
 .toolbar .tabs { border-bottom: 0; margin: -12px 0; }
+.toolbar .tabs a { padding: 12px 0; }
 .search { position: relative; flex: 0 1 280px; }
 .search svg { position: absolute; left: 11px; top: 9px; color: var(--console-ink-secondary); pointer-events: none; }
 .search input { width: 100%; padding-left: 34px; }
@@ -341,13 +342,17 @@ details > summary::after {
 details[open] > summary::after { transform: rotate(180deg); }
 
 /* ---------- tabs ---------- */
-.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--dsw-alias-border-l2); margin-bottom: 20px; overflow-x: auto; overflow-y: hidden; }
-.tabs a { padding: 10px 14px; color: var(--console-ink-secondary); font-weight: 400; font-size: 14px; line-height: 22px; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; transition: color var(--ds-transition-duration-fast) var(--ds-ease-in-out); }
-.tabs a.active { color: var(--dsw-alias-label-primary); font-weight: 500; border-bottom-color: var(--dsw-alias-label-primary); }
+.tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--dsw-alias-border-l2); margin-bottom: 20px; overflow-x: auto; overflow-y: hidden; }
+.tabs a { position: relative; padding: 8px 0 10px; color: var(--console-ink-secondary); font-weight: 400; font-size: 14px; line-height: 22px; white-space: nowrap; transition: color var(--ds-transition-duration-fast) var(--ds-ease-in-out); }
+.tabs a::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 999px; corner-shape: round; background: transparent; transition: background-color var(--ds-transition-duration-fast) var(--ds-ease-in-out); }
+.tabs a.active { color: var(--dsw-alias-state-business-primary); font-weight: 500; }
+.tabs a.active::after { background: var(--dsw-alias-state-business-primary); }
 .tabs a .count { margin-left: 6px; font-size: 13px; line-height: 20px; color: var(--console-ink-muted); font-variant-numeric: tabular-nums; }
+.tabs a.active .count { color: currentColor; opacity: 0.78; }
 .tabs a .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; corner-shape: round; background: var(--dsw-alias-state-warn-primary); margin-left: 6px; vertical-align: 2px; }
 @media (hover: hover) {
-  .tabs a:hover { color: var(--dsw-alias-label-primary); text-decoration: none; }
+  .tabs a:hover:not(.active) { color: var(--dsw-alias-label-primary); text-decoration: none; }
+  .tabs a.active:hover { text-decoration: none; }
 }
 
 /* ---------- description lists ---------- */
