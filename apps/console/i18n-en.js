@@ -1978,4 +1978,7 @@ export const EN = {
   '目标 MCP 服务不存在。': 'The target MCP server does not exist.',
   'MCP 额度仅支持按调用次数统计。': 'MCP quotas only support call-count limits.',
   'MCP 额度仅支持超限拦截。': 'MCP quotas only support blocking when exceeded.',
+  '姓名、邮箱和部门来自公司通讯录，请在通讯录里修改。': 'Name, e-mail and department come from the company directory. Change them in the directory.',
+  '修改邮箱后，该成员当前的桌面端和控制台登录会话将立即失效，需用新邮箱重新登录': 'Changing e-mail signs this member out of desktop and console immediately; they must sign in again with the new address.',
+  '已保存，该成员需使用新邮箱重新登录': 'Saved; this member must sign in again with the new e-mail address.',
 }

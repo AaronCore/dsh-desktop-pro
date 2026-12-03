@@ -126,19 +126,32 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   /**
    * An administrator's change. For someone an upstream directory manages, the
-   * directory owns the name and department; role and status stay here.
+   * directory owns the name, email and department; role and status stay here.
    */
-  async function updateUser(id: string, patch: { role?: Role; status?: 'active' | 'disabled'; departmentId?: string | null; name?: string }): Promise<User> {
-    const current = await user(id)
-    if (current === undefined) throw new HttpError(404, 'user_not_found')
-    if (current.source !== null && ((patch.name !== undefined && patch.name !== current.name) || (patch.departmentId !== undefined && patch.departmentId !== current.department_id))) {
-      throw new HttpError(409, 'managed_by_directory', 'Name and department come from the organisation directory.')
-    }
-    const disabledBy: User['disabled_by'] = patch.status === undefined ? current.disabled_by : patch.status === 'disabled' ? 'admin' : null
-    await db.run('UPDATE users SET name = $1, role = $2, status = $3, department_id = $4, disabled_by = $5, updated_at = $6 WHERE tenant_id = $7 AND id = $8', [
-      patch.name ?? current.name, patch.role ?? current.role, patch.status ?? current.status,
-      patch.departmentId === undefined ? current.department_id : patch.departmentId, disabledBy, Date.now(), tenantId, id,
-    ])
+  async function updateUser(id: string, patch: { role?: Role; status?: 'active' | 'disabled'; departmentId?: string | null; name?: string; email?: string }): Promise<User> {
+    await db.transaction(async (tx) => {
+      const current = await tx.get<User>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+      if (current === undefined) throw new HttpError(404, 'user_not_found')
+      const nextEmail = patch.email?.trim().toLowerCase()
+      if (current.source !== null && (
+        (patch.name !== undefined && patch.name !== current.name)
+        || (patch.departmentId !== undefined && patch.departmentId !== current.department_id)
+        || (nextEmail !== undefined && nextEmail !== current.email)
+      )) {
+        throw new HttpError(409, 'managed_by_directory', 'Name, email and department come from the organisation directory.')
+      }
+      if (nextEmail !== undefined && nextEmail !== current.email) {
+        const conflict = await tx.get<{ id: string }>('SELECT id FROM users WHERE tenant_id = $1 AND email = $2 AND id <> $3', [tenantId, nextEmail, id])
+        if (conflict !== undefined) throw new HttpError(409, 'email_taken')
+        // Evaluation sign-in binds provider 'dev' using the email address as subject.
+        await tx.run("DELETE FROM external_identities WHERE tenant_id = $1 AND user_id = $2 AND provider = 'dev'", [tenantId, id])
+      }
+      const disabledBy: User['disabled_by'] = patch.status === undefined ? current.disabled_by : patch.status === 'disabled' ? 'admin' : null
+      await tx.run('UPDATE users SET name = $1, email = $2, role = $3, status = $4, department_id = $5, disabled_by = $6, updated_at = $7 WHERE tenant_id = $8 AND id = $9', [
+        patch.name ?? current.name, nextEmail ?? current.email, patch.role ?? current.role, patch.status ?? current.status,
+        patch.departmentId === undefined ? current.department_id : patch.departmentId, disabledBy, Date.now(), tenantId, id,
+      ])
+    })
     await bumpRevision()
     return (await user(id)) as User
   }

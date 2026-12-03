@@ -312,6 +312,28 @@ try {
   assert.equal((await admin('POST', '/admin/api/devices/' + session.deviceId() + '/revoke', undefined, auditorCookie)).status, 403)
   console.log('✓ unknown people cannot sign in; auditors are read-only')
 
+  // ---- editing member e-mail revokes active sessions (FIX-012) ----
+  const erin = (await admin('POST', '/admin/api/users', { name: 'Erin', email: 'erin@acme.example' })).body
+  const erinSession = client('erin@acme.example', enrollment.value, 'erin')
+  await erinSession.signIn()
+  assert.equal((await erinSession.fetchDesiredState()).organization.id, 'acme')
+  assert.deepEqual([(await admin('PATCH', '/admin/api/users/' + erin.id, { email: 'not-an-email' })).status, (await admin('PATCH', '/admin/api/users/' + erin.id, { email: 'not-an-email' })).body.error], [400, 'invalid_email'])
+  assert.deepEqual([(await admin('PATCH', '/admin/api/users/' + erin.id, { email: 'alice@acme.example' })).status, (await admin('PATCH', '/admin/api/users/' + erin.id, { email: 'alice@acme.example' })).body.error], [409, 'email_taken'])
+  const updatedErin = await admin('PATCH', '/admin/api/users/' + erin.id, { email: 'erin.fixed@acme.example' })
+  assert.equal(updatedErin.status, 200)
+  assert.equal(updatedErin.body.email, 'erin.fixed@acme.example', 'FIX-012: admin can update member email')
+  assert.equal(updatedErin.body.id, erin.id, 'FIX-012: editing email preserves member ID and audit/usage identity')
+  // Wait for the short 1s access token expiry or test immediate access_token deletion + refresh_token revocation:
+  await assert.rejects(erinSession.fetchDesiredState(), error => error instanceof SessionError && error.kind === 'sign-in-required', 'FIX-012: changing email revokes active access and refresh tokens')
+  const erinReloginOld = client('erin@acme.example', enrollment.value, 'erin-old')
+  await assert.rejects(erinReloginOld.signIn(), /./, 'FIX-012: old dev email identity is cleared')
+  const erinReloginNew = client('erin.fixed@acme.example', enrollment.value, 'erin-new')
+  await erinReloginNew.signIn()
+  assert.equal((await erinReloginNew.fetchDesiredState()).organization.id, 'acme', 'FIX-012: member signs in cleanly with updated email')
+  await app.store.db.run("UPDATE users SET source = 'feishu' WHERE id = $1", [erin.id])
+  const dirEmailPatch = await admin('PATCH', '/admin/api/users/' + erin.id, { email: 'erin.dir@acme.example' })
+  assert.deepEqual([dirEmailPatch.status, dirEmailPatch.body.error], [409, 'managed_by_directory'], 'FIX-012: directory-managed email cannot be edited')
+
   // ---- off-boarding and device revocation ----
   const bobSession = client('bob@acme.example', enrollment.value, 'bob')
   const bobDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === bobSession.deviceId())
