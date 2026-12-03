@@ -11,6 +11,7 @@
  * of the same name winning, and every change audited.
  */
 import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -19,8 +20,9 @@ import { pathToFileURL } from 'node:url'
 import { validateEnrollment } from '@dsh-desktop-pro/protocol'
 import { createApp } from '../apps/server/src/app.ts'
 import { loadConfig } from '../apps/server/src/config.ts'
+import { createSealer } from '../apps/server/src/crypto.ts'
 import { openDb } from '../apps/server/src/db.ts'
-import { compareSemver, readSourceDocument } from '../apps/server/src/market.ts'
+import { compareSemver, createMarket, readSourceDocument } from '../apps/server/src/market.ts'
 import { PLAIN_CODEC, ServerSession } from '../src/main/enterprise/server-session.ts'
 
 // The official validator, from the bundled DSH runtime's dependencies. pnpm
@@ -146,7 +148,22 @@ try {
   // ---- the organisation index ----
   state = await session.fetchDesiredState()
   const indexUrl = state.plugins.indexes[0]
-  assert.match(indexUrl, new RegExp('^' + base.replace(/[.]/g, '\\.') + '/v1/market/[^/]+/index\\.json$'), 'the organisation index comes first in the document')
+  assert.match(indexUrl, new RegExp('^' + base.replace(/[.]/g, '\\.') + '/v1/market/[^/]+\\.[0-9a-z]+\\.[A-Za-z0-9_-]{32}/index\\.json$'), 'the organisation index comes first in the document behind a rotating bucket token')
+  const legacySig = createHmac('sha256', config.secret).update('market-index\n' + app.store.tenantId + '\n' + alice.id).digest('base64url').slice(0, 32)
+  assert.equal((await fetch(base + '/v1/market/' + alice.id + '.' + legacySig + '/index.json')).status, 404, 'FIX-023: legacy permanent two-part tokens are rejected')
+  let fakeNow = 10_000
+  const timedMarket = createMarket(app.store.db, app.store.tenantId, config, fetch, createSealer(config.secret), { now: () => fakeNow, tokenRotateMs: 1000, tokenGraceBuckets: 2 })
+  const urlBucket10 = timedMarket.indexUrl(alice.id)
+  fakeNow = 10_500
+  assert.equal(timedMarket.indexUrl(alice.id), urlBucket10, 'token stays identical within one rotation bucket')
+  fakeNow = 11_000
+  const urlBucket11 = timedMarket.indexUrl(alice.id)
+  assert.notEqual(urlBucket11, urlBucket10, 'token rotates when entering next bucket')
+  const extractToken = (u) => new URL(u).pathname.split('/')[3]
+  assert.equal(timedMarket.tokenUser(extractToken(urlBucket10)), alice.id, 'previous bucket stays valid during grace period')
+  fakeNow = 13_000
+  assert.equal(timedMarket.tokenUser(extractToken(urlBucket10)), undefined, 'FIX-023: expired bucket outside grace window is rejected')
+  assert.equal(timedMarket.tokenUser(extractToken(urlBucket11)), alice.id, 'newer bucket within grace stays valid')
   const bobUrl = (await bob.fetchDesiredState()).plugins.indexes[0]
   assert.notEqual(bobUrl, indexUrl, 'every person has their own index address')
   const index = await (await fetch(indexUrl)).json()

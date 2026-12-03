@@ -292,7 +292,19 @@ function optionalText(value: unknown, field: string, max: number): string | null
   return value.trim() === '' ? null : value.trim()
 }
 
-export function createMarket(db: Db, tenantId: string, config: ServerConfig, fetchImpl: typeof fetch, sealer: Sealer) {
+const MARKET_TOKEN_ROTATE_MS = 24 * 60 * 60 * 1000
+const MARKET_TOKEN_GRACE_BUCKETS = 7
+
+export interface MarketOptions {
+  now?: () => number
+  tokenRotateMs?: number
+  tokenGraceBuckets?: number
+}
+
+export function createMarket(db: Db, tenantId: string, config: ServerConfig, fetchImpl: typeof fetch, sealer: Sealer, options: MarketOptions = {}) {
+  const nowFn = options.now ?? Date.now
+  const rotateMs = options.tokenRotateMs ?? MARKET_TOKEN_ROTATE_MS
+  const graceBuckets = options.tokenGraceBuckets ?? MARKET_TOKEN_GRACE_BUCKETS
   // MCP env/header values routinely carry bearer tokens. Keep the whole entry
   // sealed at rest; the prefix leaves pre-encryption rows readable once so they
   // can be resealed without a destructive migration.
@@ -486,16 +498,35 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
 
   // ---------- the organisation's index ----------
 
-  function token(userId: string): string {
-    return userId + '.' + createHmac('sha256', config.secret).update('market-index\n' + tenantId + '\n' + userId).digest('base64url').slice(0, 32)
+  function tokenBucket(at = nowFn()): number {
+    return Math.floor(at / rotateMs)
   }
 
-  /** The person behind an index token, if it is genuine. */
+  function signBucket(userId: string, bucket: number): string {
+    return createHmac('sha256', config.secret)
+      .update('market-index-v2\n' + tenantId + '\n' + userId + '\n' + String(bucket))
+      .digest('base64url')
+      .slice(0, 32)
+  }
+
+  function token(userId: string, bucket = tokenBucket()): string {
+    return userId + '.' + bucket.toString(36) + '.' + signBucket(userId, bucket)
+  }
+
+  /** The person behind a short-lived rotating index token, if it is genuine and within the grace window. */
   function tokenUser(value: string): string | undefined {
-    const at = value.lastIndexOf('.')
-    if (at <= 0) return undefined
-    const userId = value.slice(0, at)
-    return safeEqual(token(userId), value) ? userId : undefined
+    const sigAt = value.lastIndexOf('.')
+    if (sigAt <= 0) return undefined
+    const bucketAt = value.lastIndexOf('.', sigAt - 1)
+    if (bucketAt <= 0) return undefined
+    const userId = value.slice(0, bucketAt)
+    const bucketStr = value.slice(bucketAt + 1, sigAt)
+    if (!/^[0-9a-z]+$/.test(bucketStr)) return undefined
+    const bucket = Number.parseInt(bucketStr, 36)
+    if (!Number.isSafeInteger(bucket) || bucket < 0 || bucket.toString(36) !== bucketStr) return undefined
+    const current = tokenBucket()
+    if (bucket < current - graceBuckets || bucket > current + 1) return undefined
+    return safeEqual(token(userId, bucket), value) ? userId : undefined
   }
 
   function indexUrl(userId: string): string {
@@ -748,7 +779,7 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
   return {
     sources, addSource, refreshSource, deleteSource, browse,
     plugins, plugin, approve, update, block, remove,
-    tokenUser, indexUrl, index,
+    tokenBucket, tokenUser, indexUrl, index,
     skills, skill, saveSkill, deleteSkill, skillsForClient, subscribe, subscribers,
     mcps, mcp, saveMcp, deleteMcp, mcpsForClient, subscribeMcp, mcpSubscribers, isSubscribedMcp, sealMcpConfigsAtRest,
     forPerson,
