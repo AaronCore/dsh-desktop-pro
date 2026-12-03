@@ -197,6 +197,10 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     + '<span class="state" id="ent-state" hidden></span></div></div>'
     + '<div class="group" id="ent-facts" style="margin-top:12px"></div>'
     + '<p class="caption status-text" id="ent-problems" hidden></p>'
+    + '<div id="ent-quotas-wrap" hidden>'
+    + '<h2 class="group-title">' + h('我的额度', 'My limits') + '</h2>'
+    + '<div class="group" id="ent-quotas"></div>'
+    + '</div>'
     + '<h2 class="group-title">' + h('操作', 'Actions') + '</h2>'
     + '<div class="group">'
     + actionRow(h('企业账号', 'Organisation account'), h('登录后应用组织模型、插件与策略', 'Sign in to apply organisation models, plugins, and policies'),

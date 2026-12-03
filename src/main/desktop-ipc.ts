@@ -12,6 +12,7 @@ interface Options {
   setEnterpriseSkill: (value: unknown) => Promise<{ saved: boolean; skills?: unknown; synced?: boolean; error?: string }>
   enterpriseMcps: () => Promise<{ ok: boolean; mcps?: unknown; error?: string }>
   setEnterpriseMcp: (value: unknown) => Promise<{ saved: boolean; mcps?: unknown; synced?: boolean; error?: string }>
+  enterpriseQuotas?: () => Promise<{ ok: boolean; timeZone?: string; quotas?: unknown; error?: string }>
   setBundledMarketEnabled: (enabled: unknown, remoteCaller: boolean) => Promise<{ enabled: boolean }>
   bridgeCaller: (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => BridgeCaller
   bridgeDenied: () => Error
@@ -95,6 +96,11 @@ export function createDesktopIpc(options: Options) {
       const caller = bridgeCaller(event)
       if (!caller.trusted || caller.remote) throw bridgeDenied()
       return options.setEnterpriseMcp(mcp)
+    })
+    ipcMain.handle('desktop:enterprise:quotas', async (event) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      return options.enterpriseQuotas?.() ?? { ok: true, timeZone: 'UTC', quotas: [] }
     })
     ipcMain.handle('desktop:market:set', async (event, enabled: unknown) => {
       const caller = bridgeCaller(event)

@@ -23,7 +23,7 @@ import { hostTokensCss } from '../pages/tokens.ts'
 import {
   API, createDeviceProof, DEVICE_ID_HEADER, DEVICE_PROOF_HEADER, pkceChallenge, PROTOCOL_HEADER, PROTOCOL_VERSION,
   validateDesiredState, validateEnrollment, verifyDocument,
-  type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type DiscoveryResponse, type Enrollment, type EnrollResponse, type StatusReport, type TokenResponse, type WatchResponse,
+  type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type DiscoveryResponse, type Enrollment, type EnrollResponse, type QuotaListResponse, type StatusReport, type TokenResponse, type WatchResponse,
 } from '@dsh-desktop-pro/protocol'
 
 export interface SecretCodec {
@@ -629,6 +629,16 @@ export class ServerSession {
   async leave(): Promise<void> {
     if (this.readSession() === undefined) return
     await this.call('POST', API.leaveDevice).catch(() => undefined)
+  }
+
+  /** Usage limits applying to this person, with spent amount and reset time. */
+  async listQuotas(): Promise<QuotaListResponse> {
+    const response = await this.call('GET', API.quotas)
+    const body = await response.json().catch(() => undefined) as Partial<QuotaListResponse> | undefined
+    if (typeof body?.timeZone !== 'string' || !Array.isArray(body.quotas)) {
+      throw new SessionError('invalid-response', malformedServerMessage(this.options.chinese, 'the quota list is malformed'))
+    }
+    return { timeZone: body.timeZone, quotas: body.quotas }
   }
 
   /** Revoke the refresh token on the server (best effort) and forget it locally. */

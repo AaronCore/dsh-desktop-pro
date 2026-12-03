@@ -36,6 +36,8 @@ export const API = {
   skills: '/v1/skills',
   /** The organisation's MCP library; `/v1/mcp/<id>/subscription` installs or removes an optional one. */
   mcp: '/v1/mcp',
+  /** The limits currently applying to the signed-in person, with usage and reset time. */
+  quotas: '/v1/quotas',
 } as const
 
 export const DEVICE_ID_HEADER = 'x-dsh-device-id'
@@ -122,6 +124,26 @@ export interface CompanyMcpServer {
 
 export interface McpListResponse {
   mcps: CompanyMcpServer[]
+}
+
+export interface ClientQuotaItem {
+  id: string
+  targetType: 'llm' | 'mcp'
+  targetId: string | null
+  scopeType: 'tenant' | 'department' | 'member_default' | 'user'
+  period: 'minute' | '5h' | 'day' | 'week' | 'month'
+  metric: 'tokens' | 'cost' | 'requests'
+  amount: number
+  used: number
+  resetAt: string | null
+  spent: boolean
+  action: 'block' | 'fallback'
+  fallbackModel: string | null
+}
+
+export interface QuotaListResponse {
+  timeZone: string
+  quotas: ClientQuotaItem[]
 }
 
 export interface AuditEventInput {

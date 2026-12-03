@@ -37,10 +37,10 @@ const FORWARDED = ['chat/completions', 'completions', 'responses', 'embeddings']
 
 const NO_TOKENS = { input: 0, cacheRead: 0, output: 0, reasoning: 0 }
 
-function openAiError(res: ServerResponse, status: number, type: string, message: string, headers: Record<string, string> = {}): void {
+function openAiError(res: ServerResponse, status: number, type: string, message: string, headers: Record<string, string> = {}, extra: Record<string, unknown> = {}): void {
   if (res.headersSent) { res.end(); return }
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...headers })
-  res.end(JSON.stringify({ error: { message, type, code: type } }))
+  res.end(JSON.stringify({ error: { message, type, code: type, ...extra } }))
 }
 
 /** A short name for what sent the request: the first product in its User-Agent. */
@@ -50,6 +50,18 @@ export function clientName(userAgent: string | undefined): string | null {
 }
 
 export const PERIOD_TEXT: Record<string, string> = { minute: 'per minute', '5h': 'per 5 hours', day: 'per day', week: 'per week', month: 'per month' }
+
+const PERIOD_TEXT_ZH: Record<string, string> = { minute: '每分钟', '5h': '每 5 小时', day: '每天', week: '每周', month: '每月' }
+
+function formatResetZh(resetMs: number, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    }).format(new Date(resetMs)) + '（' + timeZone + '）'
+  } catch {
+    return new Date(resetMs).toISOString()
+  }
+}
 
 /** The person behind a device gateway key; undefined when the key, the device or the person is no longer active. */
 export async function authenticateDeviceKey(store: Store, ctx: Context): Promise<{ person: User; deviceId: string } | undefined> {
@@ -145,9 +157,9 @@ export function installProxy(router: Router, store: Store, config: ServerConfig,
       const base: Omit<RequestRecord, 'status' | 'httpStatus' | 'durationMs' | 'tokens' | 'costMicros'> = {
         userId: found.id, deviceId, departmentId: found.department_id, startedAt, endpoint: path, model: asked, client: clientName(ctx.req.headers['user-agent']), stream,
       }
-      const refuse = async (status: number, type: string, message: string, headers: Record<string, string> = {}): Promise<void> => {
+      const refuse = async (status: number, type: string, message: string, headers: Record<string, string> = {}, extra: Record<string, unknown> = {}): Promise<void> => {
         await recorded({ ...base, status: 'refused', httpStatus: status, error: type, tokens: NO_TOKENS, costMicros: null, durationMs: Date.now() - startedAt })
-        openAiError(ctx.res, status, type, message, headers)
+        openAiError(ctx.res, status, type, message, headers, extra)
       }
       // Usage that cannot be written cannot be limited: stop forwarding until a
       // record goes through again. Writing this refusal is that probe.
@@ -174,9 +186,25 @@ export function installProxy(router: Router, store: Store, config: ServerConfig,
       if (verdict.kind === 'blocked') {
         const quota = verdict.quota
         const what = quota.metric === 'cost' ? (quota.amount / 1_000_000).toFixed(2) + ' yuan' : String(quota.amount) + (quota.metric === 'tokens' ? ' tokens' : ' requests')
-        const reset = verdict.reset === null ? '' : '; it resets at ' + new Date(verdict.reset).toISOString()
+        const whatZh = quota.metric === 'cost' ? '¥' + (quota.amount / 1_000_000).toFixed(2) : String(quota.amount) + (quota.metric === 'tokens' ? ' tokens' : ' 次')
+        const resetAt = verdict.reset === null ? null : new Date(verdict.reset).toISOString()
+        const reset = resetAt === null ? '' : '; it resets at ' + resetAt
+        const resetZh = verdict.reset === null ? '，请稍后重试' : '，将于 ' + formatResetZh(verdict.reset, metering.timeZone) + ' 重置'
         const retry = verdict.reset === null ? 300 : Math.max(1, Math.ceil((verdict.reset - Date.now()) / 1000))
-        await refuse(429, 'quota_exceeded', 'Your organisation\'s limit of ' + what + ' ' + (PERIOD_TEXT[quota.period] ?? quota.period) + ' is used up' + reset, { 'retry-after': String(retry) })
+        const zhLine = '已达' + (PERIOD_TEXT_ZH[quota.period] ?? quota.period) + ' ' + whatZh + ' 上限' + resetZh
+        const enLine = 'Your organisation\'s limit of ' + what + ' ' + (PERIOD_TEXT[quota.period] ?? quota.period) + ' is used up' + reset
+        await refuse(429, 'quota_exceeded', zhLine + ' / ' + enLine, { 'retry-after': String(retry) }, {
+          quota: {
+            id: quota.id,
+            scopeType: quota.scopeType,
+            metric: quota.metric,
+            amount: quota.amount,
+            used: verdict.used,
+            period: quota.period,
+            resetAt,
+            timeZone: metering.timeZone,
+          },
+        })
         return
       }
       if (verdict.kind === 'fallback' && verdict.model !== asked) {

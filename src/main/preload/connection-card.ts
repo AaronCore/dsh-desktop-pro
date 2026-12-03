@@ -1,8 +1,9 @@
 import { choiceControlsCss } from '../choice-controls.ts'
 import { formatMarketInstallationStatus } from '../market-status-copy.ts'
+import { formatQuotaRuleLine } from '../quota-format.ts'
 import { installRestartAction } from '../restart-action.ts'
 import { installRuntimeSelection } from '../runtime-selection.ts'
-import { connection, type CompanyMcpItem, type CompanySkillItem, type ConnectionStatus } from './bridge.ts'
+import { connection, type CompanyMcpItem, type CompanyQuotaItem, type CompanySkillItem, type ConnectionStatus } from './bridge.ts'
 import { releaseNotesCss } from '../release-notes.ts'
 import { ENHANCE_ID, UPDATE_ID, DESKTOP_PANEL_ID } from './constants.ts'
 
@@ -162,6 +163,11 @@ export function injectEnhance(panel: Element): void {
     + '<p class="dsh-enhance-note" style="margin-top:4px">全员 MCP 自动配置，其余按需启用后在新对话生效</p>'
     + '<div class="dsh-enhance-skillsList" id="dsh-enhance-mcpsList"></div>'
     + '<p class="dsh-enhance-note" id="dsh-enhance-mcpsStatus" role="status" aria-live="polite"></p>'
+    + '</div>'
+    + '<div class="dsh-enhance-skillsBlock" id="dsh-enhance-quotasBlock" hidden>'
+    + '<div class="dsh-enhance-title">我的额度</div>'
+    + '<div class="dsh-enhance-skillsList" id="dsh-enhance-quotasList"></div>'
+    + '<p class="dsh-enhance-note" id="dsh-enhance-quotasStatus" role="status" aria-live="polite"></p>'
     + '</div>'
     + '<div class="dsh-enhance-title">连接</div>'
     + '<p class="dsh-enhance-status" id="dsh-enhance-status">连接状态读取中…</p>'
@@ -418,6 +424,9 @@ export function injectEnhance(panel: Element): void {
   const mcpsBlockEl = block.querySelector('#dsh-enhance-mcpsBlock') as HTMLElement
   const mcpsListEl = block.querySelector('#dsh-enhance-mcpsList') as HTMLElement
   const mcpsStatusEl = block.querySelector('#dsh-enhance-mcpsStatus') as HTMLElement
+  const quotasBlockEl = block.querySelector('#dsh-enhance-quotasBlock') as HTMLElement
+  const quotasListEl = block.querySelector('#dsh-enhance-quotasList') as HTMLElement
+  const quotasStatusEl = block.querySelector('#dsh-enhance-quotasStatus') as HTMLElement
   const dataBadgeEl = block.querySelector('#dsh-enhance-dataBadge') as HTMLElement
   const marketBlockEl = block.querySelector('#dsh-enhance-marketBlock') as HTMLElement
   const marketToggleEl = block.querySelector('#dsh-enhance-marketToggle') as HTMLButtonElement
@@ -657,6 +666,47 @@ export function injectEnhance(panel: Element): void {
     }
   }
 
+  const paintQuotas = (list: CompanyQuotaItem[], timeZone: string): void => {
+    quotasListEl.replaceChildren()
+    if (list.length === 0) {
+      const empty = document.createElement('div')
+      empty.className = 'dsh-enhance-skillEmpty'
+      empty.textContent = '当前没有对您生效的额度上限。'
+      quotasListEl.append(empty)
+      return
+    }
+    for (const q of list) {
+      const { title, detail } = formatQuotaRuleLine(q, timeZone, false)
+      const item = document.createElement('div')
+      item.className = 'dsh-enhance-skillItem'
+      const text = document.createElement('div')
+      text.className = 'dsh-enhance-skillText'
+      const name = document.createElement('div')
+      name.className = 'dsh-enhance-skillName'
+      name.textContent = title
+      const desc = document.createElement('div')
+      desc.className = 'dsh-enhance-skillDesc'
+      desc.textContent = detail
+      text.append(name, desc)
+      item.append(text)
+      quotasListEl.append(item)
+    }
+  }
+  let quotasLoaded = false
+  const loadQuotas = async (): Promise<void> => {
+    quotasStatusEl.textContent = '正在读取…'
+    quotasStatusEl.classList.remove('is-error')
+    try {
+      const result = await connection.enterpriseQuotas()
+      if (!result.ok) throw new Error(result.error ?? '读取失败')
+      paintQuotas(result.quotas ?? [], result.timeZone ?? 'UTC')
+      quotasStatusEl.textContent = ''
+    } catch (error) {
+      quotasStatusEl.classList.add('is-error')
+      quotasStatusEl.textContent = error instanceof Error ? error.message : String(error)
+    }
+  }
+
   const lockedNote = '连接、运行时与数据环境由组织托管，本地端口与更新可自行调整'
   const paintEnterprise = (status: ConnectionStatus): void => {
     const ent = status.enterprise
@@ -671,6 +721,7 @@ export function injectEnhance(panel: Element): void {
     const showSkills = managed && ent.mode === 'server' && ent.user !== undefined
     skillsBlockEl.hidden = !showSkills
     mcpsBlockEl.hidden = !showSkills
+    quotasBlockEl.hidden = !showSkills
     if (showSkills && !skillsLoaded) {
       skillsLoaded = true
       void loadSkills()
@@ -678,6 +729,10 @@ export function injectEnhance(panel: Element): void {
     if (showSkills && !mcpsLoaded) {
       mcpsLoaded = true
       void loadMcps()
+    }
+    if (showSkills && !quotasLoaded) {
+      quotasLoaded = true
+      void loadQuotas()
     }
     entOrganisationEl.hidden = !offer
     entPersonalEl.hidden = !(managed && ent.personalAllowed === true)

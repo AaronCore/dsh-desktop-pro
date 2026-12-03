@@ -1,5 +1,6 @@
 import { linuxDownloadInstructions } from '../linux-update-copy.ts'
 import { formatMarketInstallationStatus } from '../market-status-copy.ts'
+import { formatQuotaRuleLine } from '../quota-format.ts'
 import { installRuntimeSelection } from '../runtime-selection.ts'
 import { installRestartAction } from '../restart-action.ts'
 
@@ -7,6 +8,7 @@ export function renderSettingsPageScript(chinese: boolean): string {
   const t = (zh: string, en: string): string => JSON.stringify(chinese ? zh : en)
   return 'const linuxDownloadInstructions=' + linuxDownloadInstructions.toString() + ';'
     + 'const formatMarketInstallationStatus=' + formatMarketInstallationStatus.toString() + ';'
+    + 'const formatQuotaRuleLine=' + formatQuotaRuleLine.toString() + ';'
     + 'const $ = id => document.getElementById(id);'
     + 'let currentPane="connection";let paneChosen=false;'
     + 'function showPane(name){currentPane=name;for(const p of document.querySelectorAll(".pane"))p.hidden=p.dataset.pane!==name;'
@@ -107,6 +109,15 @@ export function renderSettingsPageScript(chinese: boolean): string {
     // Enterprise mode: who manages this client, what they fixed, what stays yours.
     + 'function ago(ms){if(!ms)return ' + t('等待首次同步', 'waiting for the first check') + ';const m=Math.round((Date.now()-ms)/60000);'
     + 'return m<1?' + t('刚刚', 'just now') + ':m<60?m+' + t(' 分钟前', ' min ago') + ':Math.round(m/60)+' + t(' 小时前', ' h ago') + '}'
+    + 'let quotasLoaded=false;'
+    + 'function paintQuotas(list,tz){const box=$("ent-quotas");box.replaceChildren();'
+    + 'if(!list.length){$("ent-quotas-wrap").hidden=true;return}'
+    + '$("ent-quotas-wrap").hidden=false;'
+    + 'for(const q of list){const line=formatQuotaRuleLine(q,tz||' + JSON.stringify('UTC') + ',' + String(!chinese) + ');'
+    + 'const row=document.createElement("div");row.className="row";const text=document.createElement("div");text.className="row-text";'
+    + 'const a=document.createElement("div");a.className="row-label";a.textContent=line.title;'
+    + 'const b=document.createElement("div");b.className="row-help";b.textContent=line.detail;text.append(a,b);row.append(text);box.append(row)}}'
+    + 'async function loadQuotas(){try{const j=await(await fetch("desktop/enterprise/quotas")).json();if(j.ok)paintQuotas(j.quotas||[],j.timeZone)}catch{}}'
     + 'function paintEnterprise(s){const e=s.enterprise;const managed=!!e&&e.mode!=="personal";const offer=!!e&&!managed&&!!e.available;const joinable=!!e&&!managed&&!offer&&!!e.joinable;'
     + '$("nav-org").hidden=!managed&&!offer&&!joinable;if($("nav-org").hidden&&currentPane==="org")showPane("connection");'
     + '$("ent-join").hidden=!joinable;$("ent-body").hidden=joinable;'
@@ -117,6 +128,7 @@ export function renderSettingsPageScript(chinese: boolean): string {
     + 'outRow.querySelector(".row-help").textContent=offer&&e.joined?' + t('移除已保存的组织关联，仅保留个人使用。', 'Remove the saved organisation link and stay in personal mode.') + ':e&&e.joined?' + t('退出企业账号并回到个人使用，组织的对话记录保留在这台电脑上。', 'Sign out and return to personal use. The organisation\'s conversations stay on this computer.') + ':' + t('清除组织下发的配置，保留对话记录', 'Clear managed configuration while keeping conversations') + ';'
     + '$("nav-skills").hidden=!(managed&&e.mode==="server"&&!!e.user);if($("nav-skills").hidden&&currentPane==="skills")showPane("connection");'
     + '$("nav-mcp").hidden=!(managed&&e.mode==="server"&&!!e.user);if($("nav-mcp").hidden&&currentPane==="mcp")showPane("connection");'
+    + 'if(managed&&e.mode==="server"&&!!e.user){if(!quotasLoaded){quotasLoaded=true;void loadQuotas()}}else{$("ent-quotas-wrap").hidden=true}'
     + '$("ent-organisation").hidden=!offer;$("ent-personal").hidden=!(managed&&e.personalAllowed);'
     + 'const rawOrg=(offer?e.available:e&&e.organization)||"";const orgName=rawOrg==="My Organisation"?' + t('我的组织', 'My Organisation') + ':rawOrg;$("ent-org").textContent=orgName||"—";'
     + '$("ent-monogram").textContent=([...orgName.trim().replace(/^[\\s\\p{P}]+/u,"")][0]||"?").toLocaleUpperCase();'

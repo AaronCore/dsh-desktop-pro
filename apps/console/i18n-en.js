@@ -623,6 +623,7 @@ export const EN = {
   '拦截请求': 'Refuse requests',
   '{at} 重置': 'Resets {at}',
   '滚动窗口': 'Rolling window',
+  '下次重置': 'Next reset',
   '删除这条额度': 'Delete this limit',
   '删除后，这条额度立即不再生效。已有的用量记录不受影响。': 'The limit stops applying at once. Recorded usage is kept.',
   '已删除额度': 'Limit deleted',
