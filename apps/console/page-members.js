@@ -484,7 +484,6 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
   }
   return openDialog({
     title: person ? tf('编辑 {name}', { name: person.name }) : t('添加成员'),
-    drawer: true,
     isDirty: () => name.value !== (person?.name ?? '') || email.value !== (person?.email ?? '') || selectedDepartmentId !== initialDept || role.value !== (person?.role ?? 'member'),
     build: (close) => {
       const save = button(person ? t('保存') : t('添加'), { kind: 'primary', onclick: () => busy(save, async () => {
@@ -847,6 +846,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
         { label: t('同步状态'), cell: device => { const state = DEVICE_STATE[deviceState(device)]; return badge(state.label, state.tone) } },
         { label: t('配置版本'), cell: device => h('span', { class: 'num', title: device.applied_revision === null ? '' : 'r' + device.applied_revision }, device.applied_revision === null ? '—' : 'r' + device.applied_revision) },
         { label: t('最后在线'), cell: device => timeCell(device.last_seen_at) },
+        { label: '', className: 'right', cell: () => h('span', { class: 'row-chevron' }, icon('chevron')) },
       ], mine, { onRow: device => deviceDrawer(ctx, device, ctx.me.organization.revision), emptyState: empty({ iconName: 'device', title: t('暂无设备') }) }),
     })
   } else if (activeTab === 'usage') {

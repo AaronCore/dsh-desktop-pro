@@ -123,6 +123,9 @@ function editOrganizationDialog() {
 }
 
 function shell(crumbs, content) {
+  const baseTitle = t('DSH Desktop Pro 控制台')
+  const crumbTitles = crumbs.map(crumb => crumb.label).filter(Boolean).reverse()
+  document.title = crumbTitles.length > 0 ? crumbTitles.join(' · ') + ' · ' + baseTitle : baseTitle
   const hash = (location.hash || '#/overview').split('?')[0]
   const shownOrg = orgDisplayName(me.organization.name)
   const menuHost = h('div')
@@ -289,6 +292,7 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('beforeunload', (event) => { if (dirty) event.preventDefault() })
 
 async function login(prefetchedInfo) {
+  document.title = t('DSH Desktop Pro 控制台')
   closeAllDialogs({ includeLeaveGuard: true })
   rememberReturnHash()
   // Ask the server for first-run setup state and configured sign-in methods

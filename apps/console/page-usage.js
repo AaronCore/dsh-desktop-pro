@@ -98,7 +98,7 @@ export async function render(ctx) {
   ctx.render([{ label: t('用量与额度') }], [
     pageHead({
       title: t('用量与额度'),
-      actions: [h('a', { class: 'btn', href: '/admin/api/usage/export?' + params, download: '' }, icon('download'), t('导出 CSV'))],
+      actions: totals.requests > 0 ? [h('a', { class: 'btn', href: '/admin/api/usage/export?' + params, download: '' }, icon('download'), t('导出 CSV'))] : [],
     }),
     usageTabs,
     filters,
@@ -291,7 +291,7 @@ export async function renderMcp(ctx) {
   ctx.render([{ label: t('用量与额度') }], [
     pageHead({
       title: t('用量与额度'),
-      actions: [h('a', { class: 'btn', href: '/admin/api/usage/mcp/export?' + params, download: '' }, icon('download'), t('导出 CSV'))],
+      actions: totals.calls > 0 ? [h('a', { class: 'btn', href: '/admin/api/usage/mcp/export?' + params, download: '' }, icon('download'), t('导出 CSV'))] : [],
     }),
     usageTabs,
     filters,

@@ -1,7 +1,7 @@
 import { t, tf } from './i18n.js'
 import { ACTION_GROUPS, actionLabel, actionTone, api } from './api.js'
 import { eventTargetText } from './page-overview.js'
-import { absolute, badge, busy, button, empty, h, openDialog, pageHead, panel, select, table, timeCell } from './ui.js'
+import { absolute, badge, busy, button, empty, h, icon, openDialog, pageHead, panel, select, table, timeCell } from './ui.js'
 
 const PAGE = 100
 
@@ -56,6 +56,7 @@ export async function render(ctx) {
       } },
       { label: t('来源'), cell: event => (event.source === 'client' ? badge(t('客户端'), 'plain') : badge(t('服务端'), 'plain')) },
       { label: t('序号'), className: 'right', cell: event => h('span', { class: 'num faint' }, '#' + event.seq) },
+      { label: '', className: 'right', cell: () => h('span', { class: 'row-chevron' }, icon('chevron')) },
     ], events, {
       onRow: event => detail(event, actorName(event), eventTargetText(event, lookup)),
       emptyState: empty({ iconName: 'shield', title: t('没有符合条件的记录'), text: t('尝试放宽时间范围或调整筛选条件') }),

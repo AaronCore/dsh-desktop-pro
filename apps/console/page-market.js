@@ -55,6 +55,14 @@ export async function render(ctx, section = 'approved') {
   })
   const remove = async (plugin, node) => {
     const unblock = plugin.status === 'blocked'
+    const label = loc(plugin.title) || plugin.name
+    if (!await confirmAction({
+      title: unblock ? tf('解除禁用「{name}」？', { name: label }) : tf('下架「{name}」？', { name: label }),
+      text: unblock
+        ? t('解除后，员工将可以重新安装该插件')
+        : t('下架后将不再显示在员工发现页，已安装的员工不受影响。如需强制卸载，请使用「禁用插件」'),
+      confirmLabel: unblock ? t('解除禁用') : t('下架'),
+    })) return
     await busy(node, async () => {
       await api('DELETE', '/admin/api/market/plugins/' + encodeURIComponent(plugin.name))
       toast(unblock ? t('已解除禁用') : t('已下架，已安装员工不受影响'))
@@ -67,7 +75,6 @@ export async function render(ctx, section = 'approved') {
 
   const views = {
     approved: panel({
-      title: approved.length > 0 ? t('已上架插件') : undefined,
       body: cardGrid(approved, plugin => resourceCard({
         leading: pluginIcon(plugin),
         title: loc(plugin.title) || plugin.name,
@@ -112,7 +119,6 @@ export async function render(ctx, section = 'approved') {
     }),
     sources: panel({
       description: t('管理员从以下索引挑选并审核插件，员工仅可看到已上架的插件'),
-      actions: writable && market.sources.length > 0 ? [button(t('添加来源'), { kind: 'small', iconName: 'plus', onclick: () => sourceDialog(ctx) })] : [],
       body: cardGrid(market.sources, source => resourceCard({
         leading: h('span', { class: 'plugin-icon letter' }, icon('book')),
         title: loc(source.title) || source.url,
@@ -139,15 +145,19 @@ export async function render(ctx, section = 'approved') {
     }),
   }
 
-  const showHeaderBrowse = market.sources.length > 0 && !(section === 'approved' && approved.length === 0) && !(section === 'sources' && market.sources.length === 0)
+  const headActions = !writable ? []
+    : section === 'blocked'
+      ? [button(t('禁用插件'), { kind: 'primary', iconName: 'ban', onclick: () => blockDialog(ctx) })]
+      : section === 'sources'
+        ? (market.sources.length > 0 ? [button(t('添加来源'), { kind: 'primary', iconName: 'plus', onclick: () => sourceDialog(ctx) })] : [])
+        : [
+            button(t('手动添加'), { iconName: 'plus', onclick: () => manualDialog(ctx) }),
+            market.sources.length > 0 && approved.length > 0 && button(t('从来源挑选'), { kind: 'primary', iconName: 'search', onclick: () => browseDialog(ctx, market) }),
+          ].filter(Boolean)
   ctx.render([{ label: t('插件市场') }], [
     pageHead({
       title: t('插件市场'),
-      actions: writable ? [
-        button(t('禁用插件'), { iconName: 'ban', onclick: () => blockDialog(ctx) }),
-        button(t('手动添加'), { iconName: 'plus', onclick: () => manualDialog(ctx) }),
-        showHeaderBrowse && button(t('从来源挑选'), { kind: 'primary', iconName: 'search', onclick: () => browseDialog(ctx, market) }),
-      ].filter(Boolean) : [],
+      actions: headActions,
     }),
     tabs([
       { id: 'approved', href: '#/market', label: t('已上架'), count: approved.length },

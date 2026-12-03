@@ -2619,4 +2619,13 @@ export const EN = {
   // IA & cross-link simplification
   '成员与部门': 'Members & departments',
   '已新建 Skill，可在场景包的「插件、Skill 与 MCP」页签中引用下发': 'Skill created; attach it under a profile\'s Plugins, skills & MCP tab',
+  // Cross-page consistency polish
+  '解除禁用「{name}」？': 'Unblock "{name}"?',
+  '下架「{name}」？': 'Unlist "{name}"?',
+  '解除后，员工将可以重新安装该插件': 'Employees will be able to install this plugin again',
+  '下架后将不再显示在员工发现页，已安装的员工不受影响。如需强制卸载，请使用「禁用插件」': 'Removes this plugin from employees\' Discover page; existing installs are unaffected. To force-uninstall, use "Block a plugin".',
+  '移除「{target}」的分配？': 'Remove assignment for "{target}"?',
+  '移除后，「{target}」将不再收到场景包「{profile}」，在线设备将自动移除对应配置': '"{target}" will no longer receive "{profile}"; online devices remove its configuration automatically',
+  '回滚至 v{n}？': 'Roll back to v{n}?',
+  '将基于 v{from} 的内容保存为新版本 v{to}，在线设备将自动同步': 'Saves v{from} as new version v{to}; online devices sync automatically',
 }

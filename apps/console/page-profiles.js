@@ -4,7 +4,7 @@ import { loc } from './localized.js'
 import { parseMcpJson } from './mcp-json.js'
 import { rolloutPanel } from './rollout.js'
 import {
-  badge, busy, button, callout, empty, field, h, icon, lineDiff, openDialog, orgDisplayName, setFieldError, stableJson, pageHead, panel, select, table,
+  badge, busy, button, callout, confirmAction, empty, field, h, icon, lineDiff, openDialog, orgDisplayName, setFieldError, stableJson, pageHead, panel, select, table,
   tabs, timeCell, toast,
 } from './ui.js'
 import { orgTreePicker, targetKey } from './org-tree.js'
@@ -1157,11 +1157,20 @@ function assignTab(ctx, profile, mine, departments, users, devices, reach) {
       body: table([
         { label: t('对象'), cell: binding => h('div', { class: 'title-line' }, icon(binding.target_type === 'tenant' ? 'overview' : binding.target_type === 'department' ? 'tree' : 'user'), renderTarget(binding)) },
         { label: t('类型'), cell: binding => ({ tenant: t('全员'), department: t('部门'), user: t('个人') })[binding.target_type] },
-        { label: '', className: 'right', cell: binding => writable && button(t('移除'), { kind: 'small ghost', onclick: (event) => busy(event.currentTarget, async () => {
-          await api('DELETE', '/admin/api/bindings/' + binding.id)
-          toast(t('已取消分配'))
-          ctx.refresh()
-        }) }) },
+        { label: '', className: 'right', cell: binding => writable && button(t('移除'), { kind: 'small ghost', onclick: async (event) => {
+          const btn = event.currentTarget
+          const target = targetLabel(binding, departments, users)
+          if (!await confirmAction({
+            title: tf('移除「{target}」的分配？', { target }),
+            text: tf('移除后，「{target}」将不再收到场景包「{profile}」，在线设备将自动移除对应配置', { target, profile: profile.name }),
+            confirmLabel: t('移除'),
+          })) return
+          await busy(btn, async () => {
+            await api('DELETE', '/admin/api/bindings/' + binding.id)
+            toast(t('已取消分配'))
+            ctx.refresh()
+          })
+        } }) },
       ], mine, { emptyState: empty({ iconName: 'layers', title: t('暂未分配'), text: t('分配给全员、部门或个人后生效') }) }),
     }),
     panel({
@@ -1286,11 +1295,20 @@ function historyTab(ctx, profile, users) {
       { label: t('时间'), cell: version => timeCell(version.created_at) },
       { label: '', className: 'right', cell: version => h('div', { class: 'row-actions' },
         button(t('对比'), { kind: 'small', onclick: () => compareDialog(versions, version) }),
-        writable && version.version !== profile.current_version && button(t('回滚到此版本'), { kind: 'small', onclick: (event) => busy(event.currentTarget, async () => {
-          await api('POST', '/admin/api/profiles/' + profile.id + '/rollback', { version: version.version })
-          toast(tf('已回滚至 v{from}（生成 v{to}）', { from: version.version, to: profile.current_version + 1 }))
-          ctx.refresh()
-        }) })) },
+        writable && version.version !== profile.current_version && button(t('回滚到此版本'), { kind: 'small', onclick: async (event) => {
+          const btn = event.currentTarget
+          const nextVersion = profile.current_version + 1
+          if (!await confirmAction({
+            title: tf('回滚至 v{n}？', { n: version.version }),
+            text: tf('将基于 v{from} 的内容保存为新版本 v{to}，在线设备将自动同步', { from: version.version, to: nextVersion }),
+            confirmLabel: t('回滚'),
+          })) return
+          await busy(btn, async () => {
+            await api('POST', '/admin/api/profiles/' + profile.id + '/rollback', { version: version.version })
+            toast(tf('已回滚至 v{from}（生成 v{to}）', { from: version.version, to: nextVersion }))
+            ctx.refresh()
+          })
+        } })) },
     ], versions),
   })
 }

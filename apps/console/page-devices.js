@@ -1,7 +1,7 @@
 import { t, tf } from './i18n.js'
 import { api, DEVICE_STATE, deviceState } from './api.js'
 import { rolloutPanel } from './rollout.js'
-import { absolute, badge, busy, button, callout, confirmAction, empty, h, openDialog, pageHead, panel, searchBox, select, table, tabs, timeCell, toast } from './ui.js'
+import { absolute, badge, busy, button, callout, confirmAction, empty, h, icon, openDialog, pageHead, panel, searchBox, select, table, tabs, timeCell, toast } from './ui.js'
 
 const OS = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
 
@@ -42,6 +42,7 @@ export async function render(ctx) {
       } },
       { label: t('客户端'), cell: device => h('span', { class: 'num' }, device.client_version || '—') },
       { label: t('最后在线'), cell: device => timeCell(device.last_seen_at) },
+      { label: '', className: 'right', cell: () => h('span', { class: 'row-chevron' }, icon('chevron')) },
     ], rows, {
       onRow: device => deviceDrawer(ctx, device, revision),
       emptyState: empty({
@@ -57,7 +58,7 @@ export async function render(ctx) {
       title: t('设备与接入'),
     }),
     tabs([
-      { id: 'devices', label: t('已接入设备'), href: '#/devices', count: active.length },
+      { id: 'devices', label: t('已接入设备'), href: '#/devices' },
       { id: 'distribution', label: t('员工接入'), href: '#/distribution' },
     ], 'devices'),
     active.length > 0 && h('section', { class: 'panel' }, rolloutPanel(active, revision, { compact: true })),
