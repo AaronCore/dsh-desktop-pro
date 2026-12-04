@@ -125,6 +125,9 @@ equal('an out-of-range port falls back to random rather than handing commander j
   webSpawnArgs(70000, false), ['web', '--port', '0'])
 equal('a negative port falls back to random',
   webSpawnArgs(-1, true), ['web', '--port', '0', '--no-open'])
+equal('patch overlays appear right after web and before --port',
+  webSpawnArgs(3080, true, ['/tmp/workbench.patch.yml']),
+  ['web', '--patch', '/tmp/workbench.patch.yml', '--port', '3080', '--no-open'])
 
 // Layout-sensitive guards supplement check:connection-controller and the live
 // installed-runtime checks. Missing anchors deliberately fail the assertions.

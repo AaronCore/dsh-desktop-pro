@@ -7,7 +7,7 @@
  * @module @dsh-desktop-pro/server/store
  */
 
-import { generateOrganizationKey, validateProfileSpec, type ProfileSpec, type PublicKeyRecord } from '@dsh-desktop-pro/protocol'
+import { generateOrganizationKey, validateProfileSpec, validateSafeLogoSvg, type EnterpriseBranding, type ProfileSpec, type PublicKeyRecord } from '@dsh-desktop-pro/protocol'
 import { appendAudit, appendAuditInTransaction, type AuditInput } from './audit.ts'
 import { newId, type Sealer } from './crypto.ts'
 import { retryTransaction, type Db, type Param } from './db.ts'
@@ -33,6 +33,24 @@ export interface User {
 export interface Department { id: string; parent_id: string | null; name: string; external_id: string | null; source: string | null }
 
 const USER_COLUMNS = 'id, name, email, role, status, department_id, source, disabled_by'
+
+export interface TenantRecord {
+  id: string
+  name: string
+  config_revision: number
+  allow_personal: number
+  brand_name: string | null
+  workbench_title: string | null
+  brand_logo_svg: string | null
+}
+
+export function tenantBranding(row: Pick<TenantRecord, 'brand_name' | 'workbench_title' | 'brand_logo_svg'>): EnterpriseBranding | undefined {
+  const branding: EnterpriseBranding = {}
+  if (typeof row.brand_name === 'string' && row.brand_name.trim() !== '') branding.appName = row.brand_name.trim()
+  if (typeof row.workbench_title === 'string' && row.workbench_title.trim() !== '') branding.workbenchTitle = row.workbench_title.trim()
+  if (typeof row.brand_logo_svg === 'string' && row.brand_logo_svg.trim() !== '') branding.logoSvg = row.brand_logo_svg.trim()
+  return branding.appName !== undefined || branding.workbenchTitle !== undefined || branding.logoSvg !== undefined ? branding : undefined
+}
 
 export interface Profile { id: string; name: string; description: string | null; current_version: number; updated_at: number; archived_at: number | null }
 
@@ -68,7 +86,11 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     })
   }
 
-  async function updateTenant(patch: { name?: unknown; allowPersonal?: unknown }): Promise<{ id: string; name: string; config_revision: number; allow_personal: number }> {
+  async function updateTenant(patch: {
+    name?: unknown
+    allowPersonal?: unknown
+    branding?: { appName?: unknown; workbenchTitle?: unknown; logoSvg?: unknown }
+  }): Promise<TenantRecord> {
     const updates: string[] = []
     const params: Param[] = []
     if (patch.name !== undefined) {
@@ -82,6 +104,34 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
       params.push(patch.allowPersonal ? 1 : 0)
       updates.push('allow_personal = $' + String(params.length))
     }
+    if (patch.branding !== undefined) {
+      if (patch.branding.appName !== undefined) {
+        if (patch.branding.appName !== null && typeof patch.branding.appName !== 'string') throw new HttpError(400, 'invalid_branding_app_name')
+        const value = typeof patch.branding.appName === 'string' ? patch.branding.appName.trim() : ''
+        if (value.length > 60) throw new HttpError(400, 'invalid_branding_app_name')
+        params.push(value === '' ? null : value)
+        updates.push('brand_name = $' + String(params.length))
+      }
+      if (patch.branding.workbenchTitle !== undefined) {
+        if (patch.branding.workbenchTitle !== null && typeof patch.branding.workbenchTitle !== 'string') throw new HttpError(400, 'invalid_branding_workbench_title')
+        const value = typeof patch.branding.workbenchTitle === 'string' ? patch.branding.workbenchTitle.trim() : ''
+        if (value.length > 40) throw new HttpError(400, 'invalid_branding_workbench_title')
+        params.push(value === '' ? null : value)
+        updates.push('workbench_title = $' + String(params.length))
+      }
+      if (patch.branding.logoSvg !== undefined) {
+        if (patch.branding.logoSvg === null || (typeof patch.branding.logoSvg === 'string' && patch.branding.logoSvg.trim() === '')) {
+          params.push(null)
+        } else {
+          try {
+            params.push(validateSafeLogoSvg(patch.branding.logoSvg, 'branding.logoSvg'))
+          } catch (error) {
+            throw new HttpError(400, 'invalid_branding_logo', error instanceof Error ? error.message : 'invalid SVG logo')
+          }
+        }
+        updates.push('brand_logo_svg = $' + String(params.length))
+      }
+    }
     if (updates.length > 0) {
       params.push(tenantId)
       await db.run('UPDATE tenants SET ' + updates.join(', ') + ', config_revision = config_revision + 1 WHERE id = $' + String(params.length), params)
@@ -89,15 +139,24 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     return tenant()
   }
 
-  async function updateTenantName(rawName: unknown): Promise<{ id: string; name: string; config_revision: number; allow_personal: number }> {
+  async function updateTenantName(rawName: unknown): Promise<TenantRecord> {
     if (rawName === undefined) throw new HttpError(400, 'invalid_organization_name')
     return updateTenant({ name: rawName })
   }
 
-  async function tenant(): Promise<{ id: string; name: string; config_revision: number; allow_personal: number }> {
-    const row = await db.get<{ id: string; name: string; config_revision: number; allow_personal: number }>('SELECT id, name, config_revision, allow_personal FROM tenants WHERE id = $1', [tenantId])
+  async function tenant(): Promise<TenantRecord> {
+    const row = await db.get<TenantRecord>(
+      'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg FROM tenants WHERE id = $1',
+      [tenantId],
+    )
     if (row === undefined) throw new Error('tenant missing')
-    return { ...row, allow_personal: Number(row.allow_personal ?? 1) }
+    return {
+      ...row,
+      allow_personal: Number(row.allow_personal ?? 1),
+      brand_name: row.brand_name ?? null,
+      workbench_title: row.workbench_title ?? null,
+      brand_logo_svg: row.brand_logo_svg ?? null,
+    }
   }
 
   async function signingKey(): Promise<{ record: PublicKeyRecord; privateKeyPem: string }> {

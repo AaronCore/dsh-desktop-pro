@@ -1,0 +1,262 @@
+import { createWorkbenchController, getDesktopBridge, type WorkbenchTabId } from './bridge.ts'
+import { EnterpriseStatusFooter } from './components/EnterpriseChrome.tsx'
+import { WorkbenchPage } from './components/WorkbenchPage.tsx'
+import { createTrackedNavIcon, EnterpriseBrandMark, EnterpriseBrandName } from './icons.tsx'
+import { en, zh } from './locales.ts'
+import { adoptStyles } from './styles.ts'
+import type { ConnectionStatus, CordisClientContext } from './types.ts'
+
+const NS = 'dshDesktopWorkbench'
+export const WORKBENCH_PANEL_ID = 'dsh-desktop-workbench'
+
+export const inject = ['slots', 'locale', 'layout']
+
+function panelIdForEpoch(epoch: number): string {
+  return epoch === 0 ? WORKBENCH_PANEL_ID : `${WORKBENCH_PANEL_ID}-${epoch}`
+}
+
+function isChineseLocale(ctx: CordisClientContext): boolean {
+  const snap = ctx.locale.getSnapshot()
+  const active = typeof snap.active === 'string'
+    ? snap.active
+    : typeof snap.current === 'string'
+      ? snap.current
+      : ''
+  const normalized = active.toLowerCase()
+  if (normalized.startsWith('zh')) return true
+  if (normalized.startsWith('en')) return false
+  if (typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('zh')) return true
+  if (typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('zh')) return true
+  return true
+}
+
+export function apply(ctx: CordisClientContext): void {
+  const bridge = getDesktopBridge()
+  // External web browsers visiting the same local dsh server do not carry
+  // Electron's preload bridge; stay completely silent outside Electron.
+  if (bridge === undefined) return
+
+  ctx.effect(() => adoptStyles(), 'dsh-desktop-workbench: styles')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-desktop-workbench: dictionaries')
+  const t = ctx.locale.bind(NS)
+
+  const controller = createWorkbenchController(bridge)
+  ctx.effect(() => () => { controller.dispose() }, 'dsh-desktop-workbench: controller')
+  void controller.init()
+
+  // Unified sidebar entry + main page for both Personal ("桌面设置") and Enterprise ("企业工作台").
+  let disposeSidebarPanel: (() => void) | undefined
+  let disposeEnterpriseFooter: (() => void) | undefined
+  let disposeBranding: (() => void) | undefined
+  let currentSidebarKey = ''
+  let currentHasFooter = false
+  let currentHasBranding = false
+  let pinEpoch = 0
+  let currentPanelId = WORKBENCH_PANEL_ID
+  let navMountCount = 0
+  let pinSyncTimer: ReturnType<typeof setTimeout> | undefined
+
+  const clearPinTimer = (): void => {
+    if (pinSyncTimer !== undefined) {
+      clearTimeout(pinSyncTimer)
+      pinSyncTimer = undefined
+    }
+  }
+
+  const onNavPresenceChange = (inNav: boolean): void => {
+    if (inNav) {
+      navMountCount += 1
+      clearPinTimer()
+      controller.setSidebarPinned(true)
+      return
+    }
+    navMountCount = Math.max(0, navMountCount - 1)
+    clearPinTimer()
+    pinSyncTimer = setTimeout(() => {
+      pinSyncTimer = undefined
+      if (navMountCount === 0 && (typeof document === 'undefined' || document.querySelector('nav') !== null)) {
+        controller.setSidebarPinned(false)
+      }
+    }, 60)
+  }
+
+  const openWorkbench = (tab?: WorkbenchTabId): void => {
+    if (tab !== undefined) controller.setActiveTab(tab)
+    ctx.layout.selectPanel(currentPanelId)
+  }
+
+  let mountSidebarPanel: (status: ConnectionStatus, options?: { bumpEpoch?: boolean; keepSelected?: boolean }) => void
+
+  const onRepinToSidebar = (): void => {
+    const status = controller.store.getSnapshot().status
+    if (status !== null) {
+      mountSidebarPanel(status, { bumpEpoch: true, keepSelected: true })
+    }
+  }
+
+  const workbenchInject = () => ({
+    hooks: { workbench: controller.store },
+    isChinese: () => isChineseLocale(ctx),
+    onSelectTab: (tab: WorkbenchTabId) => { controller.setActiveTab(tab) },
+    onRefreshStatus: async () => { await controller.refreshStatus() },
+    onRepinToSidebar,
+    onLoadSkills: () => controller.loadSkills(),
+    onLoadMcps: () => controller.loadMcps(),
+    onLoadQuotas: () => controller.loadQuotas(),
+    onToggleSkill: async (skill: { id: string }, installed: boolean) => {
+      const res = await bridge.connection.setEnterpriseSkill({ id: skill.id, installed })
+      if (res.saved && res.skills !== undefined) {
+        controller.store.patch({ skills: res.skills })
+      }
+      return res
+    },
+    onToggleMcp: async (mcp: { id: string }, installed: boolean) => {
+      const res = await bridge.connection.setEnterpriseMcp({ id: mcp.id, installed })
+      if (res.saved && res.mcps !== undefined) {
+        controller.store.patch({ mcps: res.mcps })
+      }
+      return res
+    },
+    onEnterpriseAction: (action: 'sync' | 'diagnostics' | 'use-personal' | 'sign-out') => bridge.connection.enterpriseAction(action),
+    bridge,
+  })
+
+  const clearSidebarPanel = (): void => {
+    clearPinTimer()
+    disposeSidebarPanel?.()
+    disposeSidebarPanel = undefined
+    currentSidebarKey = ''
+  }
+
+  const clearEnterpriseFooter = (): void => {
+    disposeEnterpriseFooter?.()
+    disposeEnterpriseFooter = undefined
+    currentHasFooter = false
+  }
+
+  const clearBranding = (): void => {
+    disposeBranding?.()
+    disposeBranding = undefined
+    currentHasBranding = false
+  }
+
+  mountSidebarPanel = (status: ConnectionStatus, options: { bumpEpoch?: boolean; keepSelected?: boolean } = {}): void => {
+    const ent = status.enterprise
+    const isEnterprise = ent !== undefined && ent.mode !== 'personal'
+    const navTitle = ent?.branding?.workbenchTitle ?? ''
+    const sidebarKey = isEnterprise ? `ent:${navTitle}` : 'personal'
+    const prevDispose = disposeSidebarPanel
+    const prevPanelId = currentPanelId
+    const wasSelected = options.keepSelected === true || ctx.layout.panelInfo.getSnapshot().activePanel === prevPanelId
+
+    if (options.bumpEpoch === true) {
+      pinEpoch += 1
+    }
+    const nextPanelId = panelIdForEpoch(pinEpoch)
+    currentPanelId = nextPanelId
+    currentSidebarKey = sidebarKey
+
+    const NavIcon = createTrackedNavIcon(isEnterprise ? 'enterprise' : 'personal', onNavPresenceChange)
+    const disposeMain = ctx.slots.inject('main', () => ctx.slots.register({
+      name: 'main',
+      key: nextPanelId,
+      locale: NS,
+      inject: workbenchInject,
+    }, WorkbenchPage))
+    const disposeNav = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+      name: 'sidebar.panellist',
+      id: nextPanelId,
+      order: 15,
+      label: () => isEnterprise
+        ? (navTitle !== '' ? navTitle : t('nav.enterprise'))
+        : t('nav.settings'),
+    }, NavIcon))
+
+    disposeSidebarPanel = () => {
+      disposeNav()
+      disposeMain()
+    }
+    if (wasSelected) {
+      ctx.layout.selectPanel(nextPanelId)
+    }
+    prevDispose?.()
+    if (options.bumpEpoch === true) {
+      clearPinTimer()
+      controller.setSidebarPinned(true)
+    }
+  }
+
+  const syncSlotsFromStatus = (status: ConnectionStatus | null): void => {
+    const ent = status?.enterprise
+    const isEnterprise = ent !== undefined && ent.mode !== 'personal'
+    const navTitle = ent?.branding?.workbenchTitle ?? ''
+    const sidebarKey = status === null ? 'loading' : isEnterprise ? `ent:${navTitle}` : 'personal'
+    const wantsBranding = isEnterprise && (
+      (ent.branding?.appName !== undefined && ent.branding.appName !== '')
+      || (ent.branding?.logoSvg !== undefined && ent.branding.logoSvg !== '')
+    )
+
+    if (status !== null && currentSidebarKey !== sidebarKey) {
+      mountSidebarPanel(status)
+    }
+
+    if (!isEnterprise && currentHasFooter) {
+      clearEnterpriseFooter()
+    } else if (isEnterprise && !currentHasFooter) {
+      currentHasFooter = true
+      disposeEnterpriseFooter = ctx.slots.inject('shell.bottom', () => ctx.slots.register({
+        name: 'shell.bottom',
+        locale: NS,
+        inject: () => ({
+          hooks: { workbench: controller.store },
+          onOpenWorkbench: (tab?: 'overview' | 'quotas') => { openWorkbench(tab ?? 'overview') },
+        }),
+      }, EnterpriseStatusFooter))
+    }
+
+    if (!wantsBranding && currentHasBranding) {
+      clearBranding()
+    } else if (wantsBranding && !currentHasBranding) {
+      currentHasBranding = true
+      const brandInject = () => ({ hooks: { workbench: controller.store } })
+      const disposeMark = ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({
+        name: 'sidebar.brand.mark',
+        priority: -10,
+        inject: brandInject,
+      }, EnterpriseBrandMark))
+      const disposeName = ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
+        name: 'sidebar.brand.name',
+        priority: -10,
+        inject: brandInject,
+      }, EnterpriseBrandName))
+      disposeBranding = () => {
+        disposeName()
+        disposeMark()
+      }
+    }
+
+    bridge.workbench?.notifyMounted({ mounted: true, hasSidebar: status !== null })
+  }
+
+  ctx.effect(() => {
+    syncSlotsFromStatus(controller.store.getSnapshot().status)
+    const unsubscribe = controller.store.subscribe(() => {
+      syncSlotsFromStatus(controller.store.getSnapshot().status)
+    })
+    return () => {
+      unsubscribe()
+      clearBranding()
+      clearEnterpriseFooter()
+      clearSidebarPanel()
+      bridge.workbench?.notifyMounted({ mounted: false, hasSidebar: false })
+    }
+  }, 'dsh-desktop-workbench: dynamic slots')
+
+  if (bridge.workbench?.onNavigate !== undefined) {
+    ctx.effect(() => bridge.workbench?.onNavigate((payload) => {
+      if (payload.target === 'workbench' && currentSidebarKey !== '' && currentSidebarKey !== 'loading') {
+        openWorkbench(payload.tab)
+      }
+    }), 'dsh-desktop-workbench: main navigation listener')
+  }
+}

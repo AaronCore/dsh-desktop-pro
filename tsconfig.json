@@ -17,5 +17,6 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["src", "scripts", "packages/*/src", "apps/*/src"]
+  "include": ["src", "scripts", "packages/*/src", "apps/*/src"],
+  "exclude": ["src/workbench-plugin"]
 }

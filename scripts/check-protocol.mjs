@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
 import {
-  canonicalJson, checkDeviceProof, createDeviceProof, generateOrganizationKey, mergeProfiles, signDocument,
-  usableOffline, validateDesiredState, validateEnrollment, validateProfileSpec, verifyDocument,
+  canonicalJson, checkDeviceProof, createDeviceProof, generateOrganizationKey, logoToSafeImageUrl, mergeProfiles, signDocument,
+  usableOffline, validateDesiredState, validateEnrollment, validateProfileSpec, validateSafeLogoSvg, verifyDocument,
 } from '@dsh-desktop-pro/protocol'
 
 const base = {
@@ -94,3 +94,45 @@ assert.equal(usableOffline({ ...base, offline: { graceDays: 3 } }, 0, 2 * day), 
 assert.equal(usableOffline({ ...base, offline: { graceDays: 3 } }, 0, 4 * day), false)
 assert.equal(usableOffline({ ...base, expiresAt: '1970-01-02T00:00:00Z' }, 0, 1.5 * day), false)
 console.log('✓ cached documents expire after their grace period')
+
+const branded = validateDesiredState({
+  ...base,
+  branding: {
+    appName: 'Acme AI',
+    workbenchTitle: 'Acme Workspace',
+    logoSvg: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>',
+  },
+})
+assert.equal(branded.ok, true)
+assert.equal(branded.value.branding.appName, 'Acme AI')
+assert.equal(validateDesiredState({
+  ...base,
+  branding: { logoSvg: '<svg><script>alert(1)</script></svg>' },
+}).ok, false, 'unsafe SVG in branding must be rejected')
+assert.throws(() => validateSafeLogoSvg('<svg onload="x()"></svg>'))
+assert.equal(
+  validateSafeLogoSvg('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=').startsWith('data:image/png;base64,'),
+  true,
+)
+assert.equal(
+  validateSafeLogoSvg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g"><stop offset="0%" stop-color="#111"/></linearGradient></defs><path fill="url(#g)" d="M0 0h24v24H0z"/></svg>').includes('xmlns="http://www.w3.org/2000/svg"'),
+  true,
+  'legitimate SVG with xmlns and local gradient url(#id) must be accepted',
+)
+assert.ok(logoToSafeImageUrl('<svg viewBox="0 0 24 24"><rect width="20" height="20"/></svg>')?.startsWith('data:image/svg+xml;charset=utf-8,'))
+assert.equal(logoToSafeImageUrl('<svg><script>alert(1)</script></svg>'), null)
+assert.throws(() => validateSafeLogoSvg('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='))
+for (const attack of [
+  '<svg><a href="jav&#x61;script:alert(1)"><rect width="10" height="10"/></a></svg>',
+  '<svg><rect fill="url(//evil.com/track)" width="10" height="10"/></svg>',
+  '<svg><path d="M0 0" fill="&#x6a;avascript:x"/></svg>',
+  '<svg><style>body{background:url(//evil.com)}</style></svg>',
+  '<svg><animate attributeName="href" to="javascript:alert(1)"/></svg>',
+  '<svg><set attributeName="onbegin" to="alert(1)"/></svg>',
+  '<svg style="background:url(//evil.com/x)"><rect/></svg>',
+  '<svg xmlns="http://evil.example/ns"><rect/></svg>',
+  '<svg><rect/><script/></svg>',
+]) {
+  assert.throws(() => validateSafeLogoSvg(attack), 'must reject unsafe SVG vector: ' + attack)
+}
+console.log('✓ enterprise branding validates inline SVG / safe PNG data URLs and rejects unsafe payloads')

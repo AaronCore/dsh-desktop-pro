@@ -10,9 +10,10 @@
  */
 
 import { createHash, sign, verify, type KeyObject } from 'node:crypto'
+import type { EnterpriseBranding } from './desired-state.ts'
 
-/** 2: device proofs cover the request body. 3: the client understands managed MCP entries. */
-export const PROTOCOL_VERSION = 3
+/** 2: device proofs cover the request body. 3: the client understands managed MCP entries. 4: enterprise branding. */
+export const PROTOCOL_VERSION = 4
 
 export const API = {
   authorize: '/v1/auth/authorize',
@@ -54,6 +55,8 @@ export interface DiscoveryResponse {
   signIn: Array<{ id: string; label: string }>
   /** Public key fingerprint so a join flow can detect a check-code mismatch before opening a browser. */
   keyFingerprint?: string
+  /** Optional organisation branding metadata. */
+  branding?: EnterpriseBranding
 }
 
 export interface TokenResponse {

@@ -16,3 +16,4 @@ output/
 .output
 # Local management-server data (pnpm run server)
 /data/
+promo/

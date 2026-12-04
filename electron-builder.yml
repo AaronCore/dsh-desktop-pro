@@ -46,6 +46,9 @@ extraResources:
   # Loaded by DSH from a managed profile's patch layer (organisation tool policy).
   - from: .build/policy-plugin.mjs
     to: policy-plugin.mjs
+  # Built-in DSH Workbench UI plugin injected via --patch overlay without touching user profiles.
+  - from: .build/workbench-plugin
+    to: workbench-plugin
 
 asar: true
 npmRebuild: false

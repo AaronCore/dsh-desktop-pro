@@ -2,7 +2,7 @@
 import { lang, setLang, t, tf } from './i18n.js'
 import { api, ROLE_LABEL, setUnauthorizedHandler } from './api.js'
 import { sameDirtyScope } from './hash-scope.js'
-import { badge, busy, button, callout, closeAllDialogs, confirmAction, field, h, icon, initials, openDialog, orgDisplayName, setFieldError, toast } from './ui.js'
+import { badge, button, callout, closeAllDialogs, confirmAction, h, icon, initials, orgDisplayName } from './ui.js'
 import * as overview from './page-overview.js'
 import * as members from './page-members.js'
 import * as profiles from './page-profiles.js'
@@ -17,6 +17,7 @@ import * as quotas from './page-quotas.js'
 import * as market from './page-market.js'
 import * as skills from './page-skills.js'
 import * as mcps from './page-mcps.js'
+import * as branding from './page-branding.js'
 
 const root = document.getElementById('app')
 let me = null
@@ -39,6 +40,7 @@ const NAV = [
   { group: t('组织与管控'), items: [
     { href: '#/members', match: ['#/members', '#/departments', '#/identity'], label: t('成员与组织'), icon: 'people', count: () => counts.members },
     { href: '#/devices', match: ['#/devices', '#/distribution'], label: t('设备与接入'), icon: 'device', count: () => counts.devices },
+    { href: '#/branding', label: t('品牌与个性化'), icon: 'branding' },
     { href: '#/usage', match: ['#/usage', '#/usage/mcp', '#/quotas'], label: t('用量与额度'), icon: 'chart' },
     { href: '#/audit', label: t('审计日志'), icon: 'shield' },
   ] },
@@ -64,6 +66,7 @@ const ROUTES = [
   [/^#\/devices$/, devices.render],
   [/^#\/audit$/, audit.render],
   [/^#\/distribution$/, settings.renderDistribution],
+  [/^#\/branding$/, branding.render],
 ]
 
 const RETURN_HASH_KEY = 'dsh-console-return-hash'
@@ -88,44 +91,6 @@ function clearReturnHash() {
 
 const DOCS_ENTERPRISE_URL = () => 'https://github.com/bruc3van/dsh-desktop-pro/blob/main/docs/enterprise' + (lang === 'zh' ? '.zh' : '') + '.md'
 
-function editOrganizationDialog() {
-  const version = routeVersion
-  const current = me.organization.name
-  const error = h('div', { class: 'error', role: 'alert' })
-  const input = h('input', {
-    value: orgDisplayName(current),
-    autocomplete: 'off',
-    placeholder: t('例如：星辰科技'),
-    oninput: () => setFieldError(input, error, ''),
-  })
-  return openDialog({
-    title: t('编辑组织名称'),
-    compact: true,
-    isDirty: () => input.value.trim() !== orgDisplayName(current),
-    build: (close) => {
-      const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
-        const value = input.value.trim()
-        if (value === '' || value.length > 120) {
-          setFieldError(input, error, t('请填写 1–120 个字符的组织名称'))
-          input.focus()
-          return
-        }
-        const next = await api('PATCH', '/admin/api/organization', { name: value })
-        me.organization.name = next.name
-        me.organization.revision = next.revision
-        toast(t('已更新组织名称，在线设备将自动同步'))
-        close(true)
-        if (version === routeVersion) await route()
-      }) })
-      input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click() } })
-      return {
-        body: [field(t('组织名称'), input, t('将显示在控制台、员工登录页和客户端设置中'), error)],
-        actions: [button(t('取消'), { onclick: () => close() }), save],
-      }
-    },
-  })
-}
-
 function shell(crumbs, content) {
   const baseTitle = t('DSH Desktop Pro 控制台')
   const crumbTitles = crumbs.map(crumb => crumb.label).filter(Boolean).reverse()
@@ -149,7 +114,7 @@ function shell(crumbs, content) {
         h('div', { class: 'cell-title' }, displayName()),
         h('div', { class: 'cell-sub' }, ROLE_LABEL[me.role] ?? me.role),
         me.serverVersion && h('div', { class: 'cell-sub mono' }, 'Console v' + me.serverVersion)),
-      ctx.canWrite() && h('button', { role: 'menuitem', onclick: () => { dismissMenu(false); void editOrganizationDialog() } }, icon('edit'), t('编辑组织名称')),
+      ctx.canWrite() && h('button', { role: 'menuitem', onclick: () => { dismissMenu(false); location.hash = '#/branding' } }, icon('branding'), t('品牌与个性化')),
       h('a', { href: DOCS_ENTERPRISE_URL(), target: '_blank', rel: 'noreferrer', role: 'menuitem', onclick: () => dismissMenu(false) }, icon('book'), t('部署指南')),
       h('button', { role: 'menuitem', onclick: async () => { clearReturnHash(); await api('POST', '/admin/api/logout'); history.replaceState(null, '', location.pathname); location.reload() } }, icon('logout'), t('退出登录')))
     menuHost.replaceChildren(menu)
@@ -222,7 +187,7 @@ function languageSwitch() {
 /** What every page receives. */
 const ctx = {
   canWrite: () => me?.role === 'admin' || me?.role === 'bootstrap',
-  editOrganization: () => editOrganizationDialog(),
+  editOrganization: () => { location.hash = '#/branding' },
   async signOut(nextHref = location.pathname) {
     clearReturnHash()
     await api('POST', '/admin/api/logout')

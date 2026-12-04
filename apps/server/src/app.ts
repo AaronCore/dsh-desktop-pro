@@ -34,7 +34,7 @@ import { OFFICE_SKILLS_CATALOG_VERSION, OFFICE_SKILLS_SOURCE, OFFICE_STARTER_SKI
 import { startRetention } from './retention.ts'
 import { installMcpProxy, MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
-import { createStore, ROLES, type BindingTarget, type Role, type Store, type User } from './store.ts'
+import { createStore, ROLES, tenantBranding, type BindingTarget, type Role, type Store, type User } from './store.ts'
 
 function redactMcp<T extends { config: ManagedMcpServer }>(item: T): T {
   return { ...item, config: redactMcpConfig(item.config) } as T
@@ -259,9 +259,9 @@ export async function createApp(options: AppOptions): Promise<App> {
     return Number.isInteger(version) && version >= 1 && version <= 99 ? version : fallback
   }
 
-  /** MCP was introduced in protocol 3; protocol 2 clients reject unknown desired-state keys. */
-  function composeCapabilities(protocol: number): { mcp: boolean } {
-    return { mcp: protocol >= 3 }
+  /** MCP arrived in protocol 3; branding arrived in protocol 4. Older clients reject unknown desired-state keys. */
+  function composeCapabilities(protocol: number): { mcp: boolean; branding: boolean } {
+    return { mcp: protocol >= 3, branding: protocol >= 4 }
   }
 
   router.get(API.discovery, async ({ req, res }) => {
@@ -270,11 +270,16 @@ export async function createApp(options: AppOptions): Promise<App> {
     // keep working because the server filters newer optional document sections;
     // a newer client still rejects a lower answer when it needs newer semantics.
     const protocol = Math.min(requestedProtocol(req.headers[PROTOCOL_HEADER], PROTOCOL_VERSION), PROTOCOL_VERSION)
+    const branding = protocol >= 4 ? tenantBranding(tenant) : undefined
+    // Keep pre-auth discovery lightweight: only expose appName before sign-in;
+    // full logoSvg and workbenchTitle arrive in the signed desired-state.
+    const discoveryBranding = branding?.appName !== undefined ? { appName: branding.appName } : undefined
     const body: DiscoveryResponse = {
       protocol,
       organization: { id: tenant.id, name: tenant.name },
       signIn: auth.signInMethods(),
       keyFingerprint: keyFingerprint(publicKeys),
+      ...discoveryBranding !== undefined && { branding: discoveryBranding },
     }
     sendJson(res, 200, body)
   })
@@ -601,7 +606,8 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   async function adminMe(me: Admin) {
     const tenant = await store.tenant()
-    return { ...me, serverVersion: SERVER_VERSION, protocolVersion: PROTOCOL_VERSION, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision, allowPersonal: tenant.allow_personal !== 0 }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, mcpGatewayUrl: config.publicUrl + MCP_PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) }
+    const branding = tenantBranding(tenant)
+    return { ...me, serverVersion: SERVER_VERSION, protocolVersion: PROTOCOL_VERSION, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision, allowPersonal: tenant.allow_personal !== 0, ...branding !== undefined && { branding } }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, mcpGatewayUrl: config.publicUrl + MCP_PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) }
   }
 
   router.get('/admin/api/me', async (ctx) => {
@@ -622,12 +628,39 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
   router.patch('/admin/api/organization', async (ctx) => {
     const me = await admin(ctx)
-    const body = await readJson(ctx.req) as { name?: unknown; allowPersonal?: unknown }
-    if (body.name === undefined && body.allowPersonal === undefined) throw new HttpError(400, 'invalid_organization_name')
-    const updated = await store.updateTenant({ ...body.name !== undefined && { name: body.name }, ...body.allowPersonal !== undefined && { allowPersonal: body.allowPersonal } })
+    const body = await readJson(ctx.req) as {
+      name?: unknown
+      allowPersonal?: unknown
+      branding?: { appName?: unknown; workbenchTitle?: unknown; logoSvg?: unknown }
+    }
+    const brandingPatch = body.branding !== undefined && typeof body.branding === 'object' && body.branding !== null && !Array.isArray(body.branding)
+      ? body.branding
+      : undefined
+    if (body.branding !== undefined && brandingPatch === undefined) throw new HttpError(400, 'invalid_branding')
+    if (body.name === undefined && body.allowPersonal === undefined && brandingPatch === undefined) {
+      throw new HttpError(400, 'invalid_organization_name')
+    }
+    const updated = await store.updateTenant({
+      ...body.name !== undefined && { name: body.name },
+      ...body.allowPersonal !== undefined && { allowPersonal: body.allowPersonal },
+      ...brandingPatch !== undefined && { branding: brandingPatch },
+    })
     const allowPersonal = updated.allow_personal !== 0
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'organization.updated', target: updated.id, detail: { name: updated.name, allowPersonal } })
-    sendJson(ctx.res, 200, { id: updated.id, name: updated.name, revision: updated.config_revision, allowPersonal })
+    const branding = tenantBranding(updated)
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'organization.updated',
+      target: updated.id,
+      detail: { name: updated.name, allowPersonal, hasBranding: branding !== undefined },
+    })
+    sendJson(ctx.res, 200, {
+      id: updated.id,
+      name: updated.name,
+      revision: updated.config_revision,
+      allowPersonal,
+      branding: branding ?? null,
+    })
   })
 
   router.get('/admin/api/users', async (ctx) => { await admin(ctx, false); sendJson(ctx.res, 200, await store.users()) })

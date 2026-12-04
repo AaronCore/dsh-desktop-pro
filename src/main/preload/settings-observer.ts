@@ -12,8 +12,18 @@ import { currentEnglish } from './language.ts'
 import { clearManagedQuotaNotices, reconcileManagedQuotaNotice } from './managed-quota-notice.ts'
 
 let watching = false
+let workbenchPluginMounted = false
 let lastIntegrationStatus = ''
 const reportedIntegrationFailures = new Set<string>()
+
+/** Called by the preload bridge when the native Cordis workbench plugin mounts or unmounts. */
+export function setWorkbenchPluginMounted(mounted: boolean): void {
+  workbenchPluginMounted = mounted
+  if (mounted) {
+    removeSettingsIntegration()
+    reportSettingsIntegration({ state: 'mounted' })
+  }
+}
 
 function reportSettingsIntegration(status: SettingsIntegrationStatus): void {
   const signature = JSON.stringify(status)
@@ -45,6 +55,11 @@ export function watchSettingsDialog(): () => void {
     injectManagedChatNotice()
     reconcileManagedQuotaNotice(currentEnglish())
     injectManagedDiscoverNotice()
+    if (workbenchPluginMounted) {
+      removeSettingsIntegration()
+      reportSettingsIntegration({ state: 'mounted' })
+      return
+    }
     try {
       const host = inspectSettingsHost()
       if (host.state !== 'absent' && observedDialog !== host.dialog) {

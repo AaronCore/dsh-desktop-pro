@@ -1,6 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { installMacNotificationFallback } from '../mac-notification-fallback.ts'
 import { installWindowsNotificationActivation } from '../windows-notification-activation.ts'
+import { setWorkbenchPluginMounted } from './settings-observer.ts'
+
+export interface EnterpriseBranding {
+  appName?: string
+  workbenchTitle?: string
+  logoSvg?: string
+}
 
 export interface CompanySkillItem {
   id: string
@@ -95,6 +102,7 @@ export interface ConnectionStatus {
     joinable?: boolean
     joined?: boolean
     policy?: { models: string[]; defaultModel?: string; deniedTools: string[] }
+    branding?: EnterpriseBranding
     problems: string[]
   }
 }
@@ -169,6 +177,11 @@ export const connection = {
     applied?: boolean
     error?: string
   }>,
+  subscribe: (listener: (status: ConnectionStatus) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: ConnectionStatus): void => { listener(status) }
+    ipcRenderer.on('desktop:status:changed', handler)
+    return () => { ipcRenderer.removeListener('desktop:status:changed', handler) }
+  },
 }
 
 interface UpdateInfo {
@@ -197,6 +210,31 @@ export const update = {
   install: (): Promise<{ started: boolean; error?: string; cancelled?: boolean }> =>
     ipcRenderer.invoke('desktop:update:install') as Promise<{ started: boolean; error?: string; cancelled?: boolean }>,
   dismiss: (): Promise<void> => ipcRenderer.invoke('desktop:update:dismiss') as Promise<void>,
+  subscribe: (listener: (state: UpdateState) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: UpdateState): void => { listener(state) }
+    ipcRenderer.on('desktop:update:changed', handler)
+    return () => { ipcRenderer.removeListener('desktop:update:changed', handler) }
+  },
+}
+
+export interface WorkbenchNavigatePayload {
+  target: 'workbench' | 'settings'
+  tab?: 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'enterprise' | 'updates'
+}
+
+export const workbench = {
+  notifyMounted: (info: { mounted: boolean; hasSidebar?: boolean }): void => {
+    void ipcRenderer.invoke('desktop:workbench:mounted', info)
+      .then((res: { accepted?: unknown } | undefined) => {
+        if (res?.accepted === true) setWorkbenchPluginMounted(info.mounted)
+      })
+      .catch(() => {})
+  },
+  onNavigate: (listener: (payload: WorkbenchNavigatePayload) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: WorkbenchNavigatePayload): void => { listener(payload) }
+    ipcRenderer.on('desktop:navigate', handler)
+    return () => { ipcRenderer.removeListener('desktop:navigate', handler) }
+  },
 }
 
 /**
@@ -244,6 +282,7 @@ contextBridge.exposeInMainWorld('desktop', {
   },
   connection,
   update,
+  workbench,
   local,
   ...process.platform === 'win32' && { notificationActivation },
   ...process.platform === 'darwin' && { notificationFallback },

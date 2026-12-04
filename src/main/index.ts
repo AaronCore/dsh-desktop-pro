@@ -6,7 +6,12 @@ import { createBridgePolicy,type BridgeCaller } from './bridge-policy.ts'
 import { createDesktopIpc } from './desktop-ipc.ts'
 import { createLocaleController } from './locale-controller.ts'
 import { centeredWindowBounds, guardWindowVisibility } from './window-state.ts'
-import { createMainWindowFactory, type MainSurface } from './main-window.ts'
+import {
+  runtimeSupportsWorkbenchPatch,
+  workbenchPluginEntryPath,
+  writeWorkbenchOverlayPatch,
+} from './workbench-plugin.ts'
+import { brandWindowTitle, createMainWindowFactory, type MainSurface } from './main-window.ts'
 import { buildApplicationMenu, buildDockMenu, buildLinuxApplicationMenu, buildTrayMenu } from './native-menus.ts'
 import { createPluginRecoveryController } from './plugin-recovery-controller.ts'
 import { showConfirmationDialog } from './plugin-recovery-dialog.ts'
@@ -125,6 +130,7 @@ const enterprise = createEnterpriseController({
   },
   runPluginCommand: runProfilePluginCommand,
   dshVersion: () => bundledDshVersion() ?? undefined,
+  onStatusChanged: () => { broadcastStatusToWindow() },
   log: line => { console.log(line) },
 })
 
@@ -286,6 +292,9 @@ let bundledPluginSeatInUse = false
  * (the bundled runtime with no plugin).
  */
 let bundledPluginSuppressed = false
+let workbenchPluginInUse = false
+let workbenchPluginSuppressed = false
+let workbenchMounted: { mounted: boolean; hasSidebar: boolean } = { mounted: false, hasSidebar: false }
 
 /** Offline payload outside the deployed DSH dependency tree; dev prepares it too. */
 function bundledPluginDir(): string | undefined {
@@ -324,20 +333,32 @@ function marketBootRequest(dsh: DshCommand): string | undefined {
 /** Resolving or connecting to another server must not mutate a local profile. */
 function releaseBundledPluginSeat(_reason: string): void {
   bundledPluginSeatInUse = false
+  workbenchPluginInUse = false
 }
 
 function reseatForAdoptedRuntime(): void {
   bundledPluginSeatInUse = false
+  workbenchPluginInUse = false
 }
 
 function withdrawFailedSeat(): boolean {
-  if (!bundledPluginSeatInUse) return false
-  bundledPluginSeatInUse = false
-  if (!withdrawBundledPlugin(childHome())) return false
-  bundledPluginSuppressed = true
-  console.warn('[desktop] dsh web did not start with ' + BUNDLED_PLUGIN_NAME
-    + ' seated; the seat was withdrawn and will not be offered again this session')
-  return true
+  let withdrawn = false
+  if (workbenchPluginInUse) {
+    workbenchPluginInUse = false
+    workbenchPluginSuppressed = true
+    console.warn('[desktop] dsh web did not start with the desktop workbench patch; retrying without it for this session')
+    withdrawn = true
+  }
+  if (bundledPluginSeatInUse) {
+    bundledPluginSeatInUse = false
+    if (withdrawBundledPlugin(childHome())) {
+      bundledPluginSuppressed = true
+      console.warn('[desktop] dsh web did not start with ' + BUNDLED_PLUGIN_NAME
+        + ' seated; the seat was withdrawn and will not be offered again this session')
+      withdrawn = true
+    }
+  }
+  return withdrawn
 }
 
 /** Shared by the settings window's switch; a remote caller gets a native confirmation. */
@@ -932,7 +953,29 @@ function createWindow(): void {
 
 function onMainWindowClosed(): void { mainWindow = null; mainSurface = 'page' }
 function markMainWindowUnrequested(): void { mainWindowRequested = false }
-function resetSettingsIntegrationStatus(): void { settingsIntegrationStatus = { state: 'absent' }; reportedSettingsIntegrationFailures.clear() }
+function resetSettingsIntegrationStatus(): void {
+  const wasMounted = workbenchMounted.mounted || workbenchMounted.hasSidebar
+  settingsIntegrationStatus = { state: 'absent' }
+  workbenchMounted = { mounted: false, hasSidebar: false }
+  reportedSettingsIntegrationFailures.clear()
+  if (wasMounted) {
+    refreshTrayMenu()
+    if (process.platform === 'linux' || process.platform === 'darwin') installMenu()
+  }
+}
+
+function broadcastStatusToWindow(): void {
+  refreshTrayMenu()
+  if (process.platform === 'linux' || process.platform === 'darwin') installMenu()
+  const window = mainWindow
+  if (window === null || window.isDestroyed() || window.webContents.isDestroyed()) return
+  const loadedUrl = window.webContents.getURL()
+  const target = currentTarget()
+  if (loadedUrl === '' || loadedUrl.startsWith('data:') || target === undefined || appOrigin(loadedUrl) !== appOrigin(target)) return
+  const own = originIsLoopback(target) && connection.configuredTarget === undefined && connection.childTarget !== undefined
+  window.webContents.send('desktop:status:changed', getStatusJson(own))
+  window.setTitle(brandWindowTitle(window.webContents.getTitle(), enterprise.status().branding?.appName))
+}
 function markWebUiLoaded(): void {
   webUiEverLoaded = true
   void macFolderAccess.onWebUiLoaded()
@@ -1048,6 +1091,32 @@ function openSettingsWindow(): void {
     event.preventDefault()
   })
   void settingsWindow.loadURL(settingsServer.url)
+}
+
+type WorkbenchNavigateTab = 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'enterprise' | 'updates'
+
+function effectiveProductName(): string {
+  const custom = enterprise.status().branding?.appName
+  if (typeof custom === 'string' && custom.trim() !== '') return custom.trim()
+  return app.name !== '' ? app.name : 'DSH Desktop Pro'
+}
+
+function desktopSettingsMenuLabel(): string | undefined {
+  if (!enterprise.active() || !workbenchMounted.mounted || !workbenchMounted.hasSidebar) return undefined
+  const title = enterprise.status().branding?.workbenchTitle
+  return typeof title === 'string' && title.trim() !== ''
+    ? title.trim()
+    : (localeChinese() ? '企业工作台' : 'Enterprise Workbench')
+}
+
+/** Route tray/menu actions into the unified built-in Desktop/Enterprise surface when available, falling back to the standalone window during startup/errors. */
+function openDesktopSurface(tab?: WorkbenchNavigateTab): void {
+  if (workbenchMounted.mounted && workbenchMounted.hasSidebar && mainWindow !== null && !mainWindow.isDestroyed() && mainSurface === 'page') {
+    showMainWindow()
+    mainWindow.webContents.send('desktop:navigate', { target: 'workbench', tab })
+    return
+  }
+  openSettingsWindow()
 }
 
 /**
@@ -1220,7 +1289,7 @@ function currentOrganisationActions() {
 }
 
 const nativeMenuActions = {
-  openSettings: openSettingsWindow,
+  openSettings: () => { openDesktopSurface() },
   showWindow: showMainWindow,
   checkUpdates: () => { void updateController.handleManualUpdateCheck(true) },
   restart: restartApp,
@@ -1231,7 +1300,7 @@ const dockMenuActions = {
   ...nativeMenuActions,
   openSettings: () => {
     app.focus({ steal: true })
-    openSettingsWindow()
+    openDesktopSurface()
   },
   checkUpdates: () => {
     app.focus({ steal: true })
@@ -1245,6 +1314,7 @@ function trayMenuTemplate(): Electron.MenuItemConstructorOptions[] {
     state: desktopUpdater?.getState(),
     actions: {
       ...nativeMenuActions,
+      settingsLabel: desktopSettingsMenuLabel(),
       ...currentOrganisationActions(),
       ...enterprise.active() && { exportDiagnostics: () => { void exportDiagnostics() } },
     },
@@ -1256,7 +1326,12 @@ function refreshDockMenu(): void {
   app.dock.setMenu(Menu.buildFromTemplate(buildDockMenu({
     chinese: localeChinese(),
     state: desktopUpdater?.getState(),
-    actions: { ...dockMenuActions, ...currentOrganisationActions() },
+    actions: {
+      ...dockMenuActions,
+      settingsLabel: desktopSettingsMenuLabel(),
+      ...currentOrganisationActions(),
+      ...enterprise.active() && { exportDiagnostics: () => { void exportDiagnostics() } },
+    },
   })))
 }
 
@@ -1336,9 +1411,10 @@ function refreshTrayMenu(): void {
   refreshDockMenu()
   if (tray === null) return
   const state = desktopUpdater?.getState()
+  const baseName = effectiveProductName()
   const tip = state?.phase === 'available' && state.info !== null && !state.dismissed
-    ? 'DSH Desktop Pro · v' + state.info.availableVersion
-    : 'DSH Desktop Pro'
+    ? baseName + ' · v' + state.info.availableVersion
+    : baseName
   tray.setToolTip(tip)
   const menu = Menu.buildFromTemplate(trayMenuTemplate())
   if (process.platform === 'darwin') return
@@ -1363,6 +1439,7 @@ function getStatusJson(includeLocalDetail = true): Record<string, unknown> {
     targetUrl: currentTarget() ?? '',
     desktopVersion: desktopClientVersion(),
     settingsIntegration: settingsIntegrationStatus,
+    workbenchMounted: workbenchMounted.mounted,
     enterprise: enterprise.status(),
     dshVersion: bundledDshVersion(),
     // NOT gated by includeLocalDetail: in Connect mode the saved address IS
@@ -1840,14 +1917,19 @@ function launchWindow(generation = connection.generation, force = false): void {
  * `watchLocalePreference`.
  */
 function installMenu(): void {
+  const menuActions = {
+    ...nativeMenuActions,
+    settingsLabel: desktopSettingsMenuLabel(),
+    ...enterprise.active() && { exportDiagnostics: () => { void exportDiagnostics() } },
+  }
   if (process.platform === 'linux') {
     Menu.setApplicationMenu(Menu.buildFromTemplate(buildLinuxApplicationMenu({
-      chinese: localeChinese(), state: desktopUpdater?.getState(), actions: nativeMenuActions,
+      chinese: localeChinese(), name: effectiveProductName(), state: desktopUpdater?.getState(), actions: menuActions,
     })))
     return
   }
   Menu.setApplicationMenu(process.platform !== 'darwin' ? null : Menu.buildFromTemplate(buildApplicationMenu({
-    chinese: localeChinese(), name: app.name, development: !app.isPackaged, actions: nativeMenuActions,
+    chinese: localeChinese(), name: effectiveProductName(), development: !app.isPackaged, actions: menuActions,
   })))
   refreshDockMenu()
 }
@@ -1892,8 +1974,21 @@ function boot(): void {
       const marketBoot = marketBootRequest(dsh)
       const pnpm = bundledPnpmEntry()
       const version = dsh.version ?? (dsh.source === 'bundled' ? bundledDshVersion() ?? undefined : undefined)
+      const overlayPatches: string[] = []
+      workbenchPluginInUse = false
+      if (!workbenchPluginSuppressed && runtimeSupportsWorkbenchPatch(version)) {
+        const entryPath = workbenchPluginEntryPath(app.isPackaged, APP_DIR, process.resourcesPath)
+        if (entryPath !== undefined) {
+          try {
+            overlayPatches.push(writeWorkbenchOverlayPatch(clientHome(), entryPath))
+            workbenchPluginInUse = true
+          } catch (error) {
+            console.warn('[desktop] failed to write workbench overlay patch: ' + (error instanceof Error ? error.message : String(error)))
+          }
+        }
+      }
       return {
-        args: webSpawnArgs(localWebSpawnPort(), runtimeSupportsNoOpen(version)),
+        args: webSpawnArgs(localWebSpawnPort(), runtimeSupportsNoOpen(version), overlayPatches),
         env: {
           ...process.env,
           DSH_HOME: childHome(),
@@ -2310,6 +2405,15 @@ const desktopIpc = createDesktopIpc({
   updateStateForCaller,
   installDesktopUpdate,
   scheduleQuitAfterWindowsInstall,
+  isWorkbenchPluginActive: () => workbenchPluginInUse,
+  onWorkbenchMounted: (info) => {
+    const changed = workbenchMounted.mounted !== info.mounted || workbenchMounted.hasSidebar !== info.hasSidebar
+    workbenchMounted = info
+    if (changed) {
+      refreshTrayMenu()
+      if (process.platform === 'linux' || process.platform === 'darwin') installMenu()
+    }
+  },
 })
 
 const bridgePolicy = createBridgePolicy({
@@ -2402,6 +2506,7 @@ const mainWindowFactory = createMainWindowFactory({
   resetPageAppearance,
   loadingPageUrl,
   scheduleLoadingHints,
+  productName: () => enterprise.status().branding?.appName,
 })
 
 // AppImage's legacy wrapper may add --no-sandbox when its user-namespace

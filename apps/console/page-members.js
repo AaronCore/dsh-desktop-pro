@@ -415,7 +415,7 @@ export async function renderList(ctx) {
       icon('building'),
       h('span', { class: 'org-sidebar-title', title: orgDisplayName(ctx.me.organization.name) }, orgDisplayName(ctx.me.organization.name)),
       writable && h('div', { class: 'org-sidebar-actions' },
-        button('', { kind: 'ghost icon-only small', iconName: 'edit', title: t('编辑组织名称'), onclick: () => ctx.editOrganization() }))),
+        button('', { kind: 'ghost icon-only small', iconName: 'edit', title: t('前往品牌与个性化修改组织名称'), onclick: () => ctx.editOrganization() }))),
     departments.length > 6 && h('div', { class: 'org-sidebar-search' },
       searchBox(t('搜索部门或成员'), value => { treeQuery = value; drawTree() })),
     treeHost)

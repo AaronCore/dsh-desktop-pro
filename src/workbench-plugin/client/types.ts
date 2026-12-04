@@ -1,0 +1,180 @@
+export type SmartRuntimeId = 'probe' | 'installed' | 'npx' | 'bundled'
+
+export interface EnterpriseBranding {
+  appName?: string
+  workbenchTitle?: string
+  logoSvg?: string
+}
+
+export interface CompanySkillItem {
+  id: string
+  title: string
+  description?: string
+  distribution: 'everyone' | 'optional'
+  version: number
+  updatedAt: string
+  installed: boolean
+}
+
+export interface CompanyMcpItem {
+  id: string
+  title: string
+  description?: string
+  transport: 'stdio' | 'streamable-http'
+  distribution: 'everyone' | 'optional'
+  version: number
+  updatedAt: string
+  installed: boolean
+}
+
+export interface CompanyQuotaItem {
+  id: string
+  targetType: 'llm' | 'mcp'
+  targetId: string | null
+  scopeType: 'tenant' | 'department' | 'member_default' | 'user'
+  period: 'minute' | '5h' | 'day' | 'week' | 'month'
+  metric: 'tokens' | 'cost' | 'requests'
+  amount: number
+  used: number
+  resetAt: string | null
+  spent: boolean
+  action: 'block' | 'fallback'
+  fallbackModel: string | null
+}
+
+export interface MarketInstallation {
+  state: 'unknown' | 'missing' | 'incomplete' | 'registered' | 'unregistered'
+  version?: string
+  owned: boolean
+  uninstalled?: boolean
+  disabledInProfile?: boolean
+}
+
+export interface ConnectionStatus {
+  mode: 'local' | 'probe' | 'connect'
+  targetUrl: string
+  desktopVersion: string
+  dshVersion: string | null
+  savedServerUrl: string
+  selectedMode: 'smart' | 'connect'
+  canSwitch: boolean
+  childPid?: number
+  lastError?: string
+  runtimeSource?: 'override' | 'installed' | 'npx' | 'bundled' | 'checkout' | 'path'
+  installedDshVersion?: string
+  npxCacheOutdated?: boolean
+  smartRuntimes?: SmartRuntimeId[]
+  localWebPort?: number
+  dshDataMode?: 'shared' | 'isolated'
+  dshDataHome?: string
+  dshDataModeSelectable?: boolean
+  dshDataFallbackReason?: 'plugin-compatibility'
+  dshDataFallbackPlugin?: string
+  dshDataFallbackPlugins?: string[]
+  bundledMarketEnabled?: boolean
+  marketRestartAvailable?: boolean
+  bundledMarketInstallation?: MarketInstallation
+  enterprise?: {
+    mode: 'personal' | 'file' | 'server' | 'invalid'
+    organization?: string
+    user?: string
+    revision?: number
+    offline?: boolean
+    signed?: boolean
+    lastCheckedAt?: number
+    managedFile?: string
+    updates?: { feedManaged: boolean; autoCheck?: boolean }
+    available?: string
+    personalAllowed?: boolean
+    joinable?: boolean
+    joined?: boolean
+    policy?: { models: string[]; defaultModel?: string; deniedTools: string[] }
+    branding?: EnterpriseBranding
+    problems?: string[]
+  }
+}
+
+export interface UpdateInfo {
+  fileName: string
+  currentVersion: string
+  availableVersion: string
+  notes?: string
+  pubDate?: string
+}
+
+export interface UpdateState {
+  phase: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'restartRequired' | 'upToDate'
+    | 'unsupportedPlatform' | 'error'
+  currentVersion: string
+  info: UpdateInfo | null
+  progress: { total: number; downloaded: number; percent: number } | null
+  error: string | null
+  dismissed: boolean
+}
+
+export interface WorkbenchNavigatePayload {
+  target: 'workbench' | 'settings'
+  tab?: 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'enterprise' | 'updates'
+}
+
+export interface DesktopBridge {
+  platform: string
+  versions: { electron: string; chrome: string; node: string }
+  connection: {
+    restart(): Promise<{ started: boolean; error?: string }>
+    getStatus(): Promise<ConnectionStatus>
+    saveServerUrl(serverUrl: string): Promise<{ saved: boolean; mode?: 'smart' | 'connect'; error?: string }>
+    switchMode(): Promise<{ switched: boolean; mode?: 'smart' | 'connect'; error?: string }>
+    enterpriseAction(action: 'sync' | 'diagnostics' | 'sign-out' | 'use-personal' | 'use-organisation'): Promise<{ ok: boolean; error?: string }>
+    joinOrganisation(server: string): Promise<{ saved: boolean; error?: string }>
+    enterpriseSkills(): Promise<{ ok: boolean; skills?: CompanySkillItem[]; error?: string }>
+    setEnterpriseSkill(skill: { id: string; installed: boolean }): Promise<{ saved: boolean; skills?: CompanySkillItem[]; synced?: boolean; error?: string }>
+    enterpriseMcps(): Promise<{ ok: boolean; mcps?: CompanyMcpItem[]; error?: string }>
+    setEnterpriseMcp(mcp: { id: string; installed: boolean }): Promise<{ saved: boolean; mcps?: CompanyMcpItem[]; synced?: boolean; error?: string }>
+    enterpriseQuotas(): Promise<{ ok: boolean; timeZone?: string; quotas?: CompanyQuotaItem[]; error?: string }>
+    setBundledMarketEnabled(enabled: boolean): Promise<{ enabled: boolean }>
+    probeLocal(): Promise<{ url: string | null }>
+    setSmartRuntimes(runtimes: SmartRuntimeId[]): Promise<{ saved: boolean; smartRuntimes: SmartRuntimeId[]; error?: string }>
+    setLocalWebPort(port: number | string): Promise<{ saved: boolean; localWebPort: number; applied?: boolean; error?: string }>
+    setDshDataMode(mode: 'shared' | 'isolated'): Promise<{ saved: boolean; dshDataMode: 'shared' | 'isolated'; applied?: boolean; error?: string }>
+    subscribe?(listener: (status: ConnectionStatus) => void): () => void
+  }
+  update: {
+    getStatus(): Promise<UpdateState>
+    check(): Promise<{ hasUpdate: false } | { hasUpdate: true; info: UpdateInfo }>
+    install(): Promise<{ started: boolean; error?: string; cancelled?: boolean }>
+    dismiss(): Promise<void>
+    subscribe?(listener: (state: UpdateState) => void): () => void
+  }
+  workbench?: {
+    notifyMounted(info: { mounted: boolean; hasSidebar?: boolean }): void
+    onNavigate(listener: (payload: WorkbenchNavigatePayload) => void): () => void
+  }
+  openConnectionSettings?(): void
+}
+
+export interface SnapshotSource<T> {
+  getSnapshot(): T
+  subscribe(listener: () => void): () => void
+}
+
+export interface CordisClientContext {
+  effect(callback: () => void | (() => void), label?: string): () => void
+  inject(deps: readonly string[], callback: (ctx: CordisClientContext) => void | (() => void)): () => void
+  locale: {
+    register(namespace: string, dictionaries: Record<string, Record<string, string>>): () => void
+    bind(namespace: string): (key: string, params?: Record<string, string | number>) => string
+    getSnapshot(): { active: string; current?: string; revision: number }
+    subscribe(listener: () => void): () => void
+  }
+  layout: {
+    selectPanel(id: string | null): void
+    panelInfo: SnapshotSource<{ activePanel: string | null }>
+  }
+  slots: {
+    inject(key: string, callback: () => () => void): () => void
+    register(options: Record<string, unknown>, component: unknown): () => void
+  }
+}
+
+export type TranslateFn = (key: string, params?: Record<string, string | number>) => string

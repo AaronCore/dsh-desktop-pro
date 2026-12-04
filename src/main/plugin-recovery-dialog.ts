@@ -12,6 +12,7 @@ export function pluginRecoveryPage(options: MessageBoxOptions, plugins: string[]
     + '<meta name="color-scheme" content="light dark"><style>'
     + hostTokensCss()
     + '*{box-sizing:border-box}body{margin:0;font-size:13px;line-height:20px}'
+    + 'body:not(.kbd) a:focus-visible{outline:none}'
     + 'main{height:100vh;padding:24px;display:flex;flex-direction:column;gap:16px;overflow:hidden}'
     + '.content{flex:0 1 auto;min-height:0;max-height:45%;overflow:auto;scrollbar-gutter:stable}h1{margin:0 0 12px;font-size:16px;line-height:24px;font-weight:500;color:var(--dsw-alias-label-primary)}'
     + 'p{margin:0;white-space:pre-wrap;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}'
@@ -69,7 +70,11 @@ function showClientDialog(owner: BrowserWindow | null, options: MessageBoxOption
     prompt.webContents.setWindowOpenHandler(({ url }) => { act(url); return { action: 'deny' } })
     prompt.webContents.on('will-navigate', (event, url) => { event.preventDefault(); act(url) })
     prompt.webContents.on('before-input-event', (event, input) => {
-      if (input.type === 'keyDown' && input.key === 'Escape') { event.preventDefault(); prompt.close() }
+      if (input.type !== 'keyDown') return
+      if (input.key === 'Escape') { event.preventDefault(); prompt.close(); return }
+      if (input.key === 'Tab' || input.key === 'ArrowLeft' || input.key === 'ArrowRight') {
+        void prompt.webContents.executeJavaScript('document.body.classList.add("kbd")').catch(() => {})
+      }
     })
     void prompt.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(pluginRecoveryPage(options, plugins, chinese, confirmation)))
       .then(async () => {

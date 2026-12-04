@@ -29,7 +29,7 @@ import type { GatewayAdapter } from './gateway.ts'
 import type { Market } from './market.ts'
 import { hasMaskedMcpSecrets } from './mcp-credentials.ts'
 import { MCP_PROXY_PREFIX } from './mcp-proxy.ts'
-import type { Store, User } from './store.ts'
+import { tenantBranding, type Store, type User } from './store.ts'
 
 /** Reissue a gateway key this long before it expires. */
 const RENEW_BEFORE_MS = 3 * 24 * 60 * 60 * 1000
@@ -93,8 +93,8 @@ function credentialiseMcpSecrets(state: DesiredState): void {
   if (Object.keys(credentials).length > 0) state.credentials = credentials
 }
 
-/** Optional sections a client can parse. Protocol 2 clients reject unknown keys wholesale, so MCP is filtered out for them. */
-export interface ComposeCapabilities { mcp?: boolean }
+/** Optional sections a client can parse. Older clients reject unknown keys wholesale, so newer sections are capability-gated. */
+export interface ComposeCapabilities { mcp?: boolean; branding?: boolean }
 
 export interface Composer {
   /** Without a device this is a preview: nothing is issued, the key is a placeholder. */
@@ -132,7 +132,7 @@ export function createComposer(
   let cacheScope = ''
 
   /** The person's configuration without credentials. Pure: nothing is issued or written. */
-  async function content(person: User, includeMcp: boolean): Promise<Content> {
+  async function content(person: User, includeMcp: boolean, includeBranding: boolean): Promise<Content> {
     const tenant = await store.tenant()
     const marketBucket = market === undefined ? 0 : market.tokenBucket()
     const scope = String(tenant.config_revision) + '|' + String(marketBucket)
@@ -140,7 +140,7 @@ export function createComposer(
       cache.clear()
       cacheScope = scope
     }
-    const cacheKey = person.id + '|' + (includeMcp ? 'mcp' : 'legacy')
+    const cacheKey = person.id + '|' + (includeMcp ? 'm' : '-') + (includeBranding ? 'b' : '-')
     const cached = cache.get(cacheKey)
     if (cached !== undefined && cached.revision === tenant.config_revision && cached.marketBucket === marketBucket) return cached.content
     const layers = await store.profilesFor(person)
@@ -240,6 +240,7 @@ export function createComposer(
         }
       }
     }
+    const branding = includeBranding ? tenantBranding(tenant) : undefined
     const state: DesiredState = {
       schema: DESIRED_STATE_SCHEMA,
       version: DESIRED_STATE_VERSION,
@@ -247,6 +248,7 @@ export function createComposer(
       issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
       organization: { id: tenant.id, name: tenant.name },
       allowPersonal: tenant.allow_personal !== 0,
+      ...branding !== undefined && { branding },
       source: { profiles: layers.map(layer => ({ id: layer.id, version: layer.version })) },
       ...merged,
     }
@@ -301,7 +303,7 @@ export function createComposer(
   }
 
   async function compose(person: User, deviceId?: string, capabilities: ComposeCapabilities = {}): Promise<DesiredState> {
-    const configuration = await content(person, capabilities.mcp !== false)
+    const configuration = await content(person, capabilities.mcp !== false, capabilities.branding !== false)
     // A fresh object each time: the cached one must not pick up a device's key.
     const state: DesiredState = { ...configuration.state, issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }
     if (configuration.needsGatewayKey) {
@@ -322,9 +324,10 @@ export function createComposer(
     compose,
     async signedFor(person, deviceId, capabilities) {
       const includeMcp = capabilities?.mcp !== false
-      const state = await compose(person, deviceId, { mcp: includeMcp })
+      const includeBranding = capabilities?.branding !== false
+      const state = await compose(person, deviceId, { mcp: includeMcp, branding: includeBranding })
       const key = await store.signingKey()
-      return { signed: signDocument(state, key.privateKeyPem), fingerprint: deviceFingerprint(await content(person, includeMcp), await keyRow(deviceId)) }
+      return { signed: signDocument(state, key.privateKeyPem), fingerprint: deviceFingerprint(await content(person, includeMcp, includeBranding), await keyRow(deviceId)) }
     },
     async expected(devices) {
       const out = new Map<string, string>()
@@ -337,8 +340,10 @@ export function createComposer(
         const person = people.get(device.user_id)
         if (person !== undefined) {
           // Rows without protocol information are conservative legacy clients.
-          const includeMcp = device.protocol !== undefined && device.protocol !== null && device.protocol >= 3
-          out.set(device.id, deviceFingerprint(await content(person, includeMcp), keyOf.get(device.id)))
+          const proto = device.protocol ?? 2
+          const includeMcp = proto >= 3
+          const includeBranding = proto >= 4
+          out.set(device.id, deviceFingerprint(await content(person, includeMcp, includeBranding), keyOf.get(device.id)))
         }
       }
       return out

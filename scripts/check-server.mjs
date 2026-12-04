@@ -676,8 +676,29 @@ try {
   assert.doesNotMatch(managedPatch, /weather-secret/, 'the patch does not carry the plaintext secret')
   assert.match(readFileSync(join(joinHome, 'enterprise', 'dsh', '.credentials.yaml'), 'utf8'), /weather-secret/, 'the credential store does')
   const joUser = (await app.store.users()).find(user => user.email === 'jo@acme.example')
-  const legacyDoc = await app.composer.signedFor(joUser, member.diagnostics().deviceId, { mcp: false })
+  const legacyDoc = await app.composer.signedFor(joUser, member.diagnostics().deviceId, { mcp: false, branding: false })
   assert.equal('mcp' in legacyDoc.signed.payload, false, 'protocol-2 devices receive the same revision without the MCP extension')
+  assert.equal('branding' in legacyDoc.signed.payload, false, 'protocol-2/3 devices do not receive branding')
+
+  const brandUpdate = await admin('PATCH', '/admin/api/organization', {
+    branding: { appName: 'Acme AI', workbenchTitle: 'Acme Space', logoSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="20" height="20"/></svg>' },
+  }, adaCookie)
+  assert.equal(brandUpdate.status, 200)
+  assert.equal(brandUpdate.body.branding.appName, 'Acme AI')
+  const discRes = await fetch(base + '/v1/discovery', { headers: { 'x-dsh-protocol': '4' } })
+  assert.equal(discRes.status, 200)
+  const discBody = await discRes.json()
+  assert.deepEqual(discBody.branding, { appName: 'Acme AI' }, 'pre-auth discovery only exposes appName without logoSvg/workbenchTitle')
+  const badBrand = await admin('PATCH', '/admin/api/organization', {
+    branding: { logoSvg: '<svg><script>alert(1)</script></svg>' },
+  }, adaCookie)
+  assert.equal(badBrand.status, 400)
+  assert.equal((await admin('GET', '/admin/api/me', undefined, adaCookie)).body.organization.branding.workbenchTitle, 'Acme Space')
+  const proto3Doc = await app.composer.signedFor(joUser, member.diagnostics().deviceId, { mcp: true, branding: false })
+  assert.equal('branding' in proto3Doc.signed.payload, false, 'protocol-3 devices do not receive branding')
+  const proto4Doc = await app.composer.signedFor(joUser, member.diagnostics().deviceId, { mcp: true, branding: true })
+  assert.equal(proto4Doc.signed.payload.branding?.appName, 'Acme AI', 'protocol-4 devices receive branding')
+  await admin('PATCH', '/admin/api/organization', { branding: { appName: null, workbenchTitle: null, logoSvg: null } }, adaCookie)
   const offMcp = await member.setCompanyMcp('weather', false)
   assert.equal(offMcp.synced, true, 'unsubscribing is applied immediately too')
   assert.doesNotMatch(readFileSync(join(joinHome, 'enterprise', 'dsh', 'profiles', 'web', 'cordis.patch.yml'), 'utf8'), /weather:/)

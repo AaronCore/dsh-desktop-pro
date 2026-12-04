@@ -2,6 +2,7 @@ import type { UpdateState } from './updater.ts'
 
 interface MenuActions {
   openSettings: () => void
+  settingsLabel?: string
   showWindow: () => void
   checkUpdates: () => void
   restart: () => void
@@ -17,6 +18,7 @@ interface MenuActions {
 }
 interface TrayMenuOptions {
   chinese: boolean
+  name?: string
   state: UpdateState | undefined
   actions: MenuActions
 }
@@ -28,13 +30,15 @@ interface ApplicationMenuOptions {
 }
 
 /** Linux desktops may omit the tray; keep settings and quit in the window. */
-export function buildLinuxApplicationMenu({ chinese, actions }: TrayMenuOptions): Electron.MenuItemConstructorOptions[] {
+export function buildLinuxApplicationMenu({ chinese, name, state, actions }: TrayMenuOptions): Electron.MenuItemConstructorOptions[] {
+  const menuName = typeof name === 'string' && name.trim() !== '' ? name.trim() : 'DSH Desktop Pro'
   return [
-    { label: 'DSH Desktop Pro', submenu: [
-      { label: chinese ? '桌面设置…' : 'Desktop settings…', accelerator: 'CommandOrControl+,', click: actions.openSettings },
-      { label: chinese ? '检查更新…' : 'Check for Updates…', click: actions.checkUpdates },
-      { label: chinese ? '重启客户端' : 'Restart', click: actions.restart },
+    { label: menuName, submenu: [
+      { label: actions.settingsLabel ?? (chinese ? '桌面设置…' : 'Desktop settings…'), accelerator: 'CommandOrControl+,', click: actions.openSettings },
       { type: 'separator' },
+      ...maintenanceMenuItems(chinese, state, actions),
+      { type: 'separator' },
+      { label: chinese ? '重启客户端' : 'Restart', click: actions.restart },
       { label: chinese ? '退出' : 'Quit', accelerator: 'CommandOrControl+Q', click: actions.quit },
     ] },
     { role: 'editMenu' },
@@ -47,22 +51,32 @@ function updateMenuLabel(chinese: boolean, state: UpdateState | undefined): stri
     : (chinese ? '检查更新…' : 'Check for Updates…')
 }
 
-function organisationMenuItems(chinese: boolean, { switchMode, exportDiagnostics, signOut, leaves }: MenuActions): Electron.MenuItemConstructorOptions[] {
-  if (switchMode === undefined && exportDiagnostics === undefined && signOut === undefined) return []
+function accountModeMenuItems(chinese: boolean, { switchMode, signOut, leaves }: MenuActions): Electron.MenuItemConstructorOptions[] {
   return [
-    { type: 'separator' },
     ...switchMode === undefined ? [] : [{ label: chinese ? switchMode.zh : switchMode.en, click: switchMode.click }],
-    ...exportDiagnostics === undefined ? [] : [{ label: chinese ? '导出诊断信息…' : 'Export Diagnostics…', click: exportDiagnostics }],
     ...signOut === undefined ? [] : [{ label: leaves === true ? (chinese ? '离开组织…' : 'Leave Organisation…') : (chinese ? '退出企业账号…' : 'Sign Out of Organisation…'), click: signOut }],
   ]
 }
 
-export function buildTrayMenu({ chinese, state, actions }: TrayMenuOptions): Electron.MenuItemConstructorOptions[] {
+function maintenanceMenuItems(chinese: boolean, state: UpdateState | undefined, { checkUpdates, exportDiagnostics }: MenuActions): Electron.MenuItemConstructorOptions[] {
   return [
+    { label: updateMenuLabel(chinese, state), click: checkUpdates },
+    ...exportDiagnostics === undefined ? [] : [{ label: chinese ? '导出诊断信息…' : 'Export Diagnostics…', click: exportDiagnostics }],
+  ]
+}
+
+export function buildTrayMenu({ chinese, state, actions }: TrayMenuOptions): Electron.MenuItemConstructorOptions[] {
+  const accountItems = accountModeMenuItems(chinese, actions)
+  return [
+    // Group 1: Window & Workspace entry
     { label: chinese ? '显示主窗口' : 'Show Window', click: actions.showWindow },
-    { id: 'desktop-settings', label: chinese ? '桌面设置…' : 'Desktop settings…', click: actions.openSettings },
-    { label: updateMenuLabel(chinese, state), click: actions.checkUpdates },
-    ...organisationMenuItems(chinese, actions),
+    { id: 'desktop-settings', label: actions.settingsLabel ?? (chinese ? '桌面设置…' : 'Desktop settings…'), click: actions.openSettings },
+    // Group 2: Organisation account & mode switching
+    ...accountItems.length > 0 ? [{ type: 'separator' as const }, ...accountItems] : [],
+    // Group 3: Maintenance & Updates
+    { type: 'separator' },
+    ...maintenanceMenuItems(chinese, state, actions),
+    // Group 4: Client lifecycle
     { type: 'separator' },
     { label: chinese ? '重启客户端' : 'Restart', click: actions.restart },
     { label: chinese ? '退出' : 'Quit', click: actions.quit },
@@ -73,11 +87,22 @@ export function buildTrayMenu({ chinese, state, actions }: TrayMenuOptions): Ele
  * macOS Dock context menu. macOS appends its standard Options / Hide / Quit items below.
  */
 export function buildDockMenu({ chinese, state, actions }: TrayMenuOptions): Electron.MenuItemConstructorOptions[] {
+  const accountItems = accountModeMenuItems(chinese, actions)
+  const maintenanceItems = maintenanceMenuItems(chinese, state, actions)
+  if (accountItems.length === 0 && actions.exportDiagnostics === undefined) {
+    return [
+      { id: 'desktop-settings', label: actions.settingsLabel ?? (chinese ? '桌面设置…' : 'Desktop settings…'), click: actions.openSettings },
+      { label: updateMenuLabel(chinese, state), click: actions.checkUpdates },
+      { label: chinese ? '重启客户端' : 'Restart', click: actions.restart },
+    ]
+  }
   return [
-    { id: 'desktop-settings', label: chinese ? '桌面设置…' : 'Desktop settings…', click: actions.openSettings },
-    { label: updateMenuLabel(chinese, state), click: actions.checkUpdates },
+    { id: 'desktop-settings', label: actions.settingsLabel ?? (chinese ? '桌面设置…' : 'Desktop settings…'), click: actions.openSettings },
+    ...accountItems.length > 0 ? [{ type: 'separator' as const }, ...accountItems] : [],
+    { type: 'separator' },
+    ...maintenanceItems,
+    { type: 'separator' },
     { label: chinese ? '重启客户端' : 'Restart', click: actions.restart },
-    ...organisationMenuItems(chinese, actions),
   ]
 }
 
@@ -90,7 +115,7 @@ export function buildApplicationMenu({ chinese, name, development, actions }: Ap
         { role: 'about', label: (chinese ? '关于 ' : 'About ') + name },
         {
           id: 'desktop-settings',
-          label: chinese ? '桌面设置…' : 'Desktop settings…',
+          label: actions.settingsLabel ?? (chinese ? '桌面设置…' : 'Desktop settings…'),
           accelerator: 'CommandOrControl+,',
           click: actions.openSettings,
         },

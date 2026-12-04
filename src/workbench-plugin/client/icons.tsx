@@ -1,0 +1,187 @@
+import { useEffect, useRef } from 'react'
+import { logoToSafeImageUrl } from '../../../packages/protocol/src/svg-sanitize.ts'
+import type { WorkbenchStoreState } from './bridge.ts'
+
+export function PinIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 17v5" />
+      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+    </svg>
+  )
+}
+
+export function TrackedNavIcon({
+  onNavPresenceChange,
+  children,
+}: {
+  onNavPresenceChange: (inNav: boolean) => void
+  children?: React.ReactNode
+}) {
+  const spanRef = useRef<HTMLSpanElement | null>(null)
+  useEffect(() => {
+    const inNav = spanRef.current?.closest('nav') !== null
+    if (!inNav) return
+    onNavPresenceChange(true)
+    return () => {
+      onNavPresenceChange(false)
+    }
+  }, [onNavPresenceChange])
+  return <span ref={spanRef} className="dsh_wb_navIconWrap">{children}</span>
+}
+
+export function createTrackedNavIcon(
+  kind: 'enterprise' | 'personal',
+  onNavPresenceChange: (inNav: boolean) => void,
+) {
+  return function SidebarNavIcon({ size = 18 }: { size?: number }) {
+    return (
+      <TrackedNavIcon onNavPresenceChange={onNavPresenceChange}>
+        {kind === 'enterprise' ? <WorkbenchNavIcon size={size} /> : <DesktopMonitorIcon size={size} />}
+      </TrackedNavIcon>
+    )
+  }
+}
+
+export function WorkbenchNavIcon({ size = 20, className }: { size?: number; className?: string }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 21h18" />
+      <path d="M5 21V7l7-4 7 4v14" />
+      <path d="M9 9h1" />
+      <path d="M14 9h1" />
+      <path d="M9 13h1" />
+      <path d="M14 13h1" />
+      <path d="M10 21v-4h4v4" />
+    </svg>
+  )
+}
+
+export function DesktopMonitorIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="13" rx="2" />
+      <path d="M8 21h8" />
+      <path d="M12 17v4" />
+    </svg>
+  )
+}
+
+export function SearchIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </svg>
+  )
+}
+
+export function SafeSvgBox({ svg, size = 24 }: { svg: string; size?: number }) {
+  const safeSrc = logoToSafeImageUrl(svg)
+  if (safeSrc === null) return null
+  return (
+    <img
+      src={safeSrc}
+      width={size}
+      height={size}
+      alt=""
+      className="dsh_wb_brandMarkImg"
+      style={{ width: size, height: size }}
+    />
+  )
+}
+
+function monogramText(name: string): string {
+  const cleaned = name.trim()
+  if (cleaned === '') return 'E'
+  return cleaned.slice(0, 1).toUpperCase()
+}
+
+export type UseWorkbenchHook = <R>(selector: (state: WorkbenchStoreState) => R) => R
+
+export function EnterpriseBrandMark({
+  size = 24,
+  useWorkbench,
+}: {
+  size?: number
+  useWorkbench: UseWorkbenchHook
+}) {
+  const status = useWorkbench(s => s.status)
+  const branding = status?.enterprise?.branding
+  const rawLogo = typeof branding?.logoSvg === 'string' ? branding.logoSvg.trim() : ''
+  const safeSrc = rawLogo !== '' ? logoToSafeImageUrl(rawLogo) : null
+  if (safeSrc !== null) {
+    return (
+      <img
+        src={safeSrc}
+        width={size}
+        height={size}
+        alt=""
+        className="dsh_wb_brandMarkImg"
+        style={{ width: size, height: size }}
+      />
+    )
+  }
+  const label = branding?.appName ?? status?.enterprise?.organization ?? 'E'
+  return (
+    <span
+      className="dsh_wb_brandMarkBadge"
+      style={{ width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.52)) }}
+      aria-hidden="true"
+    >
+      {monogramText(label)}
+    </span>
+  )
+}
+
+export function EnterpriseBrandName({
+  useWorkbench,
+}: {
+  useWorkbench: UseWorkbenchHook
+}) {
+  const status = useWorkbench(s => s.status)
+  const branding = status?.enterprise?.branding
+  const name = branding?.appName ?? status?.enterprise?.organization ?? 'DeepSeek Harness'
+  return <span className="dsh_wb_brandName">{name}</span>
+}

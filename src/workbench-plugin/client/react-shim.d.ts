@@ -1,0 +1,132 @@
+/**
+ * Minimal React 19 & JSX declarations for typechecking the workbench client
+ * bundle without adding `react` / `@types/react` to the root Electron workspace.
+ */
+
+declare namespace React {
+  type Key = string | number
+  type ReactNode = ReactElement | string | number | boolean | null | undefined | Iterable<ReactNode>
+  interface ReactElement<P = unknown> {
+    type: unknown
+    props: P
+    key: string | null
+  }
+  interface RefObject<T> {
+    current: T | null
+  }
+  interface ChangeEvent<T = Element> {
+    target: T
+    currentTarget: T
+  }
+  interface FormEvent<T = Element> {
+    preventDefault(): void
+    currentTarget: T
+  }
+  interface MouseEvent<T = Element> {
+    preventDefault(): void
+    stopPropagation(): void
+    currentTarget: T
+  }
+  interface HTMLAttributes<T> {
+    key?: React.Key
+    className?: string
+    id?: string
+    title?: string
+    role?: string
+    hidden?: boolean
+    style?: Record<string, string | number | undefined>
+    children?: ReactNode
+    onClick?: (event: MouseEvent<T>) => void
+    'aria-label'?: string
+    'aria-hidden'?: boolean | 'true' | 'false'
+    'aria-selected'?: boolean | 'true' | 'false'
+    'aria-checked'?: boolean | 'true' | 'false'
+    'aria-pressed'?: boolean | 'true' | 'false'
+    'aria-current'?: string | boolean
+    'aria-live'?: 'off' | 'polite' | 'assertive'
+    'aria-labelledby'?: string
+  }
+  interface ButtonHTMLAttributes<T> extends HTMLAttributes<T> {
+    type?: 'button' | 'submit' | 'reset'
+    disabled?: boolean
+  }
+  interface InputHTMLAttributes<T> extends HTMLAttributes<T> {
+    type?: string
+    value?: string
+    placeholder?: string
+    disabled?: boolean
+    checked?: boolean
+    maxLength?: number
+    autoComplete?: string
+    inputMode?: string
+    spellCheck?: boolean
+    onChange?: (event: ChangeEvent<T>) => void
+  }
+  interface SVGAttributes<T> extends HTMLAttributes<T> {
+    d?: string
+    x?: number | string
+    y?: number | string
+    rx?: number | string
+    cx?: number | string
+    cy?: number | string
+    r?: number | string
+    width?: number | string
+    height?: number | string
+    viewBox?: string
+    fill?: string
+    stroke?: string
+    strokeWidth?: number | string
+    strokeLinecap?: 'butt' | 'round' | 'square' | 'inherit'
+    strokeLinejoin?: 'miter' | 'round' | 'bevel' | 'inherit'
+  }
+}
+
+declare namespace JSX {
+  type Element = React.ReactElement
+  interface IntrinsicAttributes {
+    key?: React.Key
+  }
+  interface IntrinsicElements {
+    div: React.HTMLAttributes<HTMLDivElement> & { ref?: React.RefObject<HTMLDivElement | null> }
+    span: React.HTMLAttributes<HTMLSpanElement> & { ref?: React.RefObject<HTMLSpanElement | null> }
+    p: React.HTMLAttributes<HTMLParagraphElement>
+    h1: React.HTMLAttributes<HTMLHeadingElement>
+    h2: React.HTMLAttributes<HTMLHeadingElement>
+    h3: React.HTMLAttributes<HTMLHeadingElement>
+    h4: React.HTMLAttributes<HTMLHeadingElement>
+    header: React.HTMLAttributes<HTMLElement>
+    section: React.HTMLAttributes<HTMLElement>
+    footer: React.HTMLAttributes<HTMLElement>
+    form: React.HTMLAttributes<HTMLFormElement> & { onSubmit?: (event: React.FormEvent<HTMLFormElement>) => void }
+    label: React.HTMLAttributes<HTMLLabelElement>
+    button: React.ButtonHTMLAttributes<HTMLButtonElement>
+    input: React.InputHTMLAttributes<HTMLInputElement>
+    img: React.HTMLAttributes<HTMLImageElement> & { src?: string; alt?: string; width?: number | string; height?: number | string }
+    dl: React.HTMLAttributes<HTMLDListElement>
+    dt: React.HTMLAttributes<HTMLElement>
+    dd: React.HTMLAttributes<HTMLElement>
+    svg: React.SVGAttributes<SVGSVGElement>
+    path: React.SVGAttributes<SVGPathElement>
+    rect: React.SVGAttributes<SVGRectElement>
+    circle: React.SVGAttributes<SVGCircleElement>
+    line: React.SVGAttributes<SVGLineElement>
+    polyline: React.SVGAttributes<SVGPolylineElement>
+  }
+}
+
+declare module 'react' {
+  export function useState<T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void]
+  export function useEffect(effect: () => void | (() => void), deps?: readonly unknown[]): void
+  export function useMemo<T>(factory: () => T, deps: readonly unknown[]): T
+  export function useRef<T>(initial: T): React.RefObject<T>
+  export function useSyncExternalStore<T>(
+    subscribe: (onStoreChange: () => void) => () => void,
+    getSnapshot: () => T,
+  ): T
+}
+
+declare module 'react/jsx-runtime' {
+  export const jsx: (...args: unknown[]) => JSX.Element
+  export const jsxs: (...args: unknown[]) => JSX.Element
+  export const Fragment: unknown
+}

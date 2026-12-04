@@ -262,6 +262,14 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'CREATE INDEX IF NOT EXISTS mcp_requests_cursor ON mcp_requests (tenant_id, started_at, id)',
     ],
   },
+  {
+    id: 14,
+    statements: [
+      'ALTER TABLE tenants ADD COLUMN brand_name TEXT',
+      'ALTER TABLE tenants ADD COLUMN workbench_title TEXT',
+      'ALTER TABLE tenants ADD COLUMN brand_logo_svg TEXT',
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

@@ -43,6 +43,8 @@ interface Options {
   updateStateForCaller: (state: UpdateState, remote: boolean) => UpdateState
   installDesktopUpdate: () => Promise<{ started: boolean; error?: string }>
   scheduleQuitAfterWindowsInstall: () => void
+  isWorkbenchPluginActive?: () => boolean
+  onWorkbenchMounted?: (info: { mounted: boolean; hasSidebar: boolean }) => void
 }
 
 export function createDesktopIpc(options: Options) {
@@ -180,6 +182,19 @@ export function createDesktopIpc(options: Options) {
     ipcMain.on('desktop:open-connection-settings', (event) => {
       if (!bridgeCaller(event).trusted) return
       openSettingsWindow()
+    })
+    ipcMain.handle('desktop:workbench:mounted', (event, payload: unknown) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote || typeof payload !== 'object' || payload === null) {
+        return { accepted: false }
+      }
+      const mounted = (payload as { mounted?: unknown }).mounted === true
+      const hasSidebar = (payload as { hasSidebar?: unknown }).hasSidebar === true
+      if (mounted && options.isWorkbenchPluginActive?.() === false) {
+        return { accepted: false }
+      }
+      options.onWorkbenchMounted?.({ mounted, hasSidebar })
+      return { accepted: true }
     })
     ipcMain.on('desktop:local:retry', (event) => {
       if (!localDocumentCaller(event)) return

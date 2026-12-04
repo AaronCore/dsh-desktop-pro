@@ -42,9 +42,10 @@ interface Options {
   resetPageAppearance: () => void
   loadingPageUrl: () => string
   scheduleLoadingHints: () => void
+  productName?: () => string | undefined
 }
 
-/** The product name the window, taskbar and Alt+Tab show. */
+/** The product name the window, taskbar and Alt+Tab show by default. */
 const WINDOW_PRODUCT_NAME = 'DSH Desktop Pro'
 /** How the official Web UI names itself in its document titles. */
 const UPSTREAM_PRODUCT_NAME = /DeepSeek Harness/g
@@ -56,9 +57,10 @@ const UPSTREAM_PRODUCT_NAME = /DeepSeek Harness/g
  * appeared there. Only the product name is replaced: the session part is the
  * user's own and stays as it is. An empty title falls back to the product name.
  */
-export function brandWindowTitle(documentTitle: string): string {
-  const title = documentTitle.replace(UPSTREAM_PRODUCT_NAME, WINDOW_PRODUCT_NAME).trim()
-  return title === '' ? WINDOW_PRODUCT_NAME : title
+export function brandWindowTitle(documentTitle: string, productName?: string): string {
+  const effectiveName = typeof productName === 'string' && productName.trim() !== '' ? productName.trim() : WINDOW_PRODUCT_NAME
+  const title = documentTitle.replace(UPSTREAM_PRODUCT_NAME, () => effectiveName).trim()
+  return title === '' ? effectiveName : title
 }
 
 export function createMainWindowFactory(options: Options) {
@@ -148,7 +150,7 @@ export function createMainWindowFactory(options: Options) {
     })
     mainWindow.on('page-title-updated', (event, documentTitle) => {
       event.preventDefault()
-      mainWindow?.setTitle(brandWindowTitle(documentTitle))
+      mainWindow?.setTitle(brandWindowTitle(documentTitle, options.productName?.()))
     })
     mainWindow.on('show', () => { scheduleWindowHealthCheck('window shown') })
     mainWindow.on('focus', () => {

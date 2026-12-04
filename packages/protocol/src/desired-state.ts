@@ -14,10 +14,13 @@
  * @module @dsh-desktop-pro/protocol/desired-state
  */
 
+import { logoToSafeImageUrl, validateSafeLogoSvg } from './svg-sanitize.ts'
 import {
   array, asResult, boolean, fail, httpUrl, integer, isoTimestamp, onlyKeys, optionalBoolean, optionalString, record,
   string, stringArray, type Result,
 } from './validation.ts'
+
+export { logoToSafeImageUrl, validateSafeLogoSvg }
 
 export const DESIRED_STATE_SCHEMA = 'dsh-desktop-pro/desired-state'
 export const DESIRED_STATE_VERSION = 1
@@ -74,6 +77,15 @@ export interface ManagedMcpServer {
   enabled?: boolean
 }
 
+export interface EnterpriseBranding {
+  /** Replaces the product / sidebar brand name. */
+  appName?: string
+  /** Left sidebar workbench navigation label (defaults to "企业工作台" / "Workbench"). */
+  workbenchTitle?: string
+  /** Sanitized inline `<svg>...</svg>` logo mark. */
+  logoSvg?: string
+}
+
 export interface DesiredState {
   schema: typeof DESIRED_STATE_SCHEMA
   version: typeof DESIRED_STATE_VERSION
@@ -123,6 +135,8 @@ export interface DesiredState {
    * mode decides this in the enrollment file instead, before anyone signs in.
    */
   allowPersonal?: boolean
+  /** Optional organisation branding (app name, workbench title, sanitized SVG logo). */
+  branding?: EnterpriseBranding
 }
 
 const PROVIDER_KEY = /^[a-z][a-z0-9-]{0,62}$/
@@ -232,7 +246,7 @@ function mcpServer(value: unknown, path: string): ManagedMcpServer {
 function parse(value: unknown): DesiredState {
   const doc = record(value, '$')
   onlyKeys(doc, '$', ['schema', 'version', 'revision', 'issuedAt', 'expiresAt', 'organization', 'source', 'models',
-    'credentials', 'plugins', 'skills', 'mcp', 'tools', 'updates', 'offline', 'wipe', 'allowPersonal'])
+    'credentials', 'plugins', 'skills', 'mcp', 'tools', 'updates', 'offline', 'wipe', 'allowPersonal', 'branding'])
   if (doc['schema'] !== DESIRED_STATE_SCHEMA) fail('$.schema', 'must be ' + DESIRED_STATE_SCHEMA)
   if (doc['version'] !== DESIRED_STATE_VERSION) fail('$.version', 'unsupported version; update DSH Desktop Pro')
   const organization = record(doc['organization'], '$.organization')
@@ -373,6 +387,21 @@ function parse(value: unknown): DesiredState {
   }
   if (doc['wipe'] !== undefined) state.wipe = boolean(doc['wipe'], '$.wipe')
   if (doc['allowPersonal'] !== undefined) state.allowPersonal = boolean(doc['allowPersonal'], '$.allowPersonal')
+  if (doc['branding'] !== undefined) {
+    const raw = record(doc['branding'], '$.branding')
+    onlyKeys(raw, '$.branding', ['appName', 'workbenchTitle', 'logoSvg'])
+    const branding: EnterpriseBranding = {}
+    const appName = optionalString(raw['appName'], '$.branding.appName', { max: 60 })
+    if (appName !== undefined && appName.trim() !== '') branding.appName = appName.trim()
+    const workbenchTitle = optionalString(raw['workbenchTitle'], '$.branding.workbenchTitle', { max: 40 })
+    if (workbenchTitle !== undefined && workbenchTitle.trim() !== '') branding.workbenchTitle = workbenchTitle.trim()
+    if (raw['logoSvg'] !== undefined) {
+      branding.logoSvg = validateSafeLogoSvg(raw['logoSvg'], '$.branding.logoSvg')
+    }
+    if (branding.appName !== undefined || branding.workbenchTitle !== undefined || branding.logoSvg !== undefined) {
+      state.branding = branding
+    }
+  }
   return state
 }
 

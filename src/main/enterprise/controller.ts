@@ -18,7 +18,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffline, validateDesiredState, type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type QuotaListResponse, type StatusReport } from '@dsh-desktop-pro/protocol'
+import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffline, validateDesiredState, type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type EnterpriseBranding, type QuotaListResponse, type StatusReport } from '@dsh-desktop-pro/protocol'
 import type { ClientSettings } from '../client-settings.ts'
 import { MANAGED_STATE_VARIABLE, type ManagedBootRequest } from './managed-boot.ts'
 import { ENROLLMENT_FILE, loadManagedSource, type ManagedSource } from './managed-source.ts'
@@ -64,6 +64,8 @@ export interface EnterpriseOptions {
   pollIntervalMs?: number
   offlineRetryBaseMs?: number
   offlineRetryMaxMs?: number
+  /** Notifies the host shell when organisation status, policy, or branding changes. */
+  onStatusChanged?: () => void
   log(line: string): void
 }
 
@@ -93,6 +95,8 @@ export interface EnterpriseStatus {
   joined?: boolean
   /** Summary of cached company policy (models and denied tools). */
   policy?: { models: string[]; defaultModel?: string; deniedTools: string[] }
+  /** Optional organisation branding (app name, workbench title, sanitized SVG logo). */
+  branding?: EnterpriseBranding
 }
 
 export type JoinResult =
@@ -244,14 +248,17 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     // to add up front is that the cached configuration is still in use.
     offlineReason = zh('正在使用上次的配置。', 'Using the last configuration. ') + explainSyncFailure(error)
     scheduleOfflineRetry()
+    options.onStatusChanged?.()
   }
   function backOnline(): void {
+    const wasOffline = offlineReason !== undefined
     offlineReason = undefined
     offlineFailures = 0
     if (offlineRetryTimer !== undefined) {
       clearTimeout(offlineRetryTimer)
       offlineRetryTimer = undefined
     }
+    if (wasOffline) options.onStatusChanged?.()
   }
   /** The problems to show and report, led by the outage when there is one. */
   function knownProblems(): string[] {
@@ -469,6 +476,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     for (const problem of problems) options.log('[enterprise] ' + problem)
     await report(state, problems.length === 0 ? 'applied' : 'partial')
     await uploadDenials()
+    options.onStatusChanged?.()
     return problems.length === 0 ? 'applied' : 'partial'
   }
 
@@ -674,6 +682,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       ...isPersonalAllowed() && { personalAllowed: true },
       ...joined && { joined: true },
       ...policy !== undefined && { policy },
+      ...cached?.state.branding !== undefined && { branding: cached.state.branding },
       ...cached?.state.updates !== undefined && { updates: {
         feedManaged: cached.state.updates.feedUrl !== undefined,
         ...cached.state.updates.autoCheck !== undefined && { autoCheck: cached.state.updates.autoCheck },

@@ -111,9 +111,17 @@ export async function selectAutomaticLocalWebPort(
  * when the runtime is older than {@link NO_OPEN_SINCE}: unknown flags abort
  * commander, and those older builds never opened a browser anyway.
  */
-export function webSpawnArgs(port: number, noOpen: boolean): string[] {
+export function webSpawnArgs(
+  port: number,
+  noOpen: boolean,
+  patchFiles: readonly string[] = [],
+): string[] {
   const bind = port > 0 && port <= 65535 ? port : AUTOMATIC_LOCAL_WEB_PORT
-  const args = ['web', '--port', String(bind)]
+  const args = ['web']
+  for (const patchFile of patchFiles) {
+    if (patchFile !== '') args.push('--patch', patchFile)
+  }
+  args.push('--port', String(bind))
   if (noOpen) args.push('--no-open')
   return args
 }
