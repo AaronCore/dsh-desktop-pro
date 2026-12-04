@@ -1,0 +1,2 @@
+# The Office Skill manifest hashes the original file bytes.
+apps/server/office-skills/** -text

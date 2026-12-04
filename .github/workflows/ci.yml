@@ -124,14 +124,14 @@ jobs:
         run: pnpm run check:bundled-plugin
 
       - name: 验证企业协议、对账与服务端 / Verify enterprise protocol, reconciler and server
-        run: |
-          pnpm run check:protocol
-          pnpm run check:enterprise
-          pnpm run check:server
-          pnpm run check:gateway
-          pnpm run check:mcp-gateway
-          pnpm run check:market
-          pnpm run check:oidc
+        run: >-
+          pnpm run check:protocol &&
+          pnpm run check:enterprise &&
+          pnpm run check:server &&
+          pnpm run check:gateway &&
+          pnpm run check:mcp-gateway &&
+          pnpm run check:market &&
+          pnpm run check:oidc &&
           pnpm run check:directory
 
       - name: 验证运行时锁契约 / Verify runtime lock contract
@@ -190,9 +190,7 @@ jobs:
 
       - name: 验证企业模式（文件与服务端）/ Verify enterprise mode (file and server)
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
-        run: |
-          pnpm run check:enterprise-file
-          pnpm run check:enterprise-server
+        run: pnpm run check:enterprise-file && pnpm run check:enterprise-server
 
       - name: 验证运行时来源批量选择 / Verify runtime source batch selection
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
@@ -270,7 +268,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: 每项检查一个空数据库 / One empty database per check
         run: |
-          for db in server gateway mcp_gateway market oidc directory_feishu directory_dingtalk directory_wecom; do
+          for db in server gateway mcp_gateway market office_catalog oidc directory_feishu directory_dingtalk directory_wecom; do
             psql -h 127.0.0.1 -U dsh -d dsh -c "CREATE DATABASE check_$db"
           done
       - name: 验证服务端 / Verify server
@@ -286,9 +284,13 @@ jobs:
         env:
           DSH_CHECK_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/check_mcp_gateway
       - name: 验证插件市场 / Verify market
-        run: pnpm run check:market
+        run: node scripts/check-market.mjs
         env:
           DSH_CHECK_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/check_market
+      - name: 验证办公 Skill 目录 / Verify Office Skill catalog
+        run: pnpm run check:office-catalog
+        env:
+          DSH_CHECK_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/check_office_catalog
       - name: 验证 OIDC 登录 / Verify OIDC sign-in
         run: pnpm run check:oidc
         env:

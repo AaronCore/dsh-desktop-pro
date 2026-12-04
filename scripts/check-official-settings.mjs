@@ -1,4 +1,4 @@
-/** Bundled official UI compatibility, using a fresh profile and no model requests. */
+/** Desktop Workbench and official Settings coexist on a fresh bundled profile. */
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron } from 'playwright-core'
 import { sanitizedElectronEnv } from './lib/electron-env.mjs'
-import { openOfficialSettings } from './lib/open-official-settings.mjs'
+import { openOfficialSettings, settleFirstRunDialogs } from './lib/open-official-settings.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 for (const language of ['zh', 'en']) {
@@ -45,43 +45,42 @@ try {
     await page.waitForTimeout(500)
   }
   await page.waitForFunction(() => document.querySelector('[class*="onboardingOverlay"]') === null, null, { timeout: 60_000 })
-  const open = async () => {
-    try {
-      await openOfficialSettings(page)
-    } catch (error) {
-      console.error('Official settings entry did not become usable:', (await page.locator('body').innerText()).slice(0, 1500))
-      throw error
-    }
-    await page.waitForSelector('#dsh-desktop-tab')
-    assert.equal(await page.locator('#dsh-desktop-tab').innerText(), language === 'en' ? 'Desktop' : '桌面设置')
-    await page.locator('#dsh-desktop-tab').click()
-    await page.waitForSelector('#dsh-desktop-enhance')
-    await page.waitForSelector('#dsh-desktop-update')
-    const state = await page.evaluate(() => window.desktop.connection.getStatus())
-    assert.equal(state.runtimeSource, 'bundled')
-    assert.equal(state.settingsIntegration.state, 'mounted')
-    return state
-  }
-  const status = await open()
-  await page.waitForFunction(() => !document.querySelector('[data-smart-runtime="bundled"]').disabled)
-  await page.locator('[data-smart-runtime="installed"]').click()
-  await page.locator('[data-smart-runtime="npx"]').click()
+  const labels = language === 'en'
+    ? { settings: 'Desktop Settings', connection: 'Connection & Data', installed: 'Installed', npx: 'npx cache', undo: 'Undo changes', updates: 'Client Updates', updateHeading: 'Desktop Client Updates' }
+    : { settings: '桌面设置', connection: '连接与环境', installed: '本机已安装', npx: 'npx 缓存', undo: '撤销更改', updates: '客户端更新', updateHeading: '桌面客户端更新' }
+  await settleFirstRunDialogs(page)
+  const workbench = page.getByRole('button', { name: labels.settings, exact: true })
+  await workbench.click()
+  const connection = page.getByRole('tab', { name: labels.connection, exact: true })
+  await connection.click()
+  await page.waitForFunction(async () => (await window.desktop.connection.getStatus()).workbenchMounted === true)
+  const status = await page.evaluate(() => window.desktop.connection.getStatus())
+  assert.equal(status.runtimeSource, 'bundled')
+  assert.equal(status.settingsIntegration.state, 'mounted')
+
+  const installed = page.getByRole('button', { name: labels.installed, exact: true })
+  const npx = page.getByRole('button', { name: labels.npx, exact: true })
+  await installed.click()
+  await npx.click()
+  assert.equal(await installed.getAttribute('aria-pressed'), 'true')
+  assert.equal(await npx.getAttribute('aria-pressed'), 'true')
   const pendingStatus = await page.evaluate(() => window.desktop.connection.getStatus())
   assert.equal(pendingStatus.childPid, status.childPid, 'editing sources must not restart the runtime')
   assert.deepEqual(pendingStatus.smartRuntimes, ['bundled'], 'draft must not persist before apply')
+  await page.getByRole('button', { name: labels.undo, exact: true }).click()
+  assert.equal(await installed.getAttribute('aria-pressed'), 'false')
+  assert.equal(await npx.getAttribute('aria-pressed'), 'false')
+
+  await page.getByRole('tab', { name: labels.updates, exact: true }).click()
+  await page.getByRole('heading', { name: labels.updateHeading, exact: true }).waitFor()
+  await openOfficialSettings(page)
+  const general = page.getByRole('dialog').getByText(/^(通用设置|General|General Settings)$/).first()
+  await general.click()
+  assert.equal(await page.locator('#dsh-desktop-tab, #dsh-desktop-panel').count(), 0, 'the Workbench replaces the injected settings panel')
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: '继续编辑', exact: true }).click()
-  assert.equal(await page.locator('[data-smart-runtime="installed"]').getAttribute('aria-pressed'), 'true')
-  await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: '放弃更改', exact: true }).click()
-  await page.waitForSelector('#dsh-desktop-panel', { state: 'detached' })
-  await open()
-  await page.getByText(/^(通用设置|General|General Settings)$/).click()
-  assert.equal(await page.locator('#dsh-desktop-panel').count(), 0)
-  await page.keyboard.press('Escape')
-  await open()
-  assert.equal(await page.locator('#dsh-desktop-tab').count(), 1)
-  console.log('official-settings: PASS; bundled DSH ' + status.dshVersion + '; ' + language + '; mount, official navigation restore, reopen')
+  await general.waitFor({ state: 'hidden' })
+  await page.getByRole('heading', { name: labels.updateHeading, exact: true }).waitFor()
+  console.log('official-settings: PASS; bundled DSH ' + status.dshVersion + '; ' + language + '; Workbench, source draft, updates, and official settings')
 } finally {
   await app?.close()
   rmSync(home, { recursive: true, force: true })

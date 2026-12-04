@@ -87,10 +87,9 @@ try {
   app.process().stdout?.on('data', chunk => { log += chunk })
   app.process().stderr?.on('data', chunk => { log += chunk })
   let page = await app.firstWindow()
-  let signIn = page.locator('#error-retry')
+  let signIn = page.getByRole('button', { name: /企业账号登录|Sign in with organisation account/ })
   await signIn.waitFor({ timeout: 60_000 }).catch(error => { throw new Error(String(error) + '\n' + log) })
   assert.match(await page.locator('h1').textContent(), /Acme/)
-  assert.match(await signIn.textContent(), /企业账号登录|organisation account/)
   assert.equal(existsSync(join(home, 'desktop', 'enterprise', 'dsh')), false, 'nothing starts before sign-in')
   console.log('✓ an enrolled client opens on "sign in with your organisation account" and starts nothing yet')
 
@@ -103,9 +102,9 @@ try {
     client.emit('activate')
   })
   page = await reopened
-  signIn = page.locator('#error-retry')
+  signIn = page.getByRole('button', { name: /企业账号登录|Sign in with organisation account/ })
   await signIn.waitFor({ timeout: 30_000 }).catch(error => { throw new Error('a reopened window left the sign-in surface: ' + String(error) + '\n' + log.slice(-3000)) })
-  assert.match(await signIn.textContent(), /企业账号登录|organisation account/)
+  assert.match(await page.locator('h1').textContent(), /Acme/)
   assert.equal(existsSync(join(home, 'desktop', 'enterprise', 'dsh')), false, 'reopening the window starts nothing before sign-in')
   console.log('✓ reopening the window before sign-in shows the same surface and still starts nothing')
 

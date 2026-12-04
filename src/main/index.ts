@@ -596,15 +596,17 @@ function updateLoadingStatus(chinese: string, english: string, state: 'busy' | '
   const actionScript = signInWait
     ? '() => { window.desktop?.local?.cancelSignIn?.() }'
     : '() => { window.desktop?.openConnectionSettings?.() }'
+  // An update queued while the splash loads can run after navigation to the enterprise gate.
   void window.webContents.executeJavaScript(
-    `document.querySelector('h1')?.replaceChildren(${JSON.stringify(heading)});`
-    + `document.getElementById('loading-status')?.replaceChildren(${JSON.stringify(message)});`
-    + `document.getElementById('loading-status')?.toggleAttribute('hidden', ${!failed && !signInWait});`
+    `(() => { const status = document.getElementById('loading-status'); if (status === null) return;`
+    + `document.querySelector('h1')?.replaceChildren(${JSON.stringify(heading)});`
+    + `status.replaceChildren(${JSON.stringify(message)});`
+    + `status.toggleAttribute('hidden', ${!failed && !signInWait});`
     + `document.querySelector('.activity')?.toggleAttribute('hidden', ${failed});`
     + `document.querySelector('.hint')?.toggleAttribute('hidden', ${failed || signInWait});`
     // The page's own CSP forbids inline script, so the click seat is bound
     // from here. onclick (not addEventListener) keeps repeat calls idempotent.
-    + `(() => { const b = document.getElementById('loading-action'); if (b === null) return;`
+    + `const b = document.getElementById('loading-action'); if (b === null) return;`
     + ` b.textContent = ${JSON.stringify(actionLabel)};`
     + ` b.hidden = ${!failed && !signInWait};`
     + ` b.onclick = ${actionScript}; })();`,
