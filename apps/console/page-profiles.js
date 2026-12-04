@@ -127,7 +127,12 @@ export async function renderList(ctx) {
   ctx.render([{ label: t('场景包') }], [
     pageHead({
       title: t('场景包'),
-      actions: writable && profiles.length > 0 ? [button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) })] : [],
+      actions: writable && profiles.length > 0
+        ? [
+          h('a', { class: 'btn', href: '#/profiles/templates' }, icon('layers'), t('从模板创建')),
+          button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) }),
+        ]
+        : [],
     }),
     panel({
       flush: true,
@@ -144,7 +149,14 @@ export async function renderList(ctx) {
           button(t('分配'), { kind: 'small ghost', onclick: () => assignDialog(ctx, profile, departments, users, bindings.filter(b => b.profile_id === profile.id)) })) },
       ], profiles, {
         onRow: profile => { location.hash = '#/profiles/' + profile.id },
-        emptyState: empty({ iconName: 'layers', title: t('暂无场景包'), text: t('将模型、工具策略、插件与扩展打包分配给全员或部门，客户端将自动同步'), action: writable ? button(t('新建场景包'), { kind: 'primary', iconName: 'plus', onclick: () => createProfileDialog(ctx) }) : null }),
+        emptyState: empty({
+          iconName: 'layers',
+          title: t('暂无场景包'),
+          text: t('将模型、工具策略、插件与扩展打包分配给全员或部门，客户端将自动同步'),
+          action: writable ? h('div', { class: 'title-line' },
+            h('a', { class: 'btn primary', href: '#/profiles/templates' }, icon('layers'), t('使用预置场景模板')),
+            button(t('空白新建'), { iconName: 'plus', onclick: () => createProfileDialog(ctx) })) : null,
+        }),
       }),
     }),
     archived.length > 0 && h('details', { class: 'panel-details' },
@@ -268,7 +280,13 @@ export async function createProfileDialog(ctx, options = {}) {
           h('div', { class: 'field' }, h('div', { class: 'label' }, t('工具权限模板')), choices),
           h('div', { class: 'field' }, h('div', { class: 'label' }, t('分配范围')), assignHost),
         ].filter(Boolean),
-        actions: [button(t('取消'), { onclick: () => close() }), save],
+        actions: [
+          ...!options.initialTarget && !options.applyExtra
+            ? [h('a', { class: 'btn ghost', href: '#/profiles/templates', onclick: () => close() }, icon('layers'), t('使用场景模板')), h('span', { class: 'spacer' })]
+            : [],
+          button(t('取消'), { onclick: () => close() }),
+          save,
+        ],
       }
     },
   })
@@ -1089,6 +1107,29 @@ function replaceRouteModels(spec, key, models) {
   if (Object.keys(spec.models.providers).length === 0) delete spec.models
 }
 
+/** Build a shared company gateway provider route from enabled catalog models, reusing an existing route key if present. */
+export function companyModelRoute(ctx, catalog, profiles = []) {
+  if (ctx.me.gateway !== 'direct' || !ctx.me.gatewayUrl) return undefined
+  const gatewayCredential = ctx.me.gatewayCredential ?? 'DSH_ORG_GATEWAY_KEY'
+  const upstreamNames = catalogProviderNames(catalog)
+  const available = (catalog.models ?? []).filter(model => model.enabled && upstreamNames.has(model.upstreamId))
+  if (available.length === 0) return undefined
+  let key
+  for (const profile of profiles) {
+    const hit = Object.entries(profile.spec?.models?.providers ?? {}).find(([, route]) => isCatalogRoute(ctx, route, gatewayCredential))
+    if (hit) { key = hit[0]; break }
+  }
+  key ??= 'org-gateway-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
+  const models = available.map((item) => {
+    const model = profileCatalogModel(catalog, item)
+    return { id: model.id, name: model.name, ...model.contextWindow && { contextWindow: model.contextWindow } }
+  })
+  return {
+    key,
+    route: { displayName: t('公司模型'), api: 'openai-completions', baseURL: ctx.me.gatewayUrl, credential: gatewayCredential, models },
+  }
+}
+
 async function pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw) {
   const upstreamNames = catalogProviderNames(catalog)
   const available = catalog.models.filter(model => model.enabled && upstreamNames.has(model.upstreamId))
@@ -1249,7 +1290,13 @@ function assignDialog(ctx, profile, departments, users, existingBindings = []) {
           h('p', { class: 'muted' }, t('选择此场景包的生效对象；下级部门将自动继承上级部门的分配')),
           picker.element,
         ],
-        actions: [button(t('取消'), { onclick: () => close() }), save],
+        actions: [
+          ...!options.initialTarget && !options.applyExtra
+            ? [h('a', { class: 'btn ghost', href: '#/profiles/templates', onclick: () => close() }, icon('layers'), t('使用场景模板')), h('span', { class: 'spacer' })]
+            : [],
+          button(t('取消'), { onclick: () => close() }),
+          save,
+        ],
       }
     },
   })

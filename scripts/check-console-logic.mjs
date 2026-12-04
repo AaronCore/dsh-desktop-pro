@@ -14,7 +14,12 @@ const { loc } = await import('../apps/console/localized.js')
 const { buildOrgTree } = await import('../apps/console/org-tree.js')
 const { sameDirtyScope } = await import('../apps/console/hash-scope.js')
 const { diffLines } = await import('../apps/console/ui.js')
-const { installSpec } = await import('../apps/console/page-profiles.js')
+const { installSpec, companyModelRoute } = await import('../apps/console/page-profiles.js')
+const {
+  SCENE_CATEGORIES, SCENE_PACKS, SCENE_POLICIES, buildPackSpec, defaultTargets, keywordMatches, matchDepartments, pickDefaultModel,
+} = await import('../apps/console/scene-packs.js')
+const { EN } = await import('../apps/console/i18n-en.js')
+const { validateProfileSpec } = await import('@dsh-desktop-pro/protocol')
 
 // Smart paste: curl, dotenv/OpenAI-style variables, OpenCode JSON and labelled plain text.
 const curl = parsePastedConfig('curl https://api.deepseek.com/chat/completions -H "Authorization: Bearer sk-test123456789" -d \'{"model":"deepseek-chat"}\'')
@@ -107,5 +112,93 @@ for (let test = 0; test < 100; test += 1) {
 }
 assert.deepEqual(diffLines('a\nb\nc', 'a\nx\nc'), [['same', 'a'], ['del', 'b'], ['add', 'x'], ['same', 'c']])
 console.log('✓ line diffs are valid edit scripts across fixed and deterministic randomized cases')
+
+// Built-in Chinese enterprise scene-pack templates: validity, uniqueness, matching, model routing, and i18n.
+assert.ok(SCENE_PACKS.length >= 16)
+const packIds = new Set()
+const packNames = new Set()
+const skillNames = new Set()
+const categoryIds = new Set(SCENE_CATEGORIES.map(c => c.id))
+const mockCatalogModels = [
+  { id: 'deepseek-chat', name: 'DeepSeek Chat', upstreamId: 'up_1', tags: ['code', 'fast'], recommended: true, enabled: true, contextWindow: 128000 },
+  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', upstreamId: 'up_1', tags: ['reasoning', 'code'], recommended: false, enabled: true, contextWindow: 128000 },
+  { id: 'kimi-k2.5', name: 'Kimi K2.5', upstreamId: 'up_2', tags: ['reasoning', 'vision', 'code', 'long'], recommended: true, enabled: true, contextWindow: 256000 },
+  { id: 'disabled-model', name: 'Disabled', upstreamId: 'up_1', tags: ['fast'], recommended: true, enabled: false },
+]
+const mockCatalog = { upstreams: [{ id: 'up_1', name: 'DeepSeek' }, { id: 'up_2', name: 'Kimi' }], models: mockCatalogModels }
+const directCtx = { me: { gateway: 'direct', gatewayUrl: 'https://gw.example.com/llm/v1', gatewayCredential: 'DSH_ORG_GATEWAY_KEY' } }
+
+const createdRoute = companyModelRoute(directCtx, mockCatalog, [])
+assert.ok(createdRoute && createdRoute.key.startsWith('org-gateway-'))
+assert.equal(createdRoute.route.models.length, 3)
+assert.equal(companyModelRoute({ me: { gateway: 'litellm' } }, mockCatalog, []), undefined)
+assert.equal(companyModelRoute(directCtx, { upstreams: [{ id: 'up_1', name: 'DeepSeek' }], models: [] }, []), undefined)
+const existingKeyRoute = companyModelRoute(directCtx, mockCatalog, [
+  { spec: { models: { providers: { 'org-gateway-existing': { baseURL: 'https://gw.example.com/llm/v1/', credential: 'DSH_ORG_GATEWAY_KEY', models: [] } } } } },
+])
+assert.equal(existingKeyRoute.key, 'org-gateway-existing')
+
+for (const pack of SCENE_PACKS) {
+  assert.ok(!packIds.has(pack.id), 'duplicate pack id: ' + pack.id)
+  packIds.add(pack.id)
+  assert.ok(!packNames.has(pack.name), 'duplicate pack name: ' + pack.name)
+  packNames.add(pack.name)
+  assert.ok(categoryIds.has(pack.category), 'unknown category: ' + pack.category)
+  assert.ok(Object.hasOwn(SCENE_POLICIES, pack.policy), 'unknown policy: ' + pack.policy)
+  assert.ok(pack.skills.length > 0, 'pack has no skills: ' + pack.id)
+  for (const s of pack.skills) {
+    assert.ok(!skillNames.has(s.name), 'duplicate skill name: ' + s.name)
+    skillNames.add(s.name)
+  }
+  const bare = validateProfileSpec(buildPackSpec(pack))
+  assert.equal(bare.ok, true, pack.id + ' bare invalid: ' + JSON.stringify(bare))
+  const withModels = validateProfileSpec(buildPackSpec(pack, { modelRoute: createdRoute, catalogModels: mockCatalogModels }))
+  assert.equal(withModels.ok, true, pack.id + ' with models invalid: ' + JSON.stringify(withModels))
+}
+
+assert.equal(keywordMatches('IT部', 'IT'), true)
+assert.equal(keywordMatches('IT Support', 'IT'), true)
+assert.equal(keywordMatches('Audit', 'IT'), false)
+assert.equal(keywordMatches('Security', 'IT'), false)
+assert.equal(keywordMatches('HR部', 'HR'), true)
+assert.equal(keywordMatches('HRBP组', 'HRBP'), true)
+
+const deptList = [
+  { id: 'd_root', parent_id: null, name: '总部' },
+  { id: 'd_eng', parent_id: 'd_root', name: '研发中心' },
+  { id: 'd_fe', parent_id: 'd_eng', name: '前端开发组' },
+  { id: 'd_fin', parent_id: 'd_root', name: '财务部' },
+  { id: 'd_cyc_a', parent_id: 'd_cyc_b', name: '研发A' },
+  { id: 'd_cyc_b', parent_id: 'd_cyc_a', name: '研发B' },
+]
+const engPack = SCENE_PACKS.find(p => p.id === 'engineering')
+const allStaffPack = SCENE_PACKS.find(p => p.id === 'all-staff')
+assert.deepEqual(matchDepartments(engPack, deptList).map(d => d.id), ['d_eng'])
+assert.deepEqual(defaultTargets(allStaffPack, deptList), [{ type: 'tenant', id: '' }])
+assert.deepEqual(defaultTargets(engPack, deptList), [{ type: 'department', id: 'd_eng' }])
+
+const legalPack = SCENE_PACKS.find(p => p.id === 'legal')
+const pickedLegal = pickDefaultModel(legalPack, mockCatalogModels.filter(m => m.enabled))
+assert.equal(pickedLegal.id, 'kimi-k2.5')
+const tiedPack = { modelTags: ['code'] }
+assert.equal(pickDefaultModel(tiedPack, [
+  { id: 'a', tags: ['code'], recommended: false },
+  { id: 'b', tags: ['code'], recommended: true },
+]).id, 'b')
+
+for (const policy of Object.values(SCENE_POLICIES)) {
+  assert.ok(Object.hasOwn(EN, policy.label), 'missing EN for policy label: ' + policy.label)
+  assert.ok(Object.hasOwn(EN, policy.desc), 'missing EN for policy desc: ' + policy.desc)
+  if (policy.message) assert.ok(Object.hasOwn(EN, policy.message), 'missing EN for policy message: ' + policy.message)
+}
+for (const category of SCENE_CATEGORIES) {
+  assert.ok(Object.hasOwn(EN, category.label), 'missing EN for category label: ' + category.label)
+  assert.ok(Object.hasOwn(EN, category.desc), 'missing EN for category desc: ' + category.desc)
+}
+for (const pack of SCENE_PACKS) {
+  assert.ok(Object.hasOwn(EN, pack.name), 'missing EN for pack name: ' + pack.name)
+  assert.ok(Object.hasOwn(EN, pack.description), 'missing EN for pack description: ' + pack.description)
+}
+console.log('✓ built-in scene-pack templates, matching, model routing and EN strings are valid')
 
 console.log('console-logic: PASS')

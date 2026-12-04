@@ -6,6 +6,7 @@ import { badge, busy, button, callout, closeAllDialogs, confirmAction, field, h,
 import * as overview from './page-overview.js'
 import * as members from './page-members.js'
 import * as profiles from './page-profiles.js'
+import * as scenePacks from './page-scene-packs.js'
 import * as devices from './page-devices.js'
 import * as audit from './page-audit.js'
 import * as settings from './page-settings.js'
@@ -49,6 +50,7 @@ const ROUTES = [
   [/^#\/members\/([^/]+)(?:\/([a-z-]+))?$/, members.renderDetail],
   [/^#\/identity$/, identity.render],
   [/^#\/profiles$/, profiles.renderList],
+  [/^#\/profiles\/templates$/, scenePacks.render],
   [/^#\/profiles\/([^/]+)(?:\/([a-z-]+))?$/, profiles.renderDetail],
   [/^#\/models$/, models.render],
   [/^#\/usage$/, usage.render],

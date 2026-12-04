@@ -231,14 +231,17 @@ export async function render(ctx) {
 
   const steps = [
     ...isDirect ? [{ done: catalog.models.length > 0, label: t('添加模型服务商与模型'), href: '#/models' }] : [],
-    { done: profiles.length > 0 && bindings.length > 0, label: t('新建并分配场景包'), href: profiles.length === 1 && bindings.length === 0 ? '#/profiles/' + profiles[0].id + '/assign' : '#/profiles' },
     { done: activeUsers.length > 0, label: t('添加成员或接入企业通讯录'), href: '#/members' },
+    { done: profiles.length > 0 && bindings.length > 0, label: t('新建并分配场景包'), href: profiles.length === 0 ? '#/profiles/templates' : profiles.length === 1 && bindings.length === 0 ? '#/profiles/' + profiles[0].id + '/assign' : '#/profiles' },
     { done: devices.length > 0, label: t('邀请员工接入设备'), href: '#/distribution' },
   ]
   const doneCount = steps.filter(step => step.done).length
   const setup = ctx.canWrite() && doneCount < steps.length && panel({
     title: t('快速开始'),
-    actions: [badge(tf('已完成 {done} / {total}', { done: doneCount, total: steps.length }), 'plain')],
+    actions: [
+      profiles.length === 0 && h('a', { class: 'btn small primary', href: '#/profiles/templates' }, icon('layers'), t('使用场景模板')),
+      badge(tf('已完成 {done} / {total}', { done: doneCount, total: steps.length }), 'plain'),
+    ].filter(Boolean),
     flush: true,
     body: h('ul', { class: 'setup-steps' }, steps.map(step => h('li', {},
       h('a', { class: 'setup-step' + (step.done ? ' done' : ''), href: step.href },

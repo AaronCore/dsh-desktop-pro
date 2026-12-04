@@ -968,6 +968,21 @@ pre.notice-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: no
 .state-tech-props { margin-bottom: 14px; }
 .state-tech-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 13px; line-height: 20px; }
 
+.scene-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.scene-card { flex-direction: column; align-items: stretch; gap: 10px; cursor: default; padding: 13px 14px; }
+.scene-card.disabled { opacity: 0.72; background: var(--console-surface); }
+.scene-card-main { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.scene-card.disabled .scene-card-main { cursor: default; }
+@media (hover: hover) {
+  .scene-card.disabled:hover { background: var(--console-surface); }
+}
+.scene-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1); min-width: 0; }
+.scene-card-targets { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; line-height: 20px; color: var(--console-ink-secondary); }
+.scene-card-targets svg.icon { width: 14px; height: 14px; flex: none; }
+.scene-card-targets span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-chips { display: flex; flex-wrap: wrap; margin-top: 8px; }
+.savebar-spacer { height: 68px; }
+
 @media (max-width: 960px) {
   .member-hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .member-stat:nth-child(2n) { border-right: 0; }
@@ -975,5 +990,5 @@ pre.notice-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: no
 }
 @media (max-width: 760px) {
   .member-hero-actions { margin-left: 0; }
-  .state-grid { grid-template-columns: minmax(0, 1fr); }
+  .state-grid, .scene-grid { grid-template-columns: minmax(0, 1fr); }
 }
