@@ -141,8 +141,8 @@ docker pull ghcr.io/bruc3van/dsh-desktop-pro-server:latest
 
 ### 独立版本与交付状态
 
-- **管理控制台与服务端（已发布 `console-v1.3.0`，`main` 分支持续演进）**：采用独立版本号（`console-v*`）与容器镜像发布。`console-v1.3.0` 已交付内置 Anthropic 官方 Word/Excel/PPT/PDF 办公安全核心包、`console-v1.2.0` 交付场景包软归档/乐观锁与组织个人模式策略、`console-v1.1.0` 交付远程 MCP 服务端代理与统一额度；`main` 分支在此基础上最新合入了 **16 套中国部门预置场景包模板** 与 **客户端品牌白标配置**。详见[控制台更新日志](apps/console/CHANGELOG.md)。
-- **桌面客户端（已发布 `v0.8.2`，`main` 分支持续演进）**：`v0.8.2` 支持企业文件 / 服务端双模式（协议 v3，含托管 MCP 与公司 Skill 自选安装）、全新对齐官方规范的界面与内置 `DSH Market Pro`；`main` 分支最新合入了原生 **「企业工作台」** 与 **组织品牌白标实时热同步**。详见[客户端更新日志](CHANGELOG.md)。
+- **管理控制台与服务端（`console-v1.4.0`）**：采用独立版本号（`console-v*`）与容器镜像发布。`console-v1.3.0` 已交付内置 Anthropic 官方 Word/Excel/PPT/PDF 办公安全核心包、`console-v1.2.0` 交付场景包软归档/乐观锁与组织个人模式策略、`console-v1.1.0` 交付远程 MCP 服务端代理与统一额度；`console-v1.4.0` 新增 **16 套中国部门预置场景包模板** 与 **客户端品牌白标配置**。详见[控制台更新日志](apps/console/CHANGELOG.md)。
+- **桌面客户端（`v0.9.0`）**：`v0.8.2` 支持企业文件 / 服务端双模式（协议 v3，含托管 MCP 与公司 Skill 自选安装）、全新对齐官方规范的界面与内置 `DSH Market Pro`；`v0.9.0` 新增原生 **「企业工作台」** 与 **组织品牌白标实时热同步**。详见[客户端更新日志](CHANGELOG.md)。
 - **后续方向**：更细粒度的审计筛选与导出；员工自研 Skill 提交至公司 Skill 库审核上架流程。详见[路线图](docs/roadmap.md)。
 
 ---
