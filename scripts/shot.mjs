@@ -10,12 +10,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron } from 'playwright-core'
+import { electronTestPresentationEnv } from './lib/electron-env.mjs'
 import { openOfficialSettings, settleFirstRunDialogs } from './lib/open-official-settings.mjs'
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 const readmeMode = process.argv[2] === '--readme'
 const outDir = readmeMode ? join(APP_DIR, 'docs', 'images') : (process.argv[2] ?? join(APP_DIR, 'shots'))
-const electronEnv = { ...process.env }
+const electronEnv = { ...process.env, ...electronTestPresentationEnv() }
 Reflect.deleteProperty(electronEnv, 'ELECTRON_RUN_AS_NODE')
 // Screenshots document the shipped runtime, not a developer's installed dsh.
 electronEnv.DSH_DESKTOP_SKIP_INSTALLED_DSH = '1'

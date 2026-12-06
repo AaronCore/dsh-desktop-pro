@@ -32,6 +32,13 @@ function isDiagnosticKnob(upperKey) {
   return upperKey.startsWith('DSH_DESKTOP_') || upperKey.startsWith('DSH_FIXTURE_')
 }
 
+/** Render local test windows off-screen while preserving CI's native window behavior. */
+export function electronTestPresentationEnv() {
+  const background = (process.platform === 'darwin' || process.platform === 'win32')
+    && !/^(1|true)$/i.test(inheritedValue('CI')) && inheritedValue('DSH_DESKTOP_TEST_FOREGROUND') !== '1'
+  return { DSH_DESKTOP_TEST_BACKGROUND: background ? '1' : '0' }
+}
+
 /**
  * `process.env` with the diagnostic knobs removed, then `overrides` applied.
  * Extra names in `drop` are removed on top (case-insensitively) — for checks
@@ -51,6 +58,7 @@ export function sanitizedElectronEnv(overrides = {}, drop = []) {
     if (isDiagnosticKnob(upper) || dropped.has(upper)) continue
     env[key] = value
   }
+  Object.assign(env, electronTestPresentationEnv())
   for (const [key, value] of Object.entries(overrides)) {
     if (value !== undefined) env[key] = value
   }

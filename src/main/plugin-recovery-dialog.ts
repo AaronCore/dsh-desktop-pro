@@ -1,5 +1,6 @@
 import { BrowserWindow, screen, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron'
 import { hostTokensCss } from './pages/tokens.ts'
+import { showDesktopWindow, useNativeWindowModals } from './window-presentation.ts'
 
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -52,7 +53,7 @@ function showClientDialog(owner: BrowserWindow | null, options: MessageBoxOption
       height: Math.min(confirmation ? 320 : 600, area.height),
       minWidth: Math.min(320, area.width), minHeight: Math.min(confirmation ? 280 : 420, area.height),
       title: options.title ?? 'DSH Desktop Pro',
-      parent, modal: parent !== undefined, show: false,
+      parent, modal: parent !== undefined && useNativeWindowModals, show: false,
       resizable: true, minimizable: false, maximizable: false,
       webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
     })
@@ -80,7 +81,7 @@ function showClientDialog(owner: BrowserWindow | null, options: MessageBoxOption
       .then(async () => {
         if (prompt.isDestroyed()) return
         await prompt.webContents.executeJavaScript('document.getElementById("default-action")?.focus()')
-        if (!prompt.isDestroyed()) prompt.show()
+        if (!prompt.isDestroyed()) showDesktopWindow(prompt)
       })
       .catch(() => { if (!prompt.isDestroyed()) prompt.close() })
   })

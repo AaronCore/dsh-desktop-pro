@@ -4,6 +4,7 @@ import type { createConnectionController } from './connection-controller.ts'
 import { appOrigin, isSecureUpgrade } from './connection-policy.ts'
 import type { ConnectionFailure } from './connection-types.ts'
 import { createWindowStateStore, resolveWindowState, trackWindowState, guardWindowVisibility } from './window-state.ts'
+import { backgroundTestWindows, showDesktopWindow } from './window-presentation.ts'
 /**
  * Which document the main window holds, as far as the client can know it:
  * - `loading`: the client's own startup document;
@@ -144,9 +145,9 @@ export function createMainWindowFactory(options: Options) {
     trackWindowState(mainWindow, stateStore.save)
     guardWindowVisibility(mainWindow, screen)
     mainWindow.once('ready-to-show', () => {
-      if (maximized) mainWindow?.maximize()
-      mainWindow?.show()
-      if (maximized && mainWindow && !mainWindow.isMaximized()) mainWindow.maximize()
+      if (maximized && !backgroundTestWindows) mainWindow?.maximize()
+      if (mainWindow !== null) showDesktopWindow(mainWindow)
+      if (maximized && !backgroundTestWindows && mainWindow && !mainWindow.isMaximized()) mainWindow.maximize()
     })
     mainWindow.on('page-title-updated', (event, documentTitle) => {
       event.preventDefault()

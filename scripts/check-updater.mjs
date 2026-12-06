@@ -959,6 +959,12 @@ try {
   pageDelayMs = 0
   await prompt.locator('#update-install').waitFor({ state: 'visible', timeout: 3_000 })
   await prompt.waitForFunction(() => innerHeight <= 560, null, { timeout: 5_000 })
+  if (sanitizedElectronEnv().DSH_DESKTOP_TEST_BACKGROUND === '1') {
+    const nativePrompt = await prompted.app.browserWindow(prompt)
+    assert.equal(await nativePrompt.evaluate(window => window.isVisible()), false, 'the updater test window must remain hidden')
+    assert.equal(await nativePrompt.evaluate(window => window.isFocused()), false, 'the updater must not activate its test window')
+    await nativePrompt.dispose()
+  }
   const promptLayout = await prompt.evaluate(() => {
     const notes = document.querySelector('.notes')
     const install = document.getElementById('update-install')

@@ -34,13 +34,17 @@ try {
     };
     globalThis.openRecovery(true, 100);
     });`)
-  app = await electron.launch({ args: [join(work, 'main.mjs'), '--user-data-dir=' + join(work, 'chromium')], env: sanitizedElectronEnv() })
+  const env = sanitizedElectronEnv()
+  const background = env.DSH_DESKTOP_TEST_BACKGROUND === '1'
+  app = await electron.launch({ args: [join(work, 'main.mjs'), '--user-data-dir=' + join(work, 'chromium')], env })
   for (const [index, chinese, count, key, answer, canRemove = true] of [[0, true, 100, 'Escape', 2], [1, false, 100, 'Enter', 1], [2, true, 2, null, 0], [3, true, 0, 'Enter', 0, false], [4, false, 2, 'Escape', 1, false], [5, true, 2, 'Close', 2]]) {
     if (index) await app.evaluate((_, args) => globalThis.openRecovery(...args), [chinese, count, canRemove])
     const page = await app.firstWindow()
-    // The DOM loads before prompt.show(); do not close a still-opening native window.
-    for (let attempt = 0; attempt < 50 && !await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()); attempt++) await new Promise(resolve => setTimeout(resolve, 100))
-    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()), true)
+    if (!background) {
+      // The DOM loads before prompt.show(); wait for the native window in foreground mode.
+      for (let attempt = 0; attempt < 50 && !await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()); attempt++) await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()), !background)
     await page.locator('#default-action').waitFor()
     await page.waitForFunction(() => document.activeElement?.id === 'default-action', null, { timeout: 15_000 })
     const layout = await page.evaluate(() => {
@@ -66,6 +70,7 @@ try {
     assert.equal(layout.footerVisible, true)
     if (count === 100) assert.equal(layout.scroll, true)
     if (key === 'Close') await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+    else if (key && background) await page.locator('footer a').nth(answer).click()
     else if (key) await app.evaluate(({ BrowserWindow }, key) => {
       const window = BrowserWindow.getAllWindows()[0];
       window.webContents.sendInputEvent({ type: 'keyDown', keyCode: key });
@@ -80,8 +85,10 @@ try {
     await app.evaluate(({ nativeTheme }, theme) => { nativeTheme.themeSource = theme; globalThis.openConfirmation() }, theme)
     const page = await app.firstWindow()
     await page.waitForFunction(() => document.activeElement?.id === 'default-action')
-    for (let attempt = 0; attempt < 50 && !await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()); attempt++) await new Promise(resolve => setTimeout(resolve, 100))
-    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()), true)
+    if (!background) {
+      for (let attempt = 0; attempt < 50 && !await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()); attempt++) await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()), !background)
     await page.emulateMedia({ colorScheme: theme })
     await page.waitForFunction(theme => matchMedia('(prefers-color-scheme: dark)').matches === (theme === 'dark'), theme, { timeout: 5000 })
     assert.equal(await page.locator('#default-action').innerText(), '取消')
@@ -93,6 +100,7 @@ try {
     assert.deepEqual(layout, { overflow: false, footerVisible: true, textVisible: true })
     await page.screenshot({ path: join(tmpdir(), 'dsh-confirmation-' + theme + '.png') })
     if (action === 'Continue') await page.locator('.primary').click()
+    else if (background && action !== 'Close') await page.locator('#default-action').click()
     else await app.evaluate(({ BrowserWindow }, action) => {
       const window = BrowserWindow.getAllWindows()[0]
       if (action === 'Close') window.close()
@@ -106,10 +114,10 @@ try {
     console.log('✓ confirmation', theme, action, 'layout and response', expected)
   }
   const ownerOpened = app.waitForEvent('window', { timeout: 10_000 })
-  await app.evaluate(async ({ BrowserWindow }) => {
-    globalThis.confirmationOwner = new BrowserWindow({ width: 640, height: 480 })
+  await app.evaluate(async ({ BrowserWindow }, background) => {
+    globalThis.confirmationOwner = new BrowserWindow({ width: 640, height: 480, show: !background })
     await globalThis.confirmationOwner.loadURL('data:text/html,<title>Confirmation owner</title>')
-  })
+  }, background)
   const ownerPage = await ownerOpened
   await ownerPage.waitForLoadState('domcontentloaded', { timeout: 10_000 })
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -120,8 +128,12 @@ try {
     await app.evaluate(() => { globalThis.openConfirmation(globalThis.confirmationOwner) })
     const page = await opened
     const native = await app.browserWindow(page)
-    for (let poll = 0; poll < 100 && !await native.evaluate(window => window.isVisible()); poll++) await new Promise(resolve => setTimeout(resolve, 50))
-    assert.equal(await native.evaluate(window => window.isVisible() && window.isModal()), true)
+    if (!background) {
+      for (let poll = 0; poll < 100 && !await native.evaluate(window => window.isVisible()); poll++) await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(await native.evaluate(window => window.isVisible()), !background)
+    assert.equal(await native.evaluate(window => window.isModal()), !background)
+    if (background) assert.equal(await native.evaluate(window => window.isFocused()), false)
     await page.waitForFunction(() => document.activeElement?.id === 'default-action', null, { timeout: 10_000 })
     const closed = page.waitForEvent('close', { timeout: 10_000 })
     await page.locator('.primary').click({ noWaitAfter: true }).catch(error => { if (!page.isClosed()) throw error })
@@ -129,7 +141,7 @@ try {
     for (let poll = 0; poll < 100 && await app.evaluate(() => globalThis.answer) === undefined; poll++) await new Promise(resolve => setTimeout(resolve, 50))
     assert.equal(await app.evaluate(() => globalThis.answer), 1)
   }
-  console.log('✓ consecutive parent-owned confirmations become visible and accept real button clicks')
+  console.log('✓ consecutive parent-owned confirmations accept real button clicks in the selected window mode')
 } finally {
   await app?.close()
   rmSync(work, { recursive: true, force: true })

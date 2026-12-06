@@ -57,6 +57,8 @@ In addition, `scripts/` contains a family of regression checks for connection an
 
 `pnpm run e2e` needs a valid API key (export `DEEPSEEK_API_KEY=…`, or add one once via 设置 → 凭据). Without one it exits with code 2 on purpose: a skipped live round trip must not look green. It also runs against a throwaway `DSH_HOME`, so it never touches your real sessions. The production window loads the official Web UI; this repository does not maintain a second product renderer. `pnpm run check:updater` drives a local update-feed fixture through check, hash verification, and dismiss.
 
+On macOS and Windows, local Playwright checks render development Electron windows without displaying them by default. CI exercises native window and focus behavior. To debug in the foreground, use `DSH_DESKTOP_TEST_FOREGROUND=1 pnpm run check:updater` on macOS, or set `$env:DSH_DESKTOP_TEST_FOREGROUND = '1'` before running the check in PowerShell.
+
 ### Enterprise mode and the management server (development)
 
 - The protocol lives in `packages/protocol` (desired state, signatures, enrollment, profile merge, device proofs) and is shared by client and server. The desktop bundles it with esbuild; the server runs TypeScript directly on Node 24, so only erasable syntax is allowed (no parameter properties, no enums).

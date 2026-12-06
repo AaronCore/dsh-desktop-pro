@@ -15,7 +15,7 @@ export async function respondToConfirmations(app, response = 1) {
       await page.waitForFunction(() => document.activeElement?.id === 'default-action', null, { timeout: 10_000 })
       const nativeWindow = await app.browserWindow(page)
       const deadline = Date.now() + 10_000
-      while (!await nativeWindow.evaluate(window => window.isVisible())) {
+      while (!await nativeWindow.evaluate(window => window.isVisible() || process.env.DSH_DESKTOP_TEST_BACKGROUND === '1')) {
         if (Date.now() >= deadline) throw new Error('Confirmation window never became visible')
         await new Promise(resolve => setTimeout(resolve, 50))
       }

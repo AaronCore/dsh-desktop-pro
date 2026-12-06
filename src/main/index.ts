@@ -47,6 +47,7 @@ import { createConnectionController } from './connection-controller.ts'
 import { appOrigin, normalizeServerUrl, originIsLoopback, usesConfiguredServer } from './connection-policy.ts'
 import type { ConnectionFailure } from './connection-types.ts'
 import { devFlag,devOverride } from './development-options.ts'
+import { backgroundTestWindows, showDesktopWindow, useNativeWindowModals } from './window-presentation.ts'
 import { createRuntimeCatalog } from './runtime-catalog.ts'
 import { sanitizeRuntimeOutput } from './runtime-output.ts'
 import { createRuntimeSurvivor } from './runtime-survivor.ts'
@@ -121,11 +122,10 @@ const enterprise = createEnterpriseController({
   openBrowser: url => shell.openExternal(url),
   // The browser holds the user's attention after sign-in; take it back.
   focusApp: () => {
-    if (process.platform === 'darwin') app.focus({ steal: true })
+    if (process.platform === 'darwin' && !backgroundTestWindows) app.focus({ steal: true })
     if (mainWindow !== null && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.show()
-      mainWindow.focus()
+      if (!backgroundTestWindows && mainWindow.isMinimized()) mainWindow.restore()
+      showDesktopWindow(mainWindow, true)
     }
   },
   runPluginCommand: runProfilePluginCommand,
@@ -1031,14 +1031,14 @@ function navigateMainWindow(url: string, force: boolean): void {
 /** The small connection-settings window (menu → "Web UI 连接…"). */
 function openSettingsWindow(): void {
   if (settingsWindow !== null) {
-    settingsWindow.show()
-    settingsWindow.focus()
+    showDesktopWindow(settingsWindow, true)
     return
   }
   const area = mainWindow && !mainWindow.isDestroyed()
     ? screen.getDisplayMatching(mainWindow.getBounds()).workArea : screen.getPrimaryDisplay().workArea
   settingsWindow = new BrowserWindow({
     ...centeredWindowBounds(area, 860, 640),
+    ...backgroundTestWindows && { show: false },
     minWidth: 640,
     minHeight: 460,
     title: localeChinese() ? 'DSH Desktop Pro 设置' : 'DSH Desktop Pro settings',
@@ -1059,6 +1059,7 @@ function openSettingsWindow(): void {
     },
   })
   guardWindowVisibility(settingsWindow, screen, { minWidth: 320, minHeight: 240 })
+  if (backgroundTestWindows) showDesktopWindow(settingsWindow)
   mainWindowFactory.installPageContextMenu(settingsWindow.webContents)
   settingsWindow.on('closed', () => { settingsWindow = null })
   settingsWindow.webContents.on('will-prevent-unload', (event) => {
@@ -1301,11 +1302,11 @@ const nativeMenuActions = {
 const dockMenuActions = {
   ...nativeMenuActions,
   openSettings: () => {
-    app.focus({ steal: true })
+    if (!backgroundTestWindows) app.focus({ steal: true })
     openDesktopSurface()
   },
   checkUpdates: () => {
-    app.focus({ steal: true })
+    if (!backgroundTestWindows) app.focus({ steal: true })
     void updateController.handleManualUpdateCheck(true)
   },
 }
@@ -1568,9 +1569,8 @@ function showMainWindow(): void {
     launchWindow()
     return
   }
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  mainWindow.show()
-  mainWindow.focus()
+  if (!backgroundTestWindows && mainWindow.isMinimized()) mainWindow.restore()
+  showDesktopWindow(mainWindow, true)
 }
 function localeChinese(): boolean {
   return localeController.localeChinese()
@@ -1678,7 +1678,7 @@ function showClientNotice(copy: {
   const pageUrl = clientNoticePageUrl(copy)
   if (clientNoticeWindow !== null && !clientNoticeWindow.isDestroyed()) {
     void clientNoticeWindow.loadURL(pageUrl).catch(() => { clientNoticeWindow?.close() })
-    clientNoticeWindow.focus()
+    if (!backgroundTestWindows) clientNoticeWindow.focus()
     return
   }
   const owner = settingsWindow !== null && !settingsWindow.isDestroyed()
@@ -1698,7 +1698,7 @@ function showClientNotice(copy: {
     autoHideMenuBar: true,
     backgroundColor: windowBackgroundColor(),
     show: false,
-    ...(owner !== null ? { parent: owner, modal: true } : {}),
+    ...(owner !== null ? { parent: owner, modal: useNativeWindowModals } : {}),
     webPreferences: {
       contextIsolation: true,
       sandbox: true,
@@ -1715,7 +1715,7 @@ function showClientNotice(copy: {
         notice.setContentSize(width, Math.max(240, Math.min(420, height)))
       })
       .catch(() => {})
-      .finally(() => { if (!notice.isDestroyed()) notice.show() })
+      .finally(() => { if (!notice.isDestroyed()) showDesktopWindow(notice) })
   }
   notice.webContents.on('did-finish-load', fitToContent)
   notice.on('closed', () => { if (clientNoticeWindow === notice) clientNoticeWindow = null })

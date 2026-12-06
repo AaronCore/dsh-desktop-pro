@@ -38,13 +38,18 @@ try {
   })
   const origin = 'http://127.0.0.1:' + server.address().port
   writeFileSync(join(desktopHome, 'settings.json'), JSON.stringify({ serverUrl: origin, connectionMode: 'connect' }))
+  const electronEnv = sanitizedElectronEnv()
   app = await electron.launch({
     args: [join(root, '.build/main.mjs'), '--user-data-dir=' + join(home, 'chromium')],
-    env: { ...sanitizedElectronEnv(), DSH_HOME: join(home, 'dsh'), DSH_DESKTOP_HOME: desktopHome,
+    env: { ...electronEnv, DSH_HOME: join(home, 'dsh'), DSH_DESKTOP_HOME: desktopHome,
       DSH_DESKTOP_SKIP_PROBE: '1', DSH_DESKTOP_SKIP_INSTALLED_DSH: '1', DSH_DESKTOP_SKIP_UPDATE_PROMPT: '1' },
   })
   const page = await app.firstWindow()
   const pressSettingsShortcut = async () => {
+    if (electronEnv.DSH_DESKTOP_TEST_BACKGROUND === '1') {
+      await page.evaluate(() => { window.desktop.openConnectionSettings() })
+      return
+    }
     // Native focus transfer is asynchronous on Windows, especially directly
     // after closing the settings window. Queue input only after it completes.
     await app.evaluate(async ({ BrowserWindow }) => {
@@ -171,6 +176,10 @@ try {
   }
   const settings = await settingsOpened
   await settings.waitForSelector('#versions', { state: 'attached' })
+  if (electronEnv.DSH_DESKTOP_TEST_BACKGROUND === '1') {
+    assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(window => window.isVisible())),
+      [false, false], 'the main and settings windows must both stay hidden during tests')
+  }
   await settings.waitForFunction(() => document.getElementById('versions').textContent.includes('v'))
   assert.equal(await settings.locator('#update-check').count(), 1)
   assert.equal(await settings.evaluate(async () => (await (await fetch('desktop/status')).json()).settingsIntegration.reason), 'missing-content')

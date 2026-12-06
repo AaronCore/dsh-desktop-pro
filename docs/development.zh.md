@@ -59,6 +59,8 @@ pnpm run e2e            # 发送真实请求并验证流式回复
 
 `pnpm run e2e` 需要有效的 API Key（`export DEEPSEEK_API_KEY=…`，或在「设置 → 凭据」添加一次）。没有 Key 时它有意以退出码 2 失败：被跳过的真实往返不能显示为绿色。它还会在一次性临时 `DSH_HOME` 上运行，绝不会碰到你的真实会话。生产窗口直接加载官方 Web UI；仓库不维护第二套产品 renderer。`pnpm run check:updater` 用本地更新清单夹具验证检查、下载校验和忽略版本。
 
+macOS 和 Windows 本地运行 Playwright 的开发版 Electron 检查时，窗口默认隐藏，仍可渲染和截图。CI 保留原生窗口与焦点行为。需要在本机调试前台窗口时，macOS 可运行 `DSH_DESKTOP_TEST_FOREGROUND=1 pnpm run check:updater`。Windows PowerShell 可先设置 `$env:DSH_DESKTOP_TEST_FOREGROUND = '1'`，再运行检查。
+
 ### 企业模式与管理服务端（开发）
 
 - 协议在 `packages/protocol`（期望状态、签名、注册文件、场景包合并、设备证明），客户端和服务端共用。桌面端经 esbuild 打包；服务端由 Node 24 直接运行 TypeScript 源码，所以只能用可擦除的语法（不能用参数属性、enum）。

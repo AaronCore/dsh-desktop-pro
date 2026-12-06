@@ -2,6 +2,7 @@ import { linuxPackageType } from './linux-package.ts'
 import { linuxDownloadInstructions } from './linux-update-copy.ts'
 import { preflightMacUpdate, prepareMacUpdate } from './mac-update.ts'
 import { mainContentHeightScript } from './window-content.ts'
+import { backgroundTestWindows, showDesktopWindow, useNativeWindowModals } from './window-presentation.ts'
 import { app, BrowserWindow, dialog, net, shell } from 'electron'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -262,7 +263,7 @@ export function createUpdateController(services: Options) {
     const desktopUpdater = services.getDesktopUpdater()
     if (devFlag('DSH_DESKTOP_SKIP_UPDATE_PROMPT')) return
     if (updatePromptWindow !== null && !updatePromptWindow.isDestroyed()) {
-      updatePromptWindow.focus()
+      if (!backgroundTestWindows) updatePromptWindow.focus()
       return
     }
     const owner = mainWindow
@@ -279,7 +280,7 @@ export function createUpdateController(services: Options) {
       maximizable: false,
       backgroundColor: windowBackgroundColor(),
       show: false,
-      ...(owner !== null && !owner.isDestroyed() ? { parent: owner, modal: true } : {}),
+      ...(owner !== null && !owner.isDestroyed() ? { parent: owner, modal: useNativeWindowModals } : {}),
       webPreferences: {
         contextIsolation: true,
         sandbox: true,
@@ -300,7 +301,7 @@ export function createUpdateController(services: Options) {
           prompt.setContentSize(width, Math.max(430, Math.min(560, height)))
         })
         .catch(() => { })
-        .finally(() => { if (!prompt.isDestroyed()) prompt.show() })
+        .finally(() => { if (!prompt.isDestroyed()) showDesktopWindow(prompt) })
     })
     prompt.on('closed', () => { if (updatePromptWindow === prompt) updatePromptWindow = null })
     prompt.webContents.on('before-input-event', (_event, input) => {

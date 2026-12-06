@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron } from 'playwright-core'
 import { assertClientIdentity } from './check-identity.mjs'
+import { electronTestPresentationEnv } from './lib/electron-env.mjs'
 import { openOfficialSettings } from './lib/open-official-settings.mjs'
 
 // Identity fingerprint guard — see the module comment above. Runs before the
@@ -32,7 +33,7 @@ const dshVersion = JSON.parse(readFileSync(join(APP_DIR, 'dsh-runtime', 'package
 
 const auditHome = await mkdtemp(join(tmpdir(), 'dsh-desktop-audit-'))
 process.on('exit', () => { rmSync(auditHome, { recursive: true, force: true }) })
-const electronEnv = { ...process.env }
+const electronEnv = { ...process.env, ...electronTestPresentationEnv() }
 Reflect.deleteProperty(electronEnv, 'ELECTRON_RUN_AS_NODE')
 electronEnv.DSH_HOME = join(auditHome, 'dsh')
 electronEnv.DSH_DESKTOP_HOME = join(auditHome, 'desktop')

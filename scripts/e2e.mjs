@@ -12,10 +12,11 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron } from 'playwright-core'
+import { electronTestPresentationEnv } from './lib/electron-env.mjs'
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 const outDir = join(APP_DIR, 'shots')
-const electronEnv = { ...process.env }
+const electronEnv = { ...process.env, ...electronTestPresentationEnv() }
 Reflect.deleteProperty(electronEnv, 'ELECTRON_RUN_AS_NODE')
 // The prompt goes through the user's real key, so it must never touch their
 // real session store or connection settings: both homes are per-run
