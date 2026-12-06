@@ -595,7 +595,7 @@ if (!notesText.includes('• 第一条 code') || notesText.includes('###') || no
 }
 console.log('✓ release notes render to escaped HTML for the cards and to plain text for the dialog')
 
-const payload = Buffer.from('desktop-update-payload')
+const payload = Buffer.alloc(4 * 1024 * 1024, 'desktop-update-payload')
 const payloadHash = createHash('sha256').update(payload).digest('hex')
 const currentKey = process.platform === 'win32'
   ? (process.arch === 'arm64' ? 'win-arm64' : 'win-x64')
@@ -736,6 +736,7 @@ const redirectFeed = {
 let feedMode = 'available'
 let pageDelayMs = 0
 let payloadDelayMs = 0
+let payloadLengthKnown = true
 let corruptPayload = false
 let payloadRequests = 0
 const fixture = createServer((req, res) => {
@@ -756,10 +757,14 @@ const fixture = createServer((req, res) => {
   if (url.pathname === '/payload') {
     payloadRequests++
     const body = corruptPayload ? Buffer.alloc(payload.length) : payload
-    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(payload.length) })
-    res.write(body.subarray(0, 10))
-    if (payloadDelayMs > 0) setTimeout(() => res.end(body.subarray(10)), payloadDelayMs)
-    else res.end(body.subarray(10))
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      ...payloadLengthKnown && { 'content-length': String(payload.length) },
+    })
+    const midpoint = body.length / 4
+    res.write(body.subarray(0, midpoint))
+    if (payloadDelayMs > 0) setTimeout(() => res.end(body.subarray(midpoint)), payloadDelayMs)
+    else res.end(body.subarray(midpoint))
     return
   }
   // A real GitHub release asset is served behind a 302; the download must
@@ -946,54 +951,67 @@ try {
   // Web UI response past AUTO_CHECK_DELAY_MS: a process-start timer would fire
   // too early and this test would miss its already-open window.
   const promptHome = join(work, 'prompt')
+  availableFeed.notes = readFileSync(join(APP_DIR, 'CHANGELOG.md'), 'utf8')
+    .split(/\r?\n/).filter(line => line.startsWith('- ')).slice(0, 10).join('\n')
   pageDelayMs = 6_000
   const prompted = await launchApp(promptHome, {}, { showUpdatePrompt: true })
   const prompt = await prompted.app.waitForEvent('window', { timeout: 8_000 })
   pageDelayMs = 0
   await prompt.locator('#update-install').waitFor({ state: 'visible', timeout: 3_000 })
-  // The prompt opens at 590 and shrinks to its content with setContentSize.
-  // An X11 window manager applies that resize asynchronously, so a reading
-  // taken the moment the button is visible can still see the opening height
-  // (563 inside the frame on the Linux runner). Give the resize time to land;
-  // a prompt that never shrinks still fails the bound below.
-  await prompt.waitForFunction(() => innerHeight < 540, null, { timeout: 3_000 }).catch(() => {})
+  await prompt.waitForFunction(() => innerHeight <= 560, null, { timeout: 5_000 })
   const promptLayout = await prompt.evaluate(() => {
     const notes = document.querySelector('.notes')
     const install = document.getElementById('update-install')
     return {
       title: document.title,
-      notesMaxHeight: notes === null ? null : getComputedStyle(notes).maxHeight,
+      notesHeight: notes?.clientHeight,
+      notesScrollHeight: notes?.scrollHeight,
       installText: install?.textContent,
       version: document.querySelector('.version')?.textContent,
       windowHeight: innerHeight,
       actionBottomGap: Math.round(innerHeight - (document.querySelector('.actions')?.getBoundingClientRect().bottom ?? 0)),
     }
   })
-  if (promptLayout.notesMaxHeight !== '238px'
+  if (promptLayout.notesHeight < 180 || promptLayout.notesScrollHeight <= promptLayout.notesHeight
     || !promptLayout.installText?.trim()
     || !promptLayout.version?.includes(desktopVersion)
     || !promptLayout.version.includes('99.0.0')
-    || promptLayout.windowHeight >= 540
+    || promptLayout.windowHeight > 560
     || promptLayout.actionBottomGap < 20
     || promptLayout.actionBottomGap > 32) {
     throw new Error('update prompt layout/copy mismatch: ' + JSON.stringify(promptLayout))
   }
-  payloadDelayMs = 1_500
+  payloadDelayMs = 2_500
   corruptPayload = true
   const requestsBefore = payloadRequests
   await prompt.locator('#update-install').click({ noWaitAfter: true })
   await prompt.waitForFunction(() => {
     const progress = document.getElementById('update-progress')
-    return !progress.hidden && progress.value > 0 && progress.value < 100
-  })
+    return !progress.hidden && progress.value === 25
+  }, null, { timeout: 10_000 })
   const progressLayout = await prompt.evaluate(() => ({
     disabled: document.getElementById('update-install').getAttribute('aria-disabled'),
+    percent: document.getElementById('update-percent').textContent,
     details: document.getElementById('update-progress-detail').textContent,
+    notesHeight: document.querySelector('.notes').clientHeight,
+    trackHeight: document.querySelector('.progress-track').clientHeight,
     bottom: document.querySelector('.actions').getBoundingClientRect().bottom,
     height: innerHeight,
   }))
-  if (progressLayout.disabled !== 'true' || !progressLayout.details.includes('%') || progressLayout.bottom > progressLayout.height) {
+  if (progressLayout.disabled !== 'true' || !progressLayout.percent.includes('%') || !progressLayout.details.includes(' / ')
+    || progressLayout.notesHeight < 140 || progressLayout.trackHeight !== 8 || progressLayout.bottom > progressLayout.height) {
     throw new Error('prompt must show progress with visible disabled actions: ' + JSON.stringify(progressLayout))
+  }
+  await prompt.locator('.notes').focus()
+  await prompt.keyboard.press('End')
+  await prompt.waitForFunction(() => {
+    const notes = document.querySelector('.notes')
+    return notes.scrollTop + notes.clientHeight >= notes.scrollHeight - 1
+  }, null, { timeout: 3_000 })
+  const promptScreenshot = process.env.DSH_DESKTOP_UPDATE_PROMPT_SCREENSHOT
+  if (promptScreenshot !== undefined) {
+    await prompt.locator('.notes').evaluate(notes => { notes.scrollTop = 0; notes.blur() })
+    await prompt.screenshot({ path: promptScreenshot })
   }
   // Even a stale action from before the button repaint cannot start twice.
   await prompt.evaluate(() => { window.open('dsh-update-action:install') })
@@ -1001,12 +1019,20 @@ try {
   if (payloadRequests !== requestsBefore + 1) throw new Error('duplicate prompt action started another download')
   if (await prompt.locator('#update-install').getAttribute('aria-disabled') !== 'false') throw new Error('failed download must enable retry')
   corruptPayload = false
+  payloadLengthKnown = false
   await prompt.locator('#update-install').click({ noWaitAfter: true })
-  await prompt.locator('#update-progress').waitFor({ state: 'visible' })
+  await prompt.locator('#update-progress:indeterminate').waitFor({ state: 'visible' })
+  assert.ok(await prompt.locator('#update-percent').isHidden(), 'unknown size must not show a percentage')
+  if (promptScreenshot !== undefined) {
+    await prompt.waitForFunction(() => /[1-9]/.test(document.getElementById('update-progress-detail').textContent), null, { timeout: 3_000 })
+    await prompt.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+    await prompt.screenshot({ path: promptScreenshot.replace(/\.png$/, '-dark.png') })
+  }
   await prompt.waitForFunction(() => document.getElementById('update-progress').hidden
     && document.getElementById('update-status').hidden)
   if (payloadRequests !== requestsBefore + 2) throw new Error('retry did not download again')
   payloadDelayMs = 0
+  payloadLengthKnown = true
   console.log('✓ update prompt stays open for progress, blocks duplicates, and retries a failed download')
   const promptClosed = prompt.waitForEvent('close', { timeout: 3_000 })
   // The click deliberately destroys its own page; Playwright can observe the

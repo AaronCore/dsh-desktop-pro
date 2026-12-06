@@ -13,32 +13,38 @@ export function updatePromptStateScript(state: UpdateState, chinese: boolean): s
 function paintUpdatePrompt(state: UpdateState, chinese: boolean, linux: boolean, downloadedInstructions: string): void {
   const status = document.getElementById('update-status')
   const progress = document.getElementById('update-progress') as HTMLProgressElement | null
+  const download = document.getElementById('update-download')
+  const percent = document.getElementById('update-percent')
   const details = document.getElementById('update-progress-detail')
   const install = document.getElementById('update-install')
   const ignore = document.getElementById('update-ignore')
   const later = document.getElementById('update-later')
-  if (status === null || progress === null || details === null || install === null || ignore === null || later === null) return
+  if (status === null || progress === null || download === null || percent === null || details === null
+    || install === null || ignore === null || later === null) return
   const busy = ['downloading', 'installing', 'restartRequired'].includes(state.phase)
   const downloading = state.phase === 'downloading'
   const downloaded = state.phase === 'downloaded'
   const failed = state.error !== null
-  document.querySelector('main')?.classList.toggle('updating', busy || failed)
+  status.classList.toggle('failed', failed)
   status.hidden = !busy && !failed && !downloaded
-  status.textContent = failed ? (chinese ? '更新失败：' : 'Update failed: ') + state.error
+  const statusText = failed ? (chinese ? '更新失败：' : 'Update failed: ') + state.error
     : downloaded ? downloadedInstructions
     : downloading ? (chinese ? '正在下载新版本…' : 'Downloading the new version…')
       : state.phase === 'restartRequired' ? (chinese ? '即将退出并自动重启…' : 'The app will quit and restart…')
         : (chinese ? '正在验证并准备安装…' : 'Verifying and preparing the installer…')
+  if (status.textContent !== statusText) status.textContent = statusText
+  download.hidden = !downloading
   progress.hidden = !downloading
-  details.hidden = !downloading
+  const p = state.progress
+  const known = downloading && p !== null && p.total > 0
+  percent.hidden = !known
   if (downloading) {
-    const p = state.progress
-    const known = p !== null && p.total > 0
     if (known) progress.value = Math.max(0, Math.min(100, p.percent))
     else progress.removeAttribute('value')
+    percent.textContent = known ? Math.floor(progress.value) + '%' : ''
     const bytes = (value: number) => (value / 1024 / 1024).toFixed(1) + ' MB'
     details.textContent = known
-      ? Math.floor(progress.value) + '% · ' + bytes(p.downloaded) + ' / ' + bytes(p.total)
+      ? bytes(p.downloaded) + ' / ' + bytes(p.total)
       : (chinese ? '已下载 ' : 'Downloaded ') + bytes(p?.downloaded ?? 0)
   }
   for (const button of [install, ignore]) {
@@ -65,7 +71,7 @@ export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, ic
   const notesEmpty = chinese ? '此版本没有提供更新说明。' : 'No release notes were provided for this version.'
   const versionLabel = chinese ? '版本' : 'Version'
   const hint = platform === 'darwin'
-    ? (chinese ? '下载验证完成后，应用将自动退出、替换并重新打开。这会中断本地正在运行的任务。' : 'After downloading and verification, the app will quit, update and reopen automatically. This interrupts running local tasks.')
+    ? (chinese ? '下载并验证后，应用将自动更新并重启。这会中断本地正在运行的任务。' : 'The app will update and restart after verification. This interrupts running local tasks.')
     : platform === 'linux' ? (info.fileName?.toLowerCase().endsWith('.deb')
       ? (chinese ? '下载并校验 DEB 后，请退出客户端，用 sudo apt install ./文件名.deb 安装新版，再重新打开。下载不会中断任务。' : 'After downloading and verifying the DEB, quit, install it with sudo apt install ./filename.deb, then reopen. Downloading leaves tasks active.')
       : (chinese ? '下载并校验 AppImage 后，请退出客户端，手动替换原文件，再重新打开。下载不会中断正在运行的任务。' : 'After downloading and verifying the AppImage, quit, replace the original file manually, then reopen it. Downloading leaves running tasks active.'))
@@ -75,14 +81,14 @@ export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, ic
     + '<meta name="color-scheme" content="light dark"><title>' + escapeHtml(copy.found) + '</title><style>'
     + hostTokensCss()
     + '*{box-sizing:border-box}body{margin:0;min-height:100vh;font-size:14px;line-height:22px}'
-    + 'main{min-height:100vh;padding:24px 24px 20px;display:flex;flex-direction:column}.intro{display:flex;align-items:flex-start;gap:14px}'
+    + '[hidden]{display:none!important}main{min-height:100vh;max-height:100vh;padding:24px 24px 20px;display:flex;flex-direction:column}.intro{flex:none;display:flex;align-items:flex-start;gap:14px}'
     + '.mark{width:40px;height:40px;flex:0 0 auto;border-radius:10px;box-shadow:var(--dsw-elevation-panel)}'
     + '.heading{min-width:0}h1{margin:0;font-size:20px;line-height:28px;font-weight:500;color:var(--dsw-alias-label-primary)}'
     + '.hint{margin:4px 0 0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}'
-    + '.version{display:flex;align-items:center;gap:8px;margin:20px 0 20px;padding:12px 16px;border:.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl);background:var(--dsw-alias-settings-card-fill)}'
-    + '.version-label{margin-right:auto;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}.version-value{font-size:13px;line-height:20px;font-weight:500;font-variant-numeric:tabular-nums}'
-    + '.version-arrow{color:var(--dsw-alias-label-caption)}.version-value.new{padding:1px 8px;border-radius:999px;corner-shape:round;background:var(--dsw-alias-bg-module-platform);font-size:12px;line-height:18px}'
-    + '.notes-label{margin:0 0 8px;font-size:13px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary)}'
+    + '.version{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:4px 0 8px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}'
+    + '.version-value.new{font-weight:600;color:var(--dsw-alias-label-primary)}'
+    + '.release{display:flex;flex-direction:column;min-height:0;margin-top:22px}'
+    + '.notes-label{flex:none;margin:0 0 9px;font-size:14px;line-height:20px;font-weight:600;color:var(--dsw-alias-label-primary)}'
     + '.notes-empty{margin:0;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px}'
     + releaseNotesCss('.notes', {
       text: 'var(--dsw-alias-label-secondary)',
@@ -90,12 +96,22 @@ export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, ic
       border: 'var(--dsw-alias-border-l2)',
       surface: 'var(--dsw-alias-bg-module-platform)',
     })
-    + '.notes{--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2);max-height:238px;margin:0;padding:12px 14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-module-platform);scrollbar-gutter:stable}'
-    + 'main.updating{height:100vh}main.updating>*{flex-shrink:0}main.updating>.notes{flex-shrink:1;min-height:0}'
-    + '.footer{margin-top:auto;padding-top:20px}.divider{border:0;border-top:.5px solid var(--dsw-alias-border-l2);margin:0 -24px 16px}'
+    + '.notes{min-height:0;max-height:300px;margin:0;padding:2px 8px 3px 2px;font-size:14px;line-height:22px;overflow-wrap:anywhere;scrollbar-gutter:stable}'
+    + '.notes li+li{margin-top:8px}.notes li::marker{color:var(--dsw-alias-label-tertiary)}.notes:focus-visible{outline-offset:-2px}'
+    + '.footer{flex:none;margin-top:auto;padding-top:16px}.divider{border:0;border-top:1px solid var(--dsw-alias-border-l2);margin:0 0 14px}'
     + '.actions{display:flex;align-items:center;gap:8px}.spacer{flex:1}'
-    + '.update-status{margin:0 0 8px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;max-height:80px;overflow:auto}'
-    + '#update-progress{width:100%;height:6px;accent-color:var(--dsw-alias-brand-primary)}#update-progress-detail{margin:4px 0 12px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}'
+    + '.status-line{display:flex;justify-content:space-between;align-items:baseline;gap:12px}'
+    + '.update-status{min-width:0;margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary);font-weight:500;overflow-wrap:anywhere;max-height:80px;overflow:auto}'
+    + '.update-status.failed{color:var(--dsw-alias-state-error-primary)}.status-line:has(.update-status:not([hidden])){margin-bottom:8px}'
+    + '#update-percent{color:var(--dsw-alias-state-business-primary);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}'
+    + '.progress-track{position:relative;height:8px;overflow:hidden;border-radius:999px;corner-shape:round;background:var(--dsw-alias-border-l2)}'
+    + '#update-progress{appearance:none;display:block;width:100%;height:100%;border:0;background:transparent}'
+    + '#update-progress::-webkit-progress-bar{background:transparent}'
+    + '#update-progress::-webkit-progress-value,.progress-track:has(progress:indeterminate)::after{border-radius:999px;corner-shape:round;background:var(--dsw-alias-state-business-primary)}'
+    + '.progress-track:has(progress:indeterminate)::after{content:"";position:absolute;inset:0 auto 0 0;width:32%;animation:download-sweep 1.5s var(--ds-ease-in-out) infinite}'
+    + '@keyframes download-sweep{from{transform:translateX(-100%)}to{transform:translateX(313%)}}'
+    + '@media(prefers-reduced-motion:reduce){.progress-track:has(progress:indeterminate)::after{width:100%;opacity:.45}}'
+    + '#update-progress-detail{margin:6px 0 14px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}'
     + '.button[aria-disabled="true"]{opacity:.4;pointer-events:none}'
     + '.button{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;white-space:nowrap;text-decoration:none;font:inherit;font-size:14px;line-height:22px;font-weight:400;'
     + 'border:0;box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);color:var(--dsw-alias-label-primary);background:transparent;transition:background var(--ds-transition-duration-fast) var(--ds-ease-in-out),opacity var(--ds-transition-duration-fast) var(--ds-ease-in-out)}'
@@ -107,16 +123,17 @@ export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, ic
     + '@media(hover:hover){.button.primary:hover{background:var(--dsw-alias-button-primary-hover)}}'
     + '.button.primary:active{background:var(--dsw-alias-button-primary-hover);opacity:.9}'
     + '</style></head><body><main><div class="intro">' + icon
-    + '<div class="heading"><h1>' + escapeHtml(copy.found) + '</h1><p class="hint">' + escapeHtml(hint) + '</p></div></div>'
-    + '<div class="version"><span class="version-label">' + escapeHtml(versionLabel) + '</span>'
-    + '<span class="version-value">v' + escapeHtml(info.currentVersion) + '</span><span class="version-arrow" aria-hidden="true">→</span>'
-    + '<span class="version-value new">v' + escapeHtml(info.availableVersion) + '</span></div>'
-    + '<p class="notes-label">' + escapeHtml(notesLabel) + '</p>'
-    + (notes === '' ? '<p class="notes-empty">' + escapeHtml(notesEmpty) + '</p>' : '<div class="notes">' + notes + '</div>')
+    + '<div class="heading"><h1>' + escapeHtml(copy.found) + '</h1>'
+    + '<div class="version"><span>' + escapeHtml(versionLabel) + '</span>'
+    + '<span>v' + escapeHtml(info.currentVersion) + '</span><span>→</span>'
+    + '<span class="version-value new">v' + escapeHtml(info.availableVersion) + '</span></div><p class="hint">' + escapeHtml(hint) + '</p></div></div>'
+    + '<section class="release"><h2 id="update-notes-title" class="notes-label">' + escapeHtml(notesLabel) + '</h2>'
+    + (notes === '' ? '<p class="notes-empty">' + escapeHtml(notesEmpty) + '</p>' : '<div class="notes" role="region" aria-labelledby="update-notes-title" tabindex="0">' + notes + '</div>')
+    + '</section>'
     + '<div class="footer"><hr class="divider">'
-    + '<p id="update-status" class="update-status" role="status" hidden></p>'
-    + '<progress id="update-progress" max="100" aria-label="' + (chinese ? '下载进度' : 'Download progress') + '" hidden></progress>'
-    + '<p id="update-progress-detail" hidden></p><div class="actions">'
+    + '<div class="status-line"><p id="update-status" class="update-status" role="status" hidden></p><span id="update-percent" aria-hidden="true" hidden></span></div>'
+    + '<div id="update-download" hidden><div class="progress-track"><progress id="update-progress" max="100" aria-label="' + (chinese ? '下载进度' : 'Download progress') + '" aria-describedby="update-progress-detail" hidden></progress></div>'
+    + '<p id="update-progress-detail"></p></div><div class="actions">'
     + '<a id="update-later" class="button ghost" href="dsh-update-action:later" target="_blank">' + escapeHtml(copy.later) + '</a><span class="spacer"></span>'
     + '<a id="update-ignore" class="button" href="dsh-update-action:ignore" target="_blank">' + escapeHtml(copy.ignore) + '</a>'
     + '<a id="update-install" class="button primary" href="dsh-update-action:install" target="_blank">' + escapeHtml(copy.install) + '</a>'
