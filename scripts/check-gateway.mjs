@@ -212,6 +212,7 @@ try {
   await admin('PUT', '/admin/api/profiles/' + profile.id, { spec: { models: { providers: { company: { api: 'openai-completions', baseURL: me.gatewayUrl, credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }, { id: 'company-chat' }] } } } } })
   const routed = await llm(key, 'chat/completions', { model: 'company-chat', messages: [{ role: 'user', content: 'hi' }] })
   assert.equal(routed.status, 200)
+  await routed.text()
   assert.deepEqual(vendorSeen.at(-1), { authorization: 'Bearer sk-vendor', model: 'vendor-model' }, 'the catalog sends the request to its upstream, under the name that upstream knows')
   console.log('✓ the model catalog routes a model to its own upstream and key')
 
@@ -247,6 +248,7 @@ try {
   const daily = (await admin('POST', '/admin/api/quotas', { scopeType: 'member_default', period: 'day', metric: 'tokens', amount: 1000, action: 'fallback', fallbackModel: 'cheap' })).body
   const fell = await llm(key, 'chat/completions', { model: 'company-chat', messages: [] })
   assert.equal(fell.status, 200)
+  await fell.text()
   assert.equal(fell.headers.get('x-dsh-fallback-model'), 'cheap')
   assert.equal(vendorSeen.at(-1).model, 'vendor-mini', 'a spent fallback limit sends the request to the cheaper model')
   assert.equal((await admin('GET', '/admin/api/usage/requests?limit=1')).body[0].fallback_from, 'company-chat')
@@ -287,7 +289,9 @@ try {
   const sales = (await admin('POST', '/admin/api/departments', { name: 'Sales' })).body
   const east = (await admin('POST', '/admin/api/departments', { name: 'East', parentId: sales.id })).body
   await admin('PATCH', '/admin/api/users/' + person.id, { departmentId: east.id })
-  await llm(key, 'chat/completions', { model: 'company-chat', messages: [] })
+  const departmentCall = await llm(key, 'chat/completions', { model: 'company-chat', messages: [] })
+  assert.equal(departmentCall.status, 200)
+  await departmentCall.text()
   const budget = (await admin('POST', '/admin/api/quotas', { scopeType: 'department', scopeId: sales.id, period: 'minute', metric: 'requests', amount: 1, action: 'block' })).body
   assert.equal((await llm(key, 'chat/completions', { model: 'company-chat', messages: [] })).status, 429, 'a sub-department\'s requests count toward the parent\'s budget')
   await admin('DELETE', '/admin/api/quotas/' + budget.id)
