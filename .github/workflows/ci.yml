@@ -190,7 +190,7 @@ jobs:
 
       - name: 验证企业模式（文件与服务端）/ Verify enterprise mode (file and server)
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
-        run: pnpm run check:enterprise-file && pnpm run check:enterprise-server
+        run: pnpm run check:enterprise-file && pnpm run check:enterprise-file --no-models && pnpm run check:enterprise-server
 
       - name: 验证运行时来源批量选择 / Verify runtime source batch selection
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}

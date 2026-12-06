@@ -31,6 +31,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { MARKET_BOOT_VARIABLE, prepareBundledMarket, type MarketBootRequest } from './bundled-market-boot.ts'
 import { MANAGED_STATE_VARIABLE, prepareManagedProfile, type ManagedBootRequest } from './enterprise/managed-boot.ts'
+import { createPluginPolicyReader } from './enterprise/plugin-policy-cache.ts'
 import { PRESET_SUBSCRIPTION_VARIABLE, preparePresetSubscription, type PresetSubscriptionRequest } from './preset-subscription-boot.ts'
 import {
   PNPM_ENTRY_VARIABLE,
@@ -92,8 +93,15 @@ if (nodeMode !== undefined && nodeMode !== '') {
 // plugin / pnpm shim calls cannot inherit it and never edit the profile.
 if (process.argv[2] === 'web') {
   // A managed profile belongs to the organisation: no personal preset there.
-  if (managedState !== undefined) await prepareManagedProfile(entry, JSON.parse(managedState) as ManagedBootRequest)
-  else {
+  if (managedState !== undefined) {
+    const request = JSON.parse(managedState) as ManagedBootRequest
+    await prepareManagedProfile(entry, request)
+    // The package manager checks this before changing a user-facing bundle.
+    // Organisation sync uses a separate CLI process without the managed web request.
+    Object.defineProperty(globalThis, Symbol.for('dsh-desktop.plugin-policy'), {
+      value: createPluginPolicyReader(request.statePath),
+    })
+  } else {
     if (presetSubscription !== undefined) await preparePresetSubscription(entry, JSON.parse(presetSubscription) as PresetSubscriptionRequest)
     // After the preset: that call is what creates a first-ever web profile.
     if (marketBoot !== undefined) await prepareBundledMarket(entry, JSON.parse(marketBoot) as MarketBootRequest)

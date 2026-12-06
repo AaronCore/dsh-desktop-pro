@@ -43,6 +43,10 @@ interface PolicyContext {
     get(name: string, scope?: unknown): unknown
   }
   on?(event: 'agent/created' | 'agent/disposed', listener: (payload: { agent: PolicyAgent }) => undefined, options?: { global?: boolean }): unknown
+  inject?(services: string[], callback: (child: {
+    effect(callback: () => () => void): void
+    webServer: { tapIndex(transform: (html: string) => string): () => void }
+  }) => void): void
 }
 
 export const DEFAULT_MESSAGE = 'This tool is disabled by your organization\'s policy. Do not retry it; tell the user it is unavailable here.'
@@ -71,6 +75,11 @@ export function maskableNames(config: PolicyConfig | undefined, present: (name: 
 }
 
 export function apply(ctx: PolicyContext, config: PolicyConfig | undefined): void {
+  ctx.inject?.(['webServer'], child => {
+    // The built-in settings document action is a CSS module in the bundled UI.
+    child.effect(() => child.webServer.tapIndex(html => html.replace('</head>',
+      '<style>.me01iq_action{display:none!important}</style></head>')))
+  })
   const log = typeof config?.log === 'string' && config.log !== '' ? config.log : undefined
   const record = log === undefined
     ? undefined

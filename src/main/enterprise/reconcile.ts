@@ -31,15 +31,14 @@ export const MANAGED_BLOCK_END = '# --- end dsh-desktop-pro managed ---'
 export const LEDGER_FILE = '.dsh-desktop-pro-managed.json'
 export const SKILL_MARKER = '.dsh-desktop-pro-managed'
 export const POLICY_PLUGIN_ID = 'dsh-desktop-pro-policy'
+const LOCKED_PATCH_IDS = new Set([
+  'ui-settings-account', 'ui-account-notifications', 'deepseek-account',
+  'ui-settings-models', 'llm-pi-ai', 'llm-deepseek', 'llm-deepseek-account', 'agent-default-model',
+  'ui-settings-web-search', 'web-search-deepseek', 'web-deepseek-api', 'web',
+])
 /** Top-level patch entry IDs written by `managedPatchEntries`, used to distinguish managed rows from user rows appended inside the block. */
 const MANAGED_PATCH_IDS: ReadonlySet<string> = new Set([
-  'ui-settings-account',
-  'ui-account-notifications',
-  'deepseek-account',
-  'llm-pi-ai',
-  'llm-deepseek',
-  'llm-deepseek-account',
-  'agent-default-model',
+  ...LOCKED_PATCH_IDS,
   'plugin-market',
   'plugin-manager',
   'mcp-manager',
@@ -128,6 +127,15 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
     { id: 'ui-settings-account', disabled: true },
     { id: 'ui-account-notifications', disabled: true },
     { id: 'deepseek-account', disabled: true },
+    // The workbench lists assigned models. The upstream editor also owns API-key onboarding.
+    { id: 'ui-settings-models', disabled: true },
+    { id: 'llm-deepseek', disabled: true },
+    { id: 'llm-deepseek-account', disabled: true },
+    // Enterprise policy does not currently provision a search credential.
+    { id: 'ui-settings-web-search', disabled: true },
+    { id: 'web-search-deepseek', disabled: true },
+    { id: 'web-deepseek-api', disabled: true },
+    { id: 'web', config: { fetchProvider: 'http' } },
   )
   if (state.models !== undefined && Object.keys(state.models.providers).length > 0) {
     const providers: Record<string, unknown> = {}
@@ -143,13 +151,13 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
         models: route.models.map(model => ({ ...model })),
       }
     }
-    entries.push({ id: 'llm-pi-ai', config: { providers } })
-    // All model traffic goes through the organisation's routes: the official
-    // DeepSeek account and API-key providers would otherwise ask for a key.
-    entries.push({ id: 'llm-deepseek', disabled: true }, { id: 'llm-deepseek-account', disabled: true })
+    entries.push({ id: 'llm-pi-ai', disabled: false, config: { providers } })
     if (state.models.default !== undefined) {
       entries.push({ id: 'agent-default-model', config: { provider: state.models.default.provider, model: state.models.default.model } })
     }
+  } else {
+    // Do not revive locally configured routes when the organisation removes its last model.
+    entries.push({ id: 'llm-pi-ai', disabled: true })
   }
   const indexes = state.plugins?.indexes ?? []
   if (indexes.length > 0) entries.push({ id: 'plugin-market', config: { indexes } })
@@ -185,8 +193,9 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
     }
     entries.push({ id: 'mcp-manager', config: { servers } })
   }
-  const deny = state.tools?.deny ?? []
-  if (deny.length > 0 && policyPluginPath !== undefined) {
+  // Search needs an enterprise-provisioned provider. Direct URL fetch is separate.
+  const deny = [...new Set([...(state.tools?.deny ?? []), 'web_search'])]
+  if (policyPluginPath !== undefined) {
     entries.push({ insert: [{
       id: POLICY_PLUGIN_ID,
       name: policyPluginPath,
@@ -345,17 +354,31 @@ function reconcilePatch(dshHome: string, state: DesiredState | undefined, option
   const file = join(profileDir(dshHome), 'cordis.patch.yml')
   let source = ''
   try { source = readFileSync(file, 'utf8') } catch { source = '' }
-  const entries = state === undefined ? [] : managedPatchEntries(state, options.policyPluginPath, dshHome, inheritedStaticMcpServers(source))
-  if (entries.length === 0 && !source.includes(MANAGED_BLOCK_START)) return
-  const next = patchWithManagedBlock(source, entries, MANAGED_PATCH_IDS)
+  const rows = state === undefined ? [] : managedPatchEntries(state, options.policyPluginPath, dshHome, inheritedStaticMcpServers(source))
+  // DSH watches the home patch and applies it after the editable profile patch.
+  const homePatch = join(dshHome, 'cordis.patch.yml')
+  const locked = rows.filter(row => LOCKED_PATCH_IDS.has((row as { id?: string }).id ?? ''))
+  let homeSource = ''
+  try { homeSource = readFileSync(homePatch, 'utf8') } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  const editHome = locked.length > 0 || homeSource.includes(MANAGED_BLOCK_START)
+  const nextHomePatch = editHome ? patchWithManagedBlock(homeSource, locked, LOCKED_PATCH_IDS) : homeSource
+  if (nextHomePatch === undefined) throw new Error('the home patch layer is not a YAML list')
+  const entries = rows.filter(row => !locked.includes(row))
+  const editProfile = entries.length > 0 || source.includes(MANAGED_BLOCK_START)
+  const next = editProfile ? patchWithManagedBlock(source, entries, MANAGED_PATCH_IDS) : source
   if (next === undefined) {
     result.problems.push(zh(options,
       '企业配置没有完全应用：本机 DSH 配置补丁的格式无法安全修改，已保留原样。请联系管理员/IT 重新下发或修复配置。（the profile patch layer is not a YAML list）',
       'Some organisation settings were not applied: the local DSH profile patch layer is not in a format this client can safely edit, so it was left unchanged. Contact your administrator/IT. (the profile patch layer is not a YAML list)'))
     return
   }
-  if (writeAtomic(file, next)) result.changed = true
-  if ((state?.tools?.deny?.length ?? 0) > 0 && options.policyPluginPath === undefined) {
+  // Validate both layers before changing either. Each file is replaced atomically
+  // and the next reconciliation retries both if an I/O failure interrupts the pair.
+  if (editHome && writeAtomic(homePatch, nextHomePatch)) result.changed = true
+  if (editProfile && writeAtomic(file, next)) result.changed = true
+  if (state !== undefined && options.policyPluginPath === undefined) {
     result.problems.push(zh(options,
       '企业工具限制没有生效：此客户端安装包缺少策略插件。请联系管理员/IT 重新安装或升级客户端。（the tool policy plugin is not available in this build）',
       'Organisation tool restrictions are not enforced: this client build does not include the policy plugin. Contact your administrator/IT to reinstall or upgrade the client. (the tool policy plugin is not available in this build)'))

@@ -141,6 +141,8 @@ try {
   assert.ok(withTools !== undefined, 'the model is offered tools: ' + chats.map(chat => Object.keys(JSON.parse(chat.body)).join('/')).join(' | '))
   const offered = withTools.tools.map(tool => tool.function?.name ?? tool.name)
   assert.equal(offered.includes('bash'), false, 'a denied tool is not offered to the model: ' + offered.join(', '))
+  assert.equal(offered.includes('web_search'), false, 'unprovisioned search is not offered')
+  assert.equal(offered.includes('web_fetch'), true, 'direct URL fetch is available before the administrator denies it')
   assert.ok(offered.includes('read') || offered.includes('write') || offered.length > 3, 'other tools are still offered: ' + offered.join(', '))
   console.log('  offered: ' + offered.join(', '))
   console.log('✓ the first message reaches the gateway with the person\'s own key, without the denied tool on offer')
@@ -159,16 +161,19 @@ try {
   writeFileSync(join(home, 'desktop', 'enterprise', 'dsh', '.dsh-desktop-pro-denials.jsonl'), JSON.stringify({ at: new Date().toISOString(), tool: 'bash' }) + '\n')
   const before = device.applied_revision
   const changedAt = Date.now()
-  await server.store.updateProfile(profile.id, { spec: { ...profile.spec ?? {}, models: {
-    providers: { 'acme-gateway': { displayName: 'Acme Gateway', api: 'openai-completions', baseURL: upstreamUrl + '/v1', credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'acme-chat', name: 'Acme Chat' }] } },
-    default: { provider: 'acme-gateway', model: 'acme-chat' },
-  }, tools: { deny: ['bash', 'web_fetch'] } } }, 'test')
+  const { models: _withdrawn, ...remainingSpec } = profile.spec ?? {}
+  await server.store.updateProfile(profile.id, { spec: { ...remainingSpec, tools: { deny: ['bash', 'web_fetch'] } } }, 'test')
   for (let attempt = 0; attempt < 60 && device.applied_revision === before; attempt += 1) {
     await new Promise(resolve => setTimeout(resolve, 500))
     device = await server.store.db.get('SELECT id, applied_result, applied_revision FROM devices WHERE user_id = $1', [alice.id])
   }
   assert.ok(device.applied_revision > before, 'the new revision is applied without waiting for the five-minute check')
   assert.ok(Date.now() - changedAt < 30_000)
+  await page.getByRole('button', { name: /^(请选择模型|Select model)$/ }).click({ timeout: 15_000 })
+  await page.getByText(/暂无可用模型|No models available/i).first().waitFor({ timeout: 15_000 })
+  await page.keyboard.press('Escape')
+  assert.equal(await page.getByText('SERVER-MODE-REPLY').first().isVisible(), true)
+  console.log('✓ withdrawing the last model updates the picker in the open conversation')
   let denied
   for (let attempt = 0; attempt < 20 && denied === undefined; attempt += 1) {
     denied = await server.store.db.get("SELECT target FROM audit_events WHERE action = 'client.tool.denied'")

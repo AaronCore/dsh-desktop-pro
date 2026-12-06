@@ -319,6 +319,10 @@ jobs:
       - name: 验证 Windows 命令控制台补丁 / Verify Windows command console patch
         run: pnpm run check:win32-console
 
+      - name: 验证企业插件策略与无模型界面 / Verify enterprise plugin policy and no-model UI
+        if: matrix.id == 'macos-arm64'
+        run: pnpm run check:enterprise-file --no-models
+
       - name: 验证 Windows 目录选择器兼容补丁 / Verify Win32 picker compatibility patch
         run: pnpm run check:picker
 

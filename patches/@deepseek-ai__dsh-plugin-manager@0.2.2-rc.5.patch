@@ -1,7 +1,12 @@
 diff --git a/lib/index.js b/lib/index.js
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -13,7 +13,7 @@
+@@ -1,3 +1,4 @@
++import { assertDesktopPluginChange, desktopPluginPolicy, desktopPluginRefusal } from "./types/desktop-plugin-policy.js";
+ import { randomUUID } from "node:crypto";
+ import { existsSync, globSync, readFileSync, realpathSync, statSync } from "node:fs";
+ import { mkdir, mkdtemp, open, readFile, rm } from "node:fs/promises";
+@@ -13,7 +14,7 @@
  import { pluginEntryId, readPluginInventory } from "@deepseek-ai/dsh-host-plugin-inventory";
  import { OFFICIAL_ON_DEMAND_CATALOG, OPTIONAL_BUNDLES, PROTECTED_PLUGINS } from "@deepseek-ai/dsh-official-bundles";
  import { once } from "node:events";
@@ -10,6 +15,138 @@ diff --git a/lib/index.js b/lib/index.js
  import { scrubbedParentEnv } from "@deepseek-ai/dsh-subprocess";
  import { homedir } from "node:os";
  import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit } from "yaml";
+@@ -2194,7 +2195,9 @@
+ 		* display metadata, activation selections, whether the installation offers the bundle, and removal availability.
+ 		*/
+ 		listBundles() {
++			const policy = desktopPluginPolicy();
+ 			return Promise.resolve(this.readBundles().map((bundle) => {
++				if (policy?.required.has(bundle.name)) return { ...bundle, removable: false };
+ 				const target = updateRefusal(bundle, bundle.name);
+ 				return typeof target === "string" ? bundle : {
+ 					...bundle,
+@@ -2384,6 +2387,9 @@
+ 				...Object.keys(manifest.dependencies ?? {}),
+ 				...Object.keys(installation.dependencies ?? {})
+ 			]);
++			const name = specPackageName(spec, manifest.dependencies ?? {}, this.profile.dir);
++			const refusal = desktopPluginRefusal(name, "install");
++			if (refusal !== void 0) return refused("invalid-spec", refusal);
+ 			const plan = registryPlan(options?.registry, await this.registries());
+ 			const registry = plan[0];
+ 			switch (parsed.kind) {
+@@ -2577,6 +2583,8 @@
+ 					error
+ 				}
+ 			});
++			const refusal = desktopPluginRefusal(name, "update");
++			if (refusal !== void 0) return refusedBefore({ code: "operation-error", diagnostic: refusal });
+ 			if (typeof target === "string") return refusedBefore({
+ 				code: "invalid-spec",
+ 				diagnostic: target
+@@ -2872,6 +2880,7 @@
+ 		*/
+ 		setBundleEnabled(name, enabled) {
+ 			return this.change((result) => this.configure(async () => {
++				assertDesktopPluginChange(name, enabled ? "enable" : "disable");
+ 				await this.selectBundle(name, enabled);
+ 				Object.assign(result, enabled ? await this.publishAndReload(this.bundleRows(name).map((row) => row.id)) : await this.reload());
+ 			}), {
+@@ -2915,6 +2924,7 @@
+ 				if (stopped()) throw new InstallCancelledError();
+ 				const before = readProfileManifest("dsh", this.profile.dir).dependencies ?? {};
+ 				const known = specPackageName(spec, before, this.profile.dir);
++				assertDesktopPluginChange(known, "install");
+ 				if (this.ownerContext.get("hmr") !== void 0 && known !== void 0 && Object.hasOwn(before, known)) throw new ManagementFailure("already-installed");
+ 				if (options?.approvedBuilds !== void 0) {
+ 					await approveBuilds(this.profile.dir, options.approvedBuilds);
+@@ -3025,6 +3035,8 @@
+ 					name = target;
+ 					const dir = resolveBundleDir("dsh", name, this.profile.installAnchor, this.profile.dir);
+ 					const manifest = bundleManifest(name, this.profile.dir, this.profile.installAnchor);
++					assertDesktopPluginChange(name, "install");
++					if (typeof manifest?.name === "string" && manifest.name !== name) assertDesktopPluginChange(manifest.name, "install");
+ 					if (manifest?.dsh?.bundle === void 0) throw new ManagementFailure("not-bundle");
+ 					const compatibility = evaluatePluginCompatibility(manifest, readProfileVersionExemptions(this.profile.dir));
+ 					if (compatibility !== void 0 && !compatibility.exempted) throw new ManagementFailure("incompatible-version", [incompatiblePlugin(compatibility)]);
+@@ -3091,6 +3103,7 @@
+ 		removeBundle(name) {
+ 			return this.change(async (result) => {
+ 				if (!await this.configure(async () => {
++					assertDesktopPluginChange(name, "remove");
+ 					const bundle = (await this.listBundles()).find((item) => item.name === name);
+ 					if (bundle === void 0 || !bundle.removable) throw new ManagementFailure("not-removable");
+ 					if (this.ownerContext.get("hmr") === void 0 && (this.profile.startedBundles.includes(name) || bundle.error === void 0 && this.bundleRows(name).some((row) => [...this.ctx.loader.entries()].some((entry) => entry.options.id === row.id && entry.fiber !== void 0)))) throw new ManagementFailure("stop-profile");
+diff --git a/lib/types/index.js b/lib/types/index.js
+--- a/lib/types/index.js
++++ b/lib/types/index.js
+@@ -1,3 +1,4 @@
++import { assertDesktopPluginChange, desktopPluginPolicy, desktopPluginRefusal } from './desktop-plugin-policy.js';
+ var __runInitializers = (this && this.__runInitializers) || function (thisArg, initializers, value) {
+     var useValue = arguments.length > 2;
+     for (var i = 0; i < initializers.length; i++) {
+@@ -471,7 +472,9 @@
+          * display metadata, activation selections, whether the installation offers the bundle, and removal availability.
+          */
+         listBundles() {
++            const policy = desktopPluginPolicy();
+             return Promise.resolve(this.readBundles().map((bundle) => {
++                if (policy?.required.has(bundle.name)) return { ...bundle, removable: false };
+                 const target = updateRefusal(bundle, bundle.name);
+                 return typeof target === 'string' ? bundle : { ...bundle, update: target.kind };
+             }));
+@@ -617,6 +620,9 @@
+             const known = new Set([
+                 ...bundleSelection(manifest), ...Object.keys(manifest.dependencies ?? {}), ...Object.keys(installation.dependencies ?? {}),
+             ]);
++            const name = specPackageName(spec, manifest.dependencies ?? {}, this.profile.dir);
++            const refusal = desktopPluginRefusal(name, 'install');
++            if (refusal !== undefined) return refused('invalid-spec', refusal);
+             const plan = registryPlan(options?.registry, await this.registries());
+             const registry = plan[0];
+             switch (parsed.kind) {
+@@ -754,6 +760,8 @@
+                 from, to: version, step: 'check',
+                 result: { changed: false, application: 'failed', stage: 'install', target: name, error },
+             });
++            const refusal = desktopPluginRefusal(name, 'update');
++            if (refusal !== undefined) return refusedBefore({ code: 'operation-error', diagnostic: refusal });
+             if (typeof target === 'string')
+                 return refusedBefore({ code: 'invalid-spec', diagnostic: target });
+             const { bundle } = target;
+@@ -963,6 +971,7 @@
+          */
+         setBundleEnabled(name, enabled) {
+             return this.change(result => this.configure(async () => {
++                assertDesktopPluginChange(name, enabled ? "enable" : "disable");
+                 await this.selectBundle(name, enabled);
+                 Object.assign(result, enabled ? await this.publishAndReload(this.bundleRows(name).map(row => row.id)) : await this.reload());
+             }), { stage: 'enable', target: name, enabled }, 'bundle');
+@@ -999,6 +1008,7 @@
+                 const before = readProfileManifest('dsh', this.profile.dir).dependencies ?? {};
+                 // With HMR, an installed package is removed before another version is installed, so its plugins stop first.
+                 const known = specPackageName(spec, before, this.profile.dir);
++                assertDesktopPluginChange(known, 'install');
+                 if (this.ownerContext.get('hmr') !== undefined && known !== undefined && Object.hasOwn(before, known)) {
+                     throw new ManagementFailure('already-installed');
+                 }
+@@ -1124,6 +1134,8 @@
+                     name = target;
+                     const dir = resolveBundleDir('dsh', name, this.profile.installAnchor, this.profile.dir);
+                     const manifest = bundleManifest(name, this.profile.dir, this.profile.installAnchor);
++                    assertDesktopPluginChange(name, 'install');
++                    if (typeof manifest?.name === 'string' && manifest.name !== name) assertDesktopPluginChange(manifest.name, 'install');
+                     if (manifest?.dsh?.bundle === undefined)
+                         throw new ManagementFailure('not-bundle');
+                     const compatibility = evaluatePluginCompatibility(manifest, readProfileVersionExemptions(this.profile.dir));
+@@ -1194,6 +1206,7 @@
+         removeBundle(name) {
+             return this.change(async (result) => {
+                 const installed = await this.configure(async () => {
++                    assertDesktopPluginChange(name, "remove");
+                     const bundle = (await this.listBundles()).find(item => item.name === name);
+                     if (bundle === undefined || !bundle.removable)
+                         throw new ManagementFailure('not-removable');
 diff --git a/lib/types/desktop-pnpm.js b/lib/types/desktop-pnpm.js
 new file mode 100644
 --- /dev/null
@@ -42,3 +179,29 @@ diff --git a/lib/types/operations.js b/lib/types/operations.js
  import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
  import { assertBundlePlatform, UnsupportedBundlePlatformError, bundlePatchPaths, initProfile, readProfileManifest, resolveBundleDir, resolveProfileDir, loadOverlayPatches, composeEntries, readProfileVersionExemptions, evaluatePluginCompatibility, pluginCompatibilityWarning, } from '@deepseek-ai/dsh-app-boot';
  import { PROFILE_TEMPLATES, DEFAULT_PROFILE_BUNDLES } from '@deepseek-ai/dsh-official-bundles';
+diff --git a/lib/types/desktop-plugin-policy.js b/lib/types/desktop-plugin-policy.js
+new file mode 100644
+--- /dev/null
++++ b/lib/types/desktop-plugin-policy.js
+@@ -0,0 +1,21 @@
++// Desktop exposes snapshots only in a managed Web runtime. The sync CLI runs separately.
++export function desktopPluginPolicy() {
++  return globalThis[Symbol.for('dsh-desktop.plugin-policy')]?.();
++}
++
++export function desktopPluginRefusal(name, action) {
++  const policy = desktopPluginPolicy();
++  if (policy === undefined) return;
++  if (!policy.available) return '无法读取企业插件策略，请同步后重试 / Organisation plugin policy is unavailable. Sync and retry.';
++  if (policy.blocked.has(name) && (action === 'install' || action === 'enable' || action === 'update')) {
++    return '企业禁止安装此插件 / This plugin is blocked by your organisation';
++  }
++  if (policy.required.has(name) && action !== 'enable') {
++    return '此插件由企业管理 / This plugin is managed by your organisation';
++  }
++}
++
++export function assertDesktopPluginChange(name, action) {
++  const refusal = desktopPluginRefusal(name, action);
++  if (refusal !== undefined) throw new Error(refusal);
++}

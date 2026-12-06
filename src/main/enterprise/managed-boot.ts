@@ -8,7 +8,7 @@
  * @module dsh-desktop-pro/enterprise/managed-boot
  */
 
-import { readFileSync } from 'node:fs'
+import { accessSync, constants, readFileSync } from 'node:fs'
 import { validateDesiredState } from '@dsh-desktop-pro/protocol'
 import { initWebProfile } from '../profile-boot.ts'
 import { applyDesiredState } from './reconcile.ts'
@@ -22,6 +22,10 @@ export interface ManagedBootRequest {
 }
 
 export async function prepareManagedProfile(entry: string, request: ManagedBootRequest): Promise<void> {
+  if (request.policyPluginPath === undefined) {
+    throw new Error('安装包缺少企业策略插件 / The installation is missing the organisation policy plugin')
+  }
+  accessSync(request.policyPluginPath, constants.R_OK)
   try {
     await initWebProfile(entry, request.home)
     const cached = JSON.parse(readFileSync(request.statePath, 'utf8')) as { state?: unknown }
@@ -29,7 +33,7 @@ export async function prepareManagedProfile(entry: string, request: ManagedBootR
     if (!state.ok) throw new Error('cached desired state ' + state.path + ' ' + state.reason)
     const result = applyDesiredState(state.value, {
       dshHome: request.home,
-      ...request.policyPluginPath !== undefined && { policyPluginPath: request.policyPluginPath },
+      policyPluginPath: request.policyPluginPath,
     })
     console.log('[desktop] managed profile: revision ' + String(state.value.revision)
       + (result.changed ? ' applied' : ' unchanged')

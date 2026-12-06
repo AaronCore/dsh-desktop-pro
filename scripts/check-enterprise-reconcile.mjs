@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +18,7 @@ import { PLAIN_CODEC } from '../src/main/enterprise/server-session.ts'
 import { loadManagedSource } from '../src/main/enterprise/managed-source.ts'
 import { planPluginSync } from '../src/main/enterprise/plugin-sync.ts'
 import { createGuard, DEFAULT_MESSAGE, maskableNames } from '../src/main/enterprise/policy-plugin.ts'
+import { createPluginPolicyReader } from '../src/main/enterprise/plugin-policy-cache.ts'
 
 const work = mkdtempSync(join(tmpdir(), 'dsh-enterprise-reconcile-'))
 const TEMPLATE = '# Your patch layer\n[]\n'
@@ -44,6 +45,24 @@ const policy = '/opt/dsh-desktop/policy-plugin.mjs'
 
 try {
   {
+    const cached = join(work, 'plugin-policy.json')
+    const readPolicy = createPluginPolicyReader(cached)
+    assert.equal(readPolicy().available, false)
+    writeFileSync(cached, JSON.stringify({ state: { ...base, plugins: { blocked: ['one'] } } }))
+    const first = readPolicy()
+    assert.equal(first.available, true)
+    assert.deepEqual([...first.blocked], ['one'])
+    assert.equal(readPolicy(), first, 'a stable state reuses the validated snapshot')
+    writeFileSync(cached, '{')
+    assert.equal(readPolicy().available, false)
+    assert.deepEqual([...readPolicy().blocked], ['one'], 'the list keeps its last valid policy')
+    writeFileSync(cached + '.next', JSON.stringify({ state: { ...base, revision: 2, plugins: { blocked: ['two'] } } }))
+    renameSync(cached + '.next', cached)
+    assert.equal(readPolicy().available, true)
+    assert.deepEqual([...readPolicy().blocked], ['two'], 'an atomic replacement refreshes the snapshot')
+    console.log('✓ plugin policy caching preserves the last good view and recovers after replacement')
+  }
+  {
     const userCredentials = 'version: 1\nrefs:\n  MY_OWN_KEY: mine\nrecords:\n  client-connection/browser-session:\n    kind: grant\n    payload:\n      version: 1\n      secret: s\n'
     const dir = home({ credentials: userCredentials })
     assert.deepEqual(applyDesiredState(state, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: true })
@@ -53,7 +72,7 @@ try {
     assert.match(credentials, /MY_OWN_KEY: mine/, 'the person\'s own credential stays')
     assert.match(credentials, /client-connection\/browser-session/, 'records stay')
     assert.ok(JSON.parse(read(dir, 'profiles', 'web', 'package.json')).dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-plugin-market-bundle'))
-    const managedPatch = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    const managedPatch = read(dir, 'cordis.patch.yml')
     for (const row of ['ui-settings-account', 'ui-account-notifications', 'deepseek-account']) {
       assert.match(managedPatch, new RegExp('id: "?' + row + '"?[\\s\\S]{0,80}disabled: true'), row + ' is disabled')
     }
@@ -76,15 +95,23 @@ try {
     assert.equal(existsSync(join(dir, 'skills', 'acme', 'ref')), false, 'stale skill files go')
     assert.equal(read(dir, 'skills', 'acme', 'SKILL.md'), 'v2')
     assert.equal(JSON.parse(read(dir, 'profiles', 'web', 'package.json')).dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-plugin-market-bundle'), false)
-    const narrowerPatch = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    const narrowerPatch = read(dir, 'cordis.patch.yml')
     assert.match(narrowerPatch, /id: ui-settings-account[\s\S]{0,80}disabled: true/, 'account rows stay hidden while managed')
-    assert.doesNotMatch(narrowerPatch, /llm-deepseek|plugin-market|dsh-desktop-pro-policy/, 'document-specific rows are removed')
+    for (const id of ['ui-settings-models', 'llm-deepseek', 'llm-deepseek-account', 'llm-pi-ai']) {
+      assert.ok(managedPatchEntries(next).some(row => row.id === id && row.disabled === true), id + ' stays disabled without assigned models')
+    }
+    assert.doesNotMatch(narrowerPatch, /apiKeyEnv/, 'assigned route configuration is removed')
+    const profilePatch = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    assert.doesNotMatch(profilePatch, /plugin-market/)
+    assert.match(profilePatch, /- web_search/, 'unprovisioned search remains disabled')
+    assert.doesNotMatch(profilePatch, /- bash/, 'withdrawn tool rules are removed')
 
     removeManagedConfiguration({ dshHome: dir })
     assert.equal(existsSync(join(dir, 'skills', 'acme')), false)
     assert.equal(existsSync(join(dir, LEDGER_FILE)), false)
     assert.match(read(dir, '.credentials.yaml'), /MY_OWN_KEY/)
     assert.equal(read(dir, 'profiles', 'web', 'cordis.patch.yml'), TEMPLATE, 'the patch layer returns to the user template')
+    assert.doesNotMatch(read(dir, 'cordis.patch.yml'), /ui-settings-models|llm-pi-ai|web-search-deepseek/)
     console.log('✓ a narrower document and a wipe remove only what the client wrote')
   }
   {
@@ -107,13 +134,13 @@ try {
         { name: 'enterprise', transport: 'streamable-http', url: 'https://mcp.acme.example/mcp' },
       ],
     }
-    assert.deepEqual(applyDesiredState(mcpState, { dshHome: dir }), { problems: [], changed: true })
+    assert.deepEqual(applyDesiredState(mcpState, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: true })
     const patch = read(dir, 'profiles', 'web', 'cordis.patch.yml')
     assert.match(patch, /personal:/, 'personal static MCP entries survive the wholesale servers-map replacement')
     assert.match(patch, /enterprise:/, 'enterprise MCP is written')
     assert.match(patch, /command: enterprise-shared/, 'enterprise wins a same-named entry')
     assert.equal((patch.match(/--volume/g) ?? []).length, 2, 'repeated flags survive')
-    applyDesiredState({ ...base, revision: 2 }, { dshHome: dir })
+    applyDesiredState({ ...base, revision: 2 }, { dshHome: dir, policyPluginPath: policy })
     const removed = read(dir, 'profiles', 'web', 'cordis.patch.yml')
     assert.doesNotMatch(removed, /enterprise-shared|mcp\.acme\.example/, 'removed enterprise MCP entries leave with the managed block')
     assert.match(removed, /personal:/, 'personal entries remain when enterprise MCP is removed')
@@ -125,6 +152,10 @@ try {
     assert.ok(next.startsWith(userPatch), 'user rows, comments and !!js stay byte for byte')
     assert.equal(patchWithManagedBlock(patchWithManagedBlock(next, [{ id: 'y', disabled: true }]), []), userPatch, 'blocks replace and remove cleanly')
     assert.equal(patchWithManagedBlock('[{ id: webserver }]\n', [{ id: 'x' }]), undefined, 'flow lists are not edited')
+    const badProfile = home({ patch: '[{ id: webserver }]\n' })
+    writeFileSync(join(badProfile, 'cordis.patch.yml'), TEMPLATE)
+    assert.ok(applyDesiredState(state, { dshHome: badProfile, policyPluginPath: policy }).problems.some(problem => /profile patch layer/.test(problem)))
+    assert.equal(read(badProfile, 'cordis.patch.yml'), TEMPLATE, 'a malformed profile leaves the home patch untouched')
     const unreadable = home({ credentials: 'version: 1\nrefs: [broken\n' })
     const result = applyDesiredState(state, { dshHome: unreadable, policyPluginPath: policy })
     assert.ok(result.problems.some(problem => /credential file/.test(problem)))

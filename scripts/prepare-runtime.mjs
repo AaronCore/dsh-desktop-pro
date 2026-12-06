@@ -7,13 +7,14 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { cp, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
+import { access, cp, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { packRuntimeArchive, verifyRuntimeArchive } from './runtime-archive.mjs'
 import { assertNoTsEntryPoints } from './ts-entry-guard.mjs'
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
+await access(join(APP_DIR, '.build', 'policy-plugin.mjs'))
 const destination = join(APP_DIR, '.runtime')
 await rm(destination, { recursive: true, force: true })
 
@@ -107,6 +108,14 @@ for (const name of await readdir(join(runtimeModules, '@deepseek-ai'))) {
   dshPackages += 1
 }
 console.log('[runtime] ' + dshPackages + ' official DSH packages aligned to ' + expectedDshVersion)
+const pluginManager = join(runtimeModules, '@deepseek-ai', 'dsh-plugin-manager', 'lib')
+await access(join(pluginManager, 'types', 'desktop-plugin-policy.js'))
+for (const entry of [join(pluginManager, 'index.js'), join(pluginManager, 'types', 'index.js')]) {
+  const source = await readFile(entry, 'utf8')
+  if (!source.includes('const policy = desktopPluginPolicy();') || !source.includes('assertDesktopPluginChange(known,')) {
+    throw new Error('bundled plugin manager is missing the enterprise policy hooks: ' + relative(APP_DIR, entry))
+  }
+}
 await prune(runtimeModules)
 console.log('[runtime] pruned ' + prunedFiles + ' development entries ('
   + (prunedBytes / 1e6).toFixed(1) + ' MB) from ' + relative(APP_DIR, runtimeModules))
