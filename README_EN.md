@@ -187,6 +187,7 @@ Grab the installer for your OS from [GitHub Releases](https://github.com/bruc3va
 - **Q: Does organisation mode touch my personal `~/.dsh` data?** No. Organisation mode uses a separate data directory; if your org allows switching back to personal mode, your sessions and plugins remain intact.
 - **Q: Can the bundled Word/Excel/PPT/PDF skills be used in air-gapped intranets?** Yes. Starting in `console-v1.3.0`, those four official skills are vendored directly inside the server image and seed offline without reaching GitHub.
 - **Q: Is this just a browser wrapper?** No. While the window renders the official Web UI, the client handles runtime lifecycle, native Enterprise Workbench injection, tray/notifications, permission boundaries, SHA-256 updates, and organisation config verification without forking the core UI.
+- **Q: How do I inquire about commercial licensing or enterprise customization?** For commercial licensing, private deployment support, identity/gateway integration, or custom enterprise features, please email [brucevan@foxmail.com](mailto:brucevan@foxmail.com).
 
 ### Related Projects & License
 
