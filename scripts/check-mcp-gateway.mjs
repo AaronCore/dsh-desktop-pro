@@ -205,7 +205,7 @@ try {
   const dshHome = join(work, 'alice-dsh')
   mkdirSync(join(dshHome, 'profiles', 'web'), { recursive: true })
   writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), '[]\n')
-  const reconciled = applyDesiredState(state, { dshHome })
+  const reconciled = applyDesiredState(state, { dshHome, policyPluginPath: '/opt/dsh-desktop/policy-plugin.mjs' })
   assert.deepEqual(reconciled.problems, [])
   const patchText = readFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), 'utf8')
   const credText = readFileSync(join(dshHome, '.credentials.yaml'), 'utf8')
