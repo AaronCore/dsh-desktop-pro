@@ -2,7 +2,11 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
 import { full } from './format.js'
-import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, setFieldError, timeCell, toast } from './ui.js'
+import { presetDescription, presetSourceLabel, presetTitle } from './page-scene-packs.js'
+import { SCENE_CATEGORIES } from './scene-packs.js'
+import {
+  badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, setFieldError, timeCell, toast,
+} from './ui.js'
 
 export const DISTRIBUTION = {
   profile: { label: t('按场景包下发'), help: t('保存在 Skill 库中，仅下发给引用它的场景包，修改后自动同步') },
@@ -19,10 +23,11 @@ function starter(id, title) {
 }
 
 export async function renderList(ctx) {
-  const [skills, profiles, office] = await Promise.all([
+  const [skills, profiles, office, presetCatalog] = await Promise.all([
     api('GET', '/admin/api/skills'),
     api('GET', '/admin/api/profiles'),
     api('GET', '/admin/api/office-skills'),
+    api('GET', '/admin/api/preset-skills').catch(() => ({ skills: [] })),
   ])
   const writable = ctx.canWrite()
   const usedIn = new Map()
@@ -82,10 +87,17 @@ export async function renderList(ctx) {
     })
   }
 
+  const hasPresetLibrary = (presetCatalog?.skills?.length ?? 0) > 0
+
   ctx.render([{ label: t('Skill 库') }], [
     pageHead({
       title: t('Skill 库'),
-      actions: writable && skills.length > 0 ? [button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } })] : [],
+      actions: writable && skills.length > 0
+        ? [
+            hasPresetLibrary && button(t('从预置库导入'), { iconName: 'layers', onclick: () => presetCatalogDialog(ctx, presetCatalog) }),
+            button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } }),
+          ].filter(Boolean)
+        : [],
     }),
     officePanel,
     panel({
@@ -105,10 +117,172 @@ export async function renderList(ctx) {
         ],
         onclick: () => { location.hash = '#/skills/' + encodeURIComponent(skill.id) },
       }), {
-        emptyState: empty({ iconName: 'book', title: t('暂无 Skill'), text: t('将团队规范与工作流写成 SKILL.md，按全员、场景包或员工自选方式分发'), action: writable && button(t('新建 Skill'), { kind: 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } }) }),
+        emptyState: empty({
+          iconName: 'book',
+          title: t('暂无 Skill'),
+          text: t('将团队规范与工作流写成 SKILL.md，或从开源预置库一键导入，按全员、场景包或员工自选方式分发'),
+          action: writable && h('div', { class: 'title-line' },
+            hasPresetLibrary && button(t('从预置库导入'), { kind: 'primary', iconName: 'layers', onclick: () => presetCatalogDialog(ctx, presetCatalog) }),
+            button(t('新建 Skill'), { kind: hasPresetLibrary ? '' : 'primary', iconName: 'plus', onclick: () => { location.hash = '#/skills/new' } })),
+        }),
       }),
     }),
   ])
+}
+
+async function previewPresetSkillDialog(item) {
+  const title = presetTitle(item)
+  const desc = presetDescription(item)
+  const pre = h('pre', { class: 'code notice-text' }, t('正在加载…'))
+  const fileList = h('p', { class: 'muted' }, tf('共 {n} 个文件', { n: full(item.fileCount) }))
+  void api('GET', '/admin/api/preset-skills/' + encodeURIComponent(item.id) + '?preview=1')
+    .then((detail) => {
+      pre.textContent = detail.files?.['SKILL.md'] ?? ''
+      const names = detail.fileNames ?? Object.keys(detail.files ?? {})
+      fileList.textContent = tf('共 {n} 个文件：{files}', { n: names.length, files: names.slice(0, 8).join('、') + (names.length > 8 ? '…' : '') })
+    })
+    .catch(() => {
+      pre.textContent = t('加载 Skill 预览失败')
+    })
+  return openDialog({
+    title,
+    drawer: true,
+    build: (close) => ({
+      body: [
+        h('div', { class: 'title-line' },
+          h('span', { class: 'mono muted' }, item.id),
+          badge(presetSourceLabel(item), 'plain')),
+        desc && h('p', { class: 'muted' }, desc),
+        h('div', { class: 'title-line' },
+          fileList,
+          item.upstream?.url && h('a', { href: item.upstream.url, target: '_blank', rel: 'noreferrer' }, t('查看来源 ↗'))),
+        pre,
+      ].filter(Boolean),
+      actions: [button(t('关闭'), { onclick: () => close() })],
+    }),
+  })
+}
+
+function presetCatalogDialog(ctx, presetCatalog) {
+  const allSkills = presetCatalog?.skills ?? []
+  const selected = new Set()
+  let distribution = 'profile'
+  let query = ''
+  let category = 'all'
+
+  return openDialog({
+    title: t('从预置库导入 Skill'),
+    wide: true,
+    isDirty: () => selected.size > 0,
+    build: (close) => {
+      const listHost = h('div', { class: 'preset-picker-list' })
+      const catsHost = h('div', { class: 'preset-picker-cats' })
+      const distHost = h('div')
+      const importBtn = button(t('导入所选 Skill'), {
+        kind: 'primary',
+        disabled: true,
+        onclick: async () => {
+          if (selected.size === 0) return
+          try {
+            await busy(importBtn, async () => {
+              const result = await api('POST', '/admin/api/preset-skills/seed', { ids: [...selected], distribution })
+              const createdCount = result.created?.length ?? 0
+              toast(createdCount > 0
+                ? tf('已导入 {n} 个预置 Skill 到 Skill 库', { n: createdCount })
+                : t('所选 Skill 在库中均已存在，未覆盖'))
+              close(true)
+              ctx.refresh()
+            })
+          } finally {
+            updateBtn()
+          }
+        },
+      })
+
+      const updateBtn = () => {
+        importBtn.disabled = selected.size === 0
+        importBtn.textContent = selected.size === 0 ? t('导入所选 Skill') : tf('导入 {n} 个 Skill', { n: selected.size })
+      }
+
+      const drawCats = () => {
+        const items = [{ id: 'all', label: t('全部') }, ...SCENE_CATEGORIES.map(c => ({ id: c.id, label: t(c.label) }))]
+        catsHost.replaceChildren(...items.map(c => button(c.label, {
+          kind: category === c.id ? 'small primary' : 'small ghost',
+          onclick: () => { category = c.id; drawCats(); drawList() },
+        })))
+      }
+
+      const drawDist = () => {
+        distHost.replaceChildren(h('div', { class: 'checks three' }, Object.entries(DISTRIBUTION).map(([value, info]) => h('label', { class: 'check' + (distribution === value ? ' on' : '') },
+          h('input', { type: 'radio', name: 'preset-dist', checked: distribution === value, onchange: () => { distribution = value; drawDist() } }),
+          h('div', {}, h('div', { class: 'check-title' }, info.label), h('div', { class: 'check-desc' }, info.help))))))
+      }
+
+      const drawList = () => {
+        const q = query.trim().toLowerCase()
+        const matched = allSkills.filter((item) => {
+          if (category !== 'all' && item.category !== category) return false
+          if (q === '') return true
+          return item.id.toLowerCase().includes(q)
+            || item.title.toLowerCase().includes(q)
+            || (item.description ?? '').toLowerCase().includes(q)
+            || (item.titleEn ?? '').toLowerCase().includes(q)
+            || (item.descriptionEn ?? '').toLowerCase().includes(q)
+        })
+        if (matched.length === 0) {
+          listHost.replaceChildren(h('p', { class: 'muted' }, t('没有匹配的预置 Skill')))
+          return
+        }
+        listHost.replaceChildren(h('div', { class: 'checks' }, matched.map((item) => {
+          const exists = item.status !== 'missing'
+          const on = selected.has(item.id)
+          const title = presetTitle(item)
+          const desc = presetDescription(item)
+          return h('div', { class: 'check preset-card' + (on ? ' on' : '') + (exists ? ' disabled' : '') },
+            h('label', { class: 'preset-card-main' },
+              h('input', {
+                type: 'checkbox',
+                checked: on || exists,
+                disabled: exists,
+                onchange: (event) => {
+                  if (event.target.checked) selected.add(item.id); else selected.delete(item.id)
+                  event.target.closest('.preset-card').classList.toggle('on', event.target.checked)
+                  updateBtn()
+                },
+              }),
+              h('div', { class: 'preset-card-body' },
+                h('div', { class: 'preset-card-title' },
+                  title,
+                  item.status === 'installed' && badge(t('已入库'), 'ok'),
+                  item.status === 'customized' && badge(t('同名自定义'), 'warn')),
+                h('div', { class: 'preset-card-desc', title: desc }, desc))),
+            h('div', { class: 'preset-card-foot' },
+              h('div', { class: 'preset-card-meta' },
+                h('span', { class: 'mono preset-card-id', title: item.id }, item.id),
+                badge(presetSourceLabel(item), 'plain'),
+                h('span', {}, tf('{n} 个文件', { n: full(item.fileCount) }))),
+              button(t('预览'), { kind: 'small ghost', onclick: () => void previewPresetSkillDialog(item) })))
+        })))
+      }
+
+      const searchBar = h('div', { class: 'preset-picker-bar' },
+        searchBox(t('搜索预置 Skill（名称、ID、简介）'), (value) => { query = value; drawList() }))
+      drawCats()
+      drawDist()
+      drawList()
+      updateBtn()
+      return {
+        body: [
+          h('p', { class: 'muted' }, t('精选官方开源办公 IM 联动（飞书/钉钉/企业微信）及 skills.sh 高星开源岗位 Skill，导入后可按场景包、全员或员工自选分发；已有同名 Skill 不会被覆盖。')),
+          searchBar,
+          catsHost,
+          listHost,
+          field(t('导入后的下发方式'), distHost),
+        ],
+        actions: [button(t('取消'), { onclick: () => close() }), importBtn],
+      }
+    },
+  })
 }
 
 export async function renderDetail(ctx, rawId) {

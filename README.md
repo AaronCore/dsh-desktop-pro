@@ -35,7 +35,7 @@
 | **入口与品牌** | 内嵌原生「企业工作台」，支持自定义组织名称、应用品牌名、工作台入口名与 Logo 并热同步 | 默认「桌面设置」入口，个人开箱即用 |
 | **接入方式** | 飞书 / 钉钉 / 企业微信 / OIDC SSO 登录，或下发签名 `managed.json` 离线接入 | 安装后填入自己的 API Key 即可使用 |
 | **模型与 MCP** | 服务端模型库与远程 Streamable HTTP MCP 代理，真实密钥不出服务端，端侧持单设备密钥 | 使用个人 API Key 与本地/自定义 MCP |
-| **Skill 与插件** | 16 套部门场景包模板 + 离线内置 Word/Excel/PPT/PDF 安全核心包 + 公司插件市场与 24h 短期令牌 | 内置 [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro) 与精选插件订阅 |
+| **Skill 与插件** | 19 套部门与办公 IM 场景包模板 + 70 个开源预置 Skill + 离线内置 Word/Excel/PPT/PDF 核心包 + 公司插件市场与 24h 短期令牌 | 内置 [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro) 与精选插件订阅 |
 | **额度与审计** | 模型 + MCP 统一四级周期额度、超限降级、财务 CSV 对账、工具禁用拦截与防篡改链式审计 | 无服务端额度与集中审计 |
 | **数据隔离** | 独立企业数据目录，受组织「个人模式策略」控制，不读写个人 `~/.dsh` | 使用个人 `~/.dsh` 或客户端独立目录 |
 
@@ -75,20 +75,24 @@ flowchart LR
 
 ![控制台品牌与个性化实时侧边栏预览](docs/images/console-branding.png)
 
-### 2. 场景包治理、16 套部门预置模板与内置办公核心包
+### 2. 场景包治理、19 套场景模板、70 个开源预置 Skill 与内置办公核心包
 
-- **场景包全生命周期治理**：支持将模型、MCP、插件订阅、Skill 与工具策略打包为「场景包」，按全员、部门（递归继承子部门）或个人合并下发；支持版本回滚、软归档与恢复（保留历史审计关联）、`baseVersion` 乐观锁防并发覆盖及未保存草稿暂存。在线设备几秒内应用配置修订（`rN`），断网时在宽限期内平滑兜底。
-- **16 套中国内地部门预置场景包模板**（`#/profiles/templates`）：开箱内置 4 大类共 **16 套**标准中文部门与岗位模板，支持按部门名称关键词自动匹配组织目录树（自动去重避免父子部门重复绑定），并依据模型标签（`reasoning` / `code` / `long` / `vision` / `fast`）自动选配默认模型，一键完成全公司初始化：
-  - **全员通用（1 套）**：全员基础包（工作汇报、会议纪要，不限制工具）。
-  - **职能部门（5 套）**：行政办公（公文与红头文件、会务差旅）、人力资源（招聘、劳动合同与社保合规）、财务会计（经营分析、报销与数电发票）、法务合规（合同审查、合规初审）、采购供应链（询比价与招投标）。
-  - **业务部门（4 套）**：销售商务（拜访、方案报价与异议处理）、市场品牌（新媒体与《广告法》自检）、客户服务（工单与投诉回复）、运营增长（大促与活动复盘）。
-  - **产品与技术（6 套）**：产品经理（PRD 与竞品分析）、设计创意（设计规范与走查）、研发工程（代码评审与技术方案）、测试质量（用例与缺陷规范）、运维与 IT 支持（故障复盘与等保 2.0 基线）、数据分析（SQL 口径与数据脱敏）。
+- **场景包全生命周期与 Skill 库单源互通**：支持将模型、MCP、插件订阅、Skill 与工具策略打包为「场景包」，按全员、部门（递归继承子部门）或个人合并下发；场景包通过 `spec.skillLibrary` 直接引用「Skill 库」条目，在「Skill 库」更新任意 Skill 后，所有引用它的场景包自动同步生效，已有内嵌 Skill 也可一键「转入 Skill 库」。支持版本回滚、软归档与恢复、`baseVersion` 乐观锁防并发覆盖及未保存草稿暂存，在线设备几秒内应用配置修订（`rN`），断网时在宽限期内平滑兜底。
+- **19 套预置场景包模板**（`#/profiles/templates`）：开箱内置 5 大类共 **19 套**标准中文部门、岗位与办公 IM 模板，支持按部门名称关键词自动匹配组织目录树（自动去重避免父子部门重复绑定），并依据模型标签（`reasoning` / `code` / `long` / `vision` / `fast`）自动选配默认模型，创建时自动将缺失的预置 Skill 写入「Skill 库」并建立引用（永不覆盖库中已有同名自定义版本）：
+  - **全员通用（1 套）**：全员基础包（项目状态汇报、跨源信息综合、企业内部沟通与中文去 AI 味润色，不限制工具）。
+  - **办公 IM 联动（3 套）**：飞书（官方 `larksuite/cli`，MIT，11 个技能）、钉钉（官方 `DingTalk-Real-AI/dingtalk-workspace-cli / dws`，Apache-2.0，9 个技能）、企业微信（官方 `WecomTeam/wecom-cli`，MIT，9 个技能）；默认不自动勾选，若同时存在禁用终端命令行的受控部门包，控制台实时提示权限并集冲突。
+  - **职能部门（5 套）**：行政办公（国标公文排版与制度流程文档）、人力资源（招聘管线、结构化面试与绩效评估）、财务会计（三大报表、预算差异与账目核对）、法务合规（合同红线审查、NDA 初审与合规检查）、采购供应链（供应商评审与供应链风险矩阵）。
+  - **业务部门（4 套）**：销售商务（拜访准备与异议应答）、市场品牌（转化文案、内容策略与 SEO 审计）、客户服务（工单分级路由与共情回复）、运营增长（产品上线攻略、A/B 测试与流程优化）。
+  - **产品与技术（6 套）**：产品经理（PRD 与 Mermaid 图）、设计创意（UI/UX Pro Max 与前端视觉设计）、研发工程（PR 评审、系统化调试、OWASP 安全加固与架构图）、测试质量（官方 Playwright CLI、Web 测试与 TDD）、运维与 IT 支持（运维手册 SOP 与故障应急复盘）、数据分析（数据分析简报与 SQL 调优）。
+- **70 个纯开源预置 Skill 库**：精选飞书/钉钉/企业微信官方开源套件与 `skills.sh` 规范上游仓库（`anthropics/skills`、`anthropics/knowledge-work-plugins`、`op7418/Humanizer-zh`、`chinese-official-writing-skill`、`coreyhaines31/marketingskills`、`ui-ux-pro-max`、`obra/superpowers`、`security-and-hardening`、`microsoft/playwright-cli`、`sql-optimization`、`mermaid-diagrams` 等），全部采用 **MIT / Apache-2.0** 协议、锁定上游 40 位 commit 并随服务端镜像离线分发（含 SHA-256 校验）。可在「Skill 库 → 从预置库导入」中按分类筛选、中英文检索、在线预览 `SKILL.md` 并一键导入（可选按场景包 / 全员 / 员工自选下发）。
 - **三级岗位工具安全策略**：模板与自定义场景包均可按岗位精准收紧端侧执行边界——**不限制工具（`standard`）**、**办公安全（`office`：禁用命令行与终端，保留代码执行用于生成文档）**、**严格管控（`strict`：禁用命令行、终端与代码执行，仅保留阅读、写作与检索）**。
-- **内置办公安全核心包（`console-v1.3.0`）**：管理服务端随镜像内置 Anthropic 官方 **Word（`docx`）、Excel（`xlsx`）、PowerPoint（`pptx`）、PDF（`pdf`）** 四大办公文档 Skill（锁定上游提交并附带 Apache-2.0 许可证与 SHA-256 清单）。纯内网部署不依赖 GitHub，升级不会静默拉取；控制台 Skill 库可识别「未安装 / 已安装 / 同名自定义」状态并一键事务级启用缺失项，永不覆盖企业自有同名 Skill，且支持同修订内容复用与 gzip 压缩下发。
+- **内置办公安全核心包（`console-v1.3.0`）**：管理服务端随镜像内置 Anthropic 官方 **Word（`docx`）、Excel（`xlsx`）、PowerPoint（`pptx`）、PDF（`pdf`）** 四大办公文档 Skill（锁定上游提交并附带 Apache-2.0 许可证与 SHA-256 清单）。纯内网部署不依赖 GitHub，升级不会静默改写已安装内容；控制台 Skill 库可识别「未启用 / 已启用 / 同名自定义」状态并一键事务级启用缺失项，且支持同修订内容复用与 gzip 压缩下发。
 
-![16 套中国内地部门预置场景包模板](docs/images/console-templates.png)
+![19 套企业部门与办公 IM 预置场景包模板](docs/images/console-templates.png)
 
 ![公司 Skill 库与内置办公安全核心包](docs/images/console-skills.png)
+
+![从开源预置库检索预览并一键导入 Skill](docs/images/console-preset-skills.png)
 
 ### 3. 模型库、远程 MCP 服务端代理与统一额度管控
 
@@ -141,7 +145,7 @@ docker pull ghcr.io/bruc3van/dsh-desktop-pro-server:latest
 
 ### 独立版本与交付状态
 
-- **管理控制台与服务端（`console-v1.4.0`）**：采用独立版本号（`console-v*`）与容器镜像发布。`console-v1.3.0` 已交付内置 Anthropic 官方 Word/Excel/PPT/PDF 办公安全核心包、`console-v1.2.0` 交付场景包软归档/乐观锁与组织个人模式策略、`console-v1.1.0` 交付远程 MCP 服务端代理与统一额度；`console-v1.4.0` 新增 **16 套中国部门预置场景包模板** 与 **客户端品牌白标配置**。详见[控制台更新日志](apps/console/CHANGELOG.md)。
+- **管理控制台与服务端（`console-v1.5.0`）**：采用独立版本号（`console-v*`）与容器镜像发布。`console-v1.5.0` 交付 **场景包与 Skill 库单源互通、19 套含飞书/钉钉/企微官方 CLI 套件的场景模板、70 个纯开源预置 Skill 库、内网 npm 镜像与 `.tgz` 插件托管，以及 OIDC 声明与 MCP 代理身份头透传**；`console-v1.4.0` 新增部门预置场景包模板与品牌白标、`console-v1.3.0` 交付内置 Word/Excel/PPT/PDF 核心包、`console-v1.2.0` 交付软归档与乐观锁、`console-v1.1.0` 交付远程 MCP 代理与统一额度。详见[控制台更新日志](apps/console/CHANGELOG.md)。
 - **桌面客户端（`v0.9.0`）**：`v0.8.2` 支持企业文件 / 服务端双模式（协议 v3，含托管 MCP 与公司 Skill 自选安装）、全新对齐官方规范的界面与内置 `DSH Market Pro`；`v0.9.0` 新增原生 **「企业工作台」** 与 **组织品牌白标实时热同步**。详见[客户端更新日志](CHANGELOG.md)。
 - **后续方向**：更细粒度的审计筛选与导出；员工自研 Skill 提交至公司 Skill 库审核上架流程。详见[路线图](docs/roadmap.md)。
 
@@ -185,9 +189,17 @@ docker pull ghcr.io/bruc3van/dsh-desktop-pro-server:latest
 
 - **Q：个人用户能用吗？** 可以。没有企业配置时就是完整的个人桌面端，无需任何服务器。
 - **Q：企业模式会读取或改动我的个人数据吗？** 不会。企业模式使用独立数据目录，不读写个人 `~/.dsh`；在组织策略允许时切回个人模式，原有会话与插件仍完整保留。
-- **Q：纯内网环境可以使用内置的 Word / Excel / PPT / PDF Skill 吗？** 可以。`console-v1.3.0` 已将这四个官方 Skill 随服务端镜像离线打包，启用过程完全不访问外网或 GitHub。
+- **Q：纯内网环境可以使用内置与预置的开源 Skill 吗？** 可以。管理服务端已将 4 个 Anthropic 官方办公 Skill（Word / Excel / PPT / PDF）以及 70 个官方 IM（飞书 / 钉钉 / 企业微信）与 `skills.sh` 精选开源 Skill（共 74 个，全部 MIT / Apache-2.0 协议并附带 SHA-256 清单）随服务端镜像离线打包，启用与导入过程完全不访问外网或 GitHub。
 - **Q：这是浏览器套壳吗？** 窗口加载官方 Web UI，同时由客户端负责内置运行时管理、原生企业工作台注入、托盘、通知、权限边界、SHA-256 更新与企业配置校验，不维护分叉产品界面。
 - **Q：有商业版授权或企业定制需求怎么联系？** 如需商业授权、私有化部署支持、身份源/网关对接或企业专属功能定制，欢迎发邮件联系：[brucevan@foxmail.com](mailto:brucevan@foxmail.com)。
+
+### 交流群与联系
+
+欢迎微信扫码加入 **DSH 专业版交流群**，交流企业私有化部署、场景包配置、办公 IM 联动与使用反馈：
+
+<img src="docs/images/wechat-group-qr.jpg" alt="DSH 专业版微信交流群" width="240" />
+
+> 微信群二维码 7 天内有效（12 月 16 日前）；如已过期，欢迎提交 Issue 或发送邮件至 [brucevan@foxmail.com](mailto:brucevan@foxmail.com) 获取最新入群二维码。
 
 ### 相关项目与许可证
 

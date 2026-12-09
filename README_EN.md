@@ -35,7 +35,7 @@ The client renders the official Web UI and bundles a pinned version of the offic
 | **Workspace & Branding** | Native in-client **Enterprise Workbench** plus custom org name, app brand title, workbench nav label, and live-synced logo | Default **Desktop Settings** panel, ready out of the box |
 | **Onboarding & Auth** | Feishu (Lark), DingTalk, WeCom directory sync & SSO, any OIDC provider, or signed `managed.json` file mode | Enter your own API key after install |
 | **Models & MCP** | Server-side Model Library & remote Streamable HTTP MCP proxy; upstream keys never leave the server; per-device keys on clients | Your own API key and local/custom MCP servers |
-| **Skills & Plugins** | 16 mainland-China department scene-pack templates + offline bundled Word/Excel/PPT/PDF safe office core + company plugin market with 24h rotating tokens | Bundled [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro) and curated plugin index |
+| **Skills & Plugins** | 19 department & office IM scene-pack templates + 70 curated open-source preset skills + offline bundled Word/Excel/PPT/PDF safe office core + company plugin market with 24h rotating tokens | Bundled [DSH Market Pro](https://github.com/bruc3van/dsh-market-pro) and curated plugin index |
 | **Quotas & Audit** | Unified 4-tier periodic quotas across LLMs and MCPs, auto-downgrade on limit, finance CSV export, tool-denial reporting, and tamper-evident audit chain | No server quotas or central audit |
 | **Data Isolation** | Dedicated organisation data directory governed by org-wide Personal Mode Policy; personal `~/.dsh` is never touched | Personal `~/.dsh` or isolated client data directory |
 
@@ -75,20 +75,24 @@ flowchart LR
 
 ![Console Branding & Personalization with live sidebar preview](docs/images/console-branding.png)
 
-### 2. Scene Packs, 16 Department Templates & Bundled Safe Office Core
+### 2. Scene Packs, 19 Templates, 70 Open-Source Preset Skills & Safe Office Core
 
-- **Profile Governance & Collaboration**: Bundle models, MCP servers, plugin subscriptions, skills, and tool policies into **Profiles (Scene Packs)** assigned to everyone, departments (inheriting sub-departments), or individuals. Supports version rollback, soft archiving/restoration with preserved audit links, `baseVersion` optimistic locking against concurrent overwrites, and local draft saving. Online devices apply revisions (`rN`) within seconds, while offline devices operate safely within a configurable grace period.
-- **16 Preset Mainland-China Department Templates** (`#/profiles/templates`): Ships with **16 ready-to-use templates** across 4 categories, supporting automatic department-tree matching by keyword (deduplicating nested parent/child assignments) and tag-based default model selection (`reasoning`, `code`, `long`, `vision`, `fast`):
-  - **All-Staff Baseline (1)**: General work reporting & meeting minutes (`standard` policy).
-  - **Function Departments (5)**: Admin & official documents, HR & labor compliance, Finance & e-invoicing, Legal & contract review, Procurement & supply chain.
-  - **Business Departments (4)**: Sales & proposals, Marketing & ad-law self-check, Customer service, Growth & operations.
-  - **Product & Tech (6)**: Product (PRD), Design & UI/UX, Engineering (code review & tech design), QA & test cases, IT Ops & security baselines, Data & SQL analytics.
+- **Profile Governance & Single-Source Skill Library Linkage**: Bundle models, MCP servers, plugin subscriptions, skills, and tool policies into **Profiles (Scene Packs)** assigned to everyone, departments (inheriting sub-departments), or individuals. Profiles reference Skill Library entries via `spec.skillLibrary`, so updating a skill in the library automatically propagates to every linked profile—and legacy inline skills can be promoted to the Skill Library in one click. Supports version rollback, soft archiving/restoration, `baseVersion` optimistic locking, local draft saving, and graceful offline operation.
+- **19 Preset Department & Office IM Templates** (`#/profiles/templates`): Ships with **19 ready-to-use templates** across 5 categories, supporting automatic department-tree matching by keyword (deduplicating nested parent/child assignments) and tag-based default model selection (`reasoning`, `code`, `long`, `vision`, `fast`), automatically seeding missing preset skills on creation without overwriting custom same-name entries:
+  - **All-Staff Baseline (1)**: Project status reports, knowledge synthesis, internal communications, and natural Chinese polishing (`standard` policy).
+  - **Office IM Integrations (3)**: Official open-source CLI suites for Feishu (`larksuite/cli`, MIT, 11 skills), DingTalk (`DingTalk-Real-AI/dingtalk-workspace-cli / dws`, Apache-2.0, 9 skills), and WeCom (`WecomTeam/wecom-cli`, MIT, 9 skills); unchecked by default, with live warnings if combined with `office`/`strict` shell-restricting department policies.
+  - **Function Departments (5)**: Admin & official documents (GB/T 9704 + SOPs), HR (recruiting, interviews, performance reviews), Finance (statements, variance analysis, account reconciliation), Legal (contract review, NDA triage, compliance checks), Procurement (vendor SLA & supply-chain risk assessment).
+  - **Business Departments (4)**: Sales (call prep & objection handling), Marketing (copywriting, content strategy, SEO audits), Customer service (ticket triage & empathetic replies), Operations (product launches, A/B testing, process optimization).
+  - **Product & Tech (6)**: Product (PRD & Mermaid diagrams), Design (UI/UX Pro Max & Frontend Design), Engineering (PR code review, systematic debugging, OWASP hardening, Mermaid), QA (official `playwright-cli`, webapp testing, TDD), IT Ops (SOP runbooks & incident response), Data (data analysis & SQL optimization).
+- **70 Curated Open-Source Preset Skills**: Verified snapshots from official Feishu/DingTalk/WeCom CLI repositories and top `skills.sh` canonical GitHub repos (`anthropics/skills`, `anthropics/knowledge-work-plugins`, `op7418/Humanizer-zh`, `chinese-official-writing-skill`, `coreyhaines31/marketingskills`, `ui-ux-pro-max`, `obra/superpowers`, `security-and-hardening`, `microsoft/playwright-cli`, `sql-optimization`, `mermaid-diagrams`). Every skill carries an **MIT or Apache-2.0** license verbatim from a pinned 40-char commit with SHA-256 integrity checks, shipped offline for air-gapped intranets. IT can browse, search in EN/ZH, preview `SKILL.md`, and import into the Skill Library with chosen distribution (`profile`, `everyone`, or `optional`).
 - **Three-Tier Tool Security Policies**: Enforce workstation boundaries per role—**Standard** (unrestricted), **Office Safe** (blocks shell & terminal tools while keeping `run_code` to generate Word/Excel/PPT files), and **Strict** (blocks shell, terminal, and `run_code`, leaving only reading, writing, and search).
-- **Bundled Safe Office Core (`console-v1.3.0`)**: The management server image bundles Anthropic's official **Word (`docx`), Excel (`xlsx`), PowerPoint (`pptx`), and PDF (`pdf`)** skills pinned to a verified upstream commit with Apache-2.0 licenses and a SHA-256 manifest. Air-gapped intranet deployments never depend on GitHub or pull silent updates; IT can inspect status (`missing` / `installed` / `customized`) and transactionally seed missing skills without overwriting custom skills of the same name, while large desired-state payloads reuse unchanged content and stream with gzip compression.
+- **Bundled Safe Office Core (`console-v1.3.0`)**: The management server image also bundles Anthropic's official **Word (`docx`), Excel (`xlsx`), PowerPoint (`pptx`), and PDF (`pdf`)** skills pinned to an upstream commit with Apache-2.0 licenses and a SHA-256 manifest, seeding missing items transactionally without overwriting custom skills.
 
-![16 preset mainland-China department scene-pack templates](docs/images/console-templates.png)
+![19 preset enterprise department and office IM scene-pack templates](docs/images/console-templates.png)
 
-![Company Skill Library with bundled Safe Office Core](docs/images/console-skills.png)
+![Company Skill Library with bundled Safe Office Core and preset skills](docs/images/console-skills.png)
+
+![Browse, preview, and import from the curated open-source preset skill catalog](docs/images/console-preset-skills.png)
 
 ### 3. Model Library, Remote MCP Server Proxy & Unified Quotas
 
@@ -141,7 +145,7 @@ docker pull ghcr.io/bruc3van/dsh-desktop-pro-server:latest
 
 ### Release Status & Roadmap
 
-- **Management Console & Server (`console-v1.4.0`)**: Independently versioned (`console-v*`) and shipped as container images. `console-v1.3.0` delivered the bundled Anthropic Word/Excel/PPT/PDF Safe Office Core; `console-v1.2.0` added profile archiving, optimistic locking, and org Personal Mode Policy; `console-v1.1.0` shipped the remote MCP server proxy and unified quotas. `console-v1.4.0` adds the **16 mainland-China department scene-pack templates** and **client white-label branding**. See the [Console CHANGELOG](apps/console/CHANGELOG.md) (in Chinese).
+- **Management Console & Server (`console-v1.5.0`)**: Independently versioned (`console-v*`) and shipped as container images. `console-v1.5.0` delivers **single-source Scene Pack ↔ Skill Library linkage, 19 templates with official Feishu/DingTalk/WeCom CLI suites, 70 curated open-source preset skills, intranet npm mirrors & hosted `.tgz` plugins, and OIDC claim-to-MCP header forwarding** (building on `console-v1.4.0` branding, `console-v1.3.0` Safe Office Core, `console-v1.2.0` soft archiving/locking, and `console-v1.1.0` MCP server proxy & unified quotas). See the [Console CHANGELOG](apps/console/CHANGELOG.md) (in Chinese).
 - **Desktop Client (`v0.9.0`)**: `v0.8.2` supports file/server enterprise modes (protocol v3 with managed MCP and opt-in company skills), self-service org join, a refreshed UI aligned with official design tokens, and bundled `DSH Market Pro`. `v0.9.0` adds the native **Enterprise Workbench** and **live organization branding hot-sync**. See [CHANGELOG.md](CHANGELOG.md).
 - **Next Up**: Finer audit filtering/export and employee-submitted skills reviewed into the company library. See the [Roadmap](docs/roadmap.md) (in Chinese).
 
@@ -185,9 +189,17 @@ Grab the installer for your OS from [GitHub Releases](https://github.com/bruc3va
 
 - **Q: Can individuals use it without a server?** Yes. Without an organisation config it works as a standalone personal desktop client.
 - **Q: Does organisation mode touch my personal `~/.dsh` data?** No. Organisation mode uses a separate data directory; if your org allows switching back to personal mode, your sessions and plugins remain intact.
-- **Q: Can the bundled Word/Excel/PPT/PDF skills be used in air-gapped intranets?** Yes. Starting in `console-v1.3.0`, those four official skills are vendored directly inside the server image and seed offline without reaching GitHub.
+- **Q: Can the bundled Office Core and preset open-source skills be used in air-gapped intranets?** Yes. The management server image bundles all 4 official Anthropic Office skills (`docx`, `xlsx`, `pptx`, `pdf`) and 70 curated open-source skills from official Feishu/DingTalk/WeCom CLI repos and `skills.sh` canonical repos (74 skills total, MIT / Apache-2.0, SHA-256 verified) offline inside the image, requiring zero Internet or GitHub access when enabling or importing.
 - **Q: Is this just a browser wrapper?** No. While the window renders the official Web UI, the client handles runtime lifecycle, native Enterprise Workbench injection, tray/notifications, permission boundaries, SHA-256 updates, and organisation config verification without forking the core UI.
 - **Q: How do I inquire about commercial licensing or enterprise customization?** For commercial licensing, private deployment support, identity/gateway integration, or custom enterprise features, please email [brucevan@foxmail.com](mailto:brucevan@foxmail.com).
+
+### Community & Contact
+
+Scan the QR code in WeChat to join the **DSH Desktop Pro Community Group** for self-hosting tips, scene-pack setups, office IM integrations, and feedback:
+
+<img src="docs/images/wechat-group-qr.jpg" alt="DSH Desktop Pro WeChat Group" width="240" />
+
+> WeChat group QR codes are valid for 7 days (until Dec 16). If expired, please open a GitHub Issue or email [brucevan@foxmail.com](mailto:brucevan@foxmail.com) for a fresh invite.
 
 ### Related Projects & License
 

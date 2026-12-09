@@ -1,0 +1,2143 @@
+{
+  "schema": "dsh-desktop-pro/preset-skill-snapshot",
+  "version": 1,
+  "catalogVersion": "preset-skills-2+official-im+skills-sh",
+  "sources": {
+    "lark": {
+      "repo": "larksuite/cli",
+      "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    },
+    "dingtalk": {
+      "repo": "DingTalk-Real-AI/dingtalk-workspace-cli",
+      "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+      "license": "Apache-2.0",
+      "licensePath": "LICENSE",
+      "noticePath": "NOTICE"
+    },
+    "wecom": {
+      "repo": "WecomTeam/wecom-cli",
+      "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    },
+    "anthropicSkills": {
+      "repo": "anthropics/skills",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "license": "Apache-2.0"
+    },
+    "anthropicKwp": {
+      "repo": "anthropics/knowledge-work-plugins",
+      "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+      "license": "Apache-2.0",
+      "licensePath": "LICENSE",
+      "trimApacheTail": true
+    },
+    "humanizerZh": {
+      "repo": "op7418/Humanizer-zh",
+      "commit": "f4518a8eab97b8bfebc66a89d34320a89bef6930",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    },
+    "gongwen": {
+      "repo": "gongyu0918-debug/chinese-official-writing-skill",
+      "commit": "8fa676bdcf47283e164077a9c6ad040cbeb8c2ab",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    },
+    "marketing": {
+      "repo": "coreyhaines31/marketingskills",
+      "commit": "911ac974ec2f6891e99622f6fa4b5233fde86878",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    },
+    "uiUxProMax": {
+      "repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "commit": "9ea32acb021f2a8cc1389cc941f9219c75d16e8e",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    },
+    "superpowers": {
+      "repo": "obra/superpowers",
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    },
+    "addySkills": {
+      "repo": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    },
+    "playwrightCli": {
+      "repo": "microsoft/playwright-cli",
+      "commit": "57a222af808cdabefb76413a8f4f10f8562e4ca2",
+      "license": "Apache-2.0",
+      "licensePath": "LICENSE"
+    },
+    "awesomeCopilot": {
+      "repo": "github/awesome-copilot",
+      "commit": "a79765242d31b158ce279f11a88f7eb155a52aea",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    },
+    "softaworks": {
+      "repo": "softaworks/agent-toolkit",
+      "commit": "3027f20f3181758385a1bb8c022d4041dfb4de84",
+      "license": "MIT",
+      "licensePath": "LICENSE"
+    }
+  },
+  "skills": {
+    "lark-shared": {
+      "id": "lark-shared",
+      "title": "飞书 CLI 认证与通用规范",
+      "titleEn": "Feishu CLI Auth & Shared Rules",
+      "description": "飞书官方 lark-cli 认证、身份权限检查、高风险操作确认与通用参数规范",
+      "descriptionEn": "Authentication, permission checks, high-risk confirmation, and shared rules for official lark-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-shared",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-shared"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "9fa68bb1f3ce564602c6df6c303ea4d2759de02442772f332fe5041d65720a1f",
+        "references/lark-shared-config-init.md": "d995546300e59284e223e9be856ff5674056900b86c9ad022c4e9b2bf0f24563",
+        "references/lark-shared-high-risk-approval.md": "b8bbff0c71d376564f8d6ea640686b08645d6ff4c905aa03c79882b98bd6bf05",
+        "references/lark-shared-identity-and-permissions.md": "2fe31e2724f3858e12182cdac4600377f68db36468094c500daa59031a05a18c",
+        "references/lark-shared-output-contract.md": "8f47ada21810a83de272d1bef088ece187947c2cb0743ded7590d82d8c175699",
+        "references/lark-shared-update-notice.md": "6e1d08f7338721053087f8292c98302a947ee97358be71a60a7110a3b91e8d3a",
+        "references/lark-wiki-token-routing.md": "8109dd583c0ed2193621ff83f341a9c7b0af7cf711aff5e69f4790821b4355db"
+      }
+    },
+    "lark-im": {
+      "id": "lark-im",
+      "title": "飞书消息与交互卡片",
+      "titleEn": "Feishu IM & Interactive Cards",
+      "description": "飞书单聊/群聊消息收发、群历史记录读取、话题回复及交互式卡片构建与发送",
+      "descriptionEn": "Send/read Feishu chats, thread replies, and build interactive cards via lark-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-im",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-im"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "b880737bd5a6cfebf38a33493f3f37c492133d12e673016097a12a04dd7d2f9c",
+        "references/card/card-2.0-schema.md": "e552c0771bccbb0ab25477796b88f0fc478edbd98a151e08d9969e37f1a3aedb",
+        "references/card/components/button.md": "ec34429fd8d5ee8c352555448d0d6de7c0a83b690b3e7c378e87cde3141d4e63",
+        "references/card/components/chart.md": "7ff81baa364b101180e0aa174c433c66634dbceefc3c053a75e320c071a69f89",
+        "references/card/components/checker.md": "48ea8df7f02f185a8a5ce153f37bfa43cf9af90e2266943f1beea84ed24aa03f",
+        "references/card/components/collapsible_panel.md": "60f7b08e7886704a27798507cef25517db2abba353b244403645dec487f7987b",
+        "references/card/components/column_set.md": "41a4e2c51fcea8b9ebef1d527b151e181e4d17468a0840329024eab074d6b7a5",
+        "references/card/components/date_picker.md": "48e7db578409b58f2d353874cbf6dcd29362c3abf8bb707e7fe3e73706a7ab25",
+        "references/card/components/div.md": "f5c829ca2fb2bd46b84ac1092318af0868297d288b122ef5f21f74d256c4c081",
+        "references/card/components/form.md": "75b0cb13c24d93e5fdcb0612e47e93f4abd055d43075bd7d5e8d93384f5453e3",
+        "references/card/components/header.md": "8fb324931353027ce19e113a195b8d5f15f52121ba213c4f97a263a7ccb056df",
+        "references/card/components/hr.md": "533d80148ed84dcbd1dab9e34f4176e17478df1ce904049c46c9c06f8e1e0033",
+        "references/card/components/img.md": "d3405c0b07a91c1637c52bd3f247eabb0def4e6221acf07d6b366ee6e74d7c91",
+        "references/card/components/img_combination.md": "66880e918808f6ae4f5a346844fd5609efe8c607698fda8fa79224c87ce8e474",
+        "references/card/components/input.md": "c4b65daed6b6391adf7a722868cd246ecf4a713096709f37922d0be8213f328f",
+        "references/card/components/interactive_container.md": "272f1fca62df25356cdcce2344ac9da826fc74ca717376f812f4d233a1de7191",
+        "references/card/components/markdown.md": "4615f5286b8a62e64db58728cd5dcb5856872ae7d0f00c36027f87c4a792a2ae",
+        "references/card/components/multi_select_person.md": "d261891eb8eda155c113a83d1c33879baba49e6a442a0c97824869e09480cd36",
+        "references/card/components/multi_select_static.md": "964f75e14721525c810b5508723d047de93650568abeaf4c3296f6b39c988ee0",
+        "references/card/components/overflow.md": "2ad27bb06e35c9d9a3d33fddd8a6e5560bb099b68c100dc2630af349e65e4375",
+        "references/card/components/person.md": "17aead4bce1b83e5e0f1ece159c2ff47ebe0fe222a87f061cedafac90d18a4af",
+        "references/card/components/person_list.md": "0528626125daed765a535e2a781f3fef60521ec702086acf048f6aad97ad52c2",
+        "references/card/components/picker_datetime.md": "5d1e8bfae0d50eafd121edba767857701a3ba2afd5fbb12b7a6bcf97fd22f63b",
+        "references/card/components/picker_time.md": "80bc6d5d3393f45bbc76c51bc01177db8149be9f53c90a5c767087403029e5cd",
+        "references/card/components/recycling_container.md": "db843da1ce85abc4d0522ef90378e66f009dc155ae0ba9a416b3918b5c1071f5",
+        "references/card/components/select_img.md": "282c5dc24b5e9a1d9c3c3459c874836879501c3c5ac2470d48aa2b2f273365c5",
+        "references/card/components/select_person.md": "3ab2e169f8b997f7731412cc4637a3eec6c75e4fe38da45a095155870f4d90cf",
+        "references/card/components/select_static.md": "48f62d8efaeb05906f290e03cfe415b2b5e03ac4eeeebab592edf1a587d0596c",
+        "references/card/components/table.md": "c778e8797704d4ba7ead75df3de65bc84b63d8fc2f95f19c5a51f3eefad2249e",
+        "references/card/lark-im-card-create.md": "80685e023f57abf352a4442225de8ff7e1ff86276738b0d5ac35bc7932fbdfed",
+        "references/card/lark-im-card-style.md": "b4023a8c75766864766edd030cec5d27af2a452d281e905d75218fdc1637fb34",
+        "references/card/resource/colors.md": "fb69e337cf4bb48d95bedf2bb8e64c80955f55b78ef5cd5dc7a0f0abf838f885",
+        "references/card/resource/icons.md": "4a33658c22cd57c1e621667082e91ff049456c81acb2fae78d80fd1d5172740e",
+        "references/lark-im-card-action-reply.md": "10a924f677588658ec8ec538d3f79bf13e865693a4dec9c9afe4b0f8305d1812",
+        "references/lark-im-chat-create.md": "87634083bdc7cf4de62056090b962ac373ad6c37d4da412123ecc9587bbe1cdb",
+        "references/lark-im-chat-identity.md": "449708ed9be8b3b4657c685509e9b587c4f728f51b00bdeb08db20941a4135b1",
+        "references/lark-im-chat-list.md": "b541089bab48d511f577e5060a45b5362acf4c76fb3ba88b39e968f79095e55f",
+        "references/lark-im-chat-members-list.md": "940a6ab1d05af2b2faf0c56a85bf0070c9eb9979e52c7c0a6efe562cb54d1e2f",
+        "references/lark-im-chat-messages-list.md": "3a637e0e872c03760c73c5441a97e85b46e751a710b93b94148b33fe8fc5534f",
+        "references/lark-im-chat-search.md": "2950f3eec261b4410aa23dc64753cd348159988873c874f439bc0d56de8d6c00",
+        "references/lark-im-chat-update.md": "b804f6dc6b95db2b142e5256d96ef5dc9854473800a1472c1091c747822d25cb",
+        "references/lark-im-feed-group-list-item.md": "53cd63de8deacb5ffbef26e36de218acc78c60b0ce6e15577647b1869a736e4f",
+        "references/lark-im-feed-group-list.md": "733bf414d4915d040178a5392a13ee06adb7f619b7701afe76b0da5fb3a55f46",
+        "references/lark-im-feed-group-query-item.md": "a2081a85ecfdbd39910f8fb89f57728fca78fb5d4611952baad49e7252a2bc73",
+        "references/lark-im-feed-groups.md": "3cb078253a761cf5be1ac0e62139f7724374a984a180213da99bb22ddf1c4924",
+        "references/lark-im-feed-shortcut-create.md": "ac997c8e04da58b89b779c66af2f360442d27543b4a8354c6d5a421bdaed37f8",
+        "references/lark-im-feed-shortcut-list.md": "91fe63900b5b3337056f4551b4e17b0d339ff9d90cf874696368f5ca551f55eb",
+        "references/lark-im-feed-shortcut-remove.md": "5f7bef6f93f55cba1b71de6ca1e6e19550967152b6f4babde1a7af1bb3eb85c5",
+        "references/lark-im-flag-cancel.md": "6b6331f39061fc0afa3f1abdd07223202a67182b2cae0ae02f393a86a177d18f",
+        "references/lark-im-flag-create.md": "fac0e31dd9f0ab927899ed4a9295c60458968ec718b3d36a624a69d1f3821d1a",
+        "references/lark-im-flag-list.md": "c2f32524098af74db46ad181041cb9d0d2c6963da05a15b1c24b6a4ea3ce1a34",
+        "references/lark-im-message-enrichment.md": "72f5f6d585838789d02e057ed0a49f5c57f7d3d5f4776fbd2111b3cc5733ffe6",
+        "references/lark-im-message-read-status.md": "a13cb048adf8fe2ee89aae2d907c02f83b99b0762ff5e64f10c71a9ac18ff6ec",
+        "references/lark-im-messages-edit.md": "6d1bd0f9186ae9a91ca92ab1f25ead06f451f597377ab5a96e41c1125a30e82d",
+        "references/lark-im-messages-mget.md": "c48bbd731ab58d037adaff4886131b2d6c04e712db7daabc33dabf2ff2983e62",
+        "references/lark-im-messages-reply.md": "d9a17f506348feccf523646a039cbfe2532f8a45a2ea9854d9aae3eb8c223e84",
+        "references/lark-im-messages-resources-download.md": "409e1d9a166db0adffd8dafa1978b915c266405b5c5d5dc93ed03b778b1b83e1",
+        "references/lark-im-messages-search.md": "1ea9af6a3483a64afcb4c951ebf78421cb193c5f4e0f0dbf5b29f709a7217d86",
+        "references/lark-im-messages-send.md": "8f9bedb2e4b9f9fd016fd94bc57f0d82a3f66d2b167767b6f8fad10028e9cb11",
+        "references/lark-im-reactions.md": "8234d2335997e19123545ba22dce7e7aebba1d49b855e145b0adba1abb11bfa3",
+        "references/lark-im-threads-messages-list.md": "830c3642db3668e7bd6379ce26c1476d45cc47cdb15864130b84ff60e86aa3a2"
+      }
+    },
+    "lark-doc": {
+      "id": "lark-doc",
+      "title": "飞书云文档读写",
+      "titleEn": "Feishu Docs",
+      "description": "创建、读取、更新与管理飞书新版云文档（Docx），支持结构化块与权限操作",
+      "descriptionEn": "Create, read, update, and manage Feishu cloud documents via lark-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-doc",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-doc"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "2b9987a34ba27f29118055d28f8a8af0555e30d4cc33408455cefc2d23b594df",
+        "references/lark-doc-create.md": "318d9ea1ac2dece00a0bec3a622c47bbff911737de7d7780b4741c1d07afd20f",
+        "references/lark-doc-fetch.md": "0200e8231902b7c532bcec036ab83fb5b6f928f689ed16c0c906217613c92df6",
+        "references/lark-doc-history.md": "a67b4beaacef43626088f92de297fb37021cd1daf829763bbbcb419714854850",
+        "references/lark-doc-md.md": "74d062a4ac6d436141f4a90f87cbecd45d9f6d8b0d34f3e04077653175dc2e36",
+        "references/lark-doc-media-download.md": "246ef6cfdbd607683792f806e843189170ecbd94e5cfc8acd02cbe43030d5c33",
+        "references/lark-doc-media-insert.md": "715c0ffefbca373c2554f3e60ca907b0a28166469f9eecd124418faac9c1ddae",
+        "references/lark-doc-media-preview.md": "68eff43a4a1f1fcba852a80332b521ba2ce5041f051fba2d6ec25c246886e919",
+        "references/lark-doc-mindnote.md": "a239f58aa9d832623d79943a8f8268783da3c07bce1816060e2f01b0d1278e92",
+        "references/lark-doc-resource-cover.md": "3d453cc82978d7a4f8d8fad08e80783c209cf7ff7b1bbf3cb56c23f51aa4e457",
+        "references/lark-doc-script.md": "85f9d1ee4fb069557a80843dd0d642a68e5b2eaf8a0869267c6a01b5e948fe2c",
+        "references/lark-doc-update.md": "1325ceac3355401486cf46a7462cf083b4dada00e7c07e03c1084cea2c7f7c6d",
+        "references/lark-doc-whiteboard.md": "86dd68d27a50914c10af97abc040934ddee38521fb555a1d019ad9b4bb0286ff",
+        "references/lark-doc-xml-extended-blocks.md": "893faaf0a757cd43b9b2031b695982191e56c6469af1a47e1e90b5c1fd342110",
+        "references/lark-doc-xml.md": "111e58ffcd10f0d333bb02c2c9b97c8c3cec4f20b5fbd0cf5c30132880ced4a5"
+      }
+    },
+    "lark-base": {
+      "id": "lark-base",
+      "title": "飞书多维表格 (Bitable)",
+      "titleEn": "Feishu Bitable",
+      "description": "读写与管理飞书多维表格的数据表、字段视图、记录批处理与权限配置",
+      "descriptionEn": "Manage Feishu Bitable tables, fields, views, and batch records via lark-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-base",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-base"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "b97ce3d475650992a262c51934702a98ea4b5a4dae58af72b24cff0fbd45896f",
+        "references/lark-base-advanced-permission-and-role.md": "76b4ff473cbbb5c5ae286bd178cae51bf58f273a9e059781dfe9117139d1ded7",
+        "references/lark-base-app-block-data-config.md": "13b65987b18bea1c83fe5a93fa8c67ea1e28ccee2f6ea878d471c7214a9e24ac",
+        "references/lark-base-app.md": "25a47d04c4bc99c999c8bb8cafcecce553778875be8ca521f340f43bcafedf02",
+        "references/lark-base-dashboard-block-config.md": "51c794b0f1f17a0b0eeff1cc8b6b00d50d4d8193cf7ba286473ddbf622a33e96",
+        "references/lark-base-dashboard-block-get-data.md": "65d12eefdf4eb7cf7f8951d534e99caaa470f7b1e87b42a2ffae223919916e46",
+        "references/lark-base-dashboard.md": "ceb348101df71b5d5dfd033e8ade92f93c4ec87358fd4f2a261355bac67f5447",
+        "references/lark-base-data-query.md": "442dbf41ea48a29d2b7c899469f89145385f6c557591a1e730264a933ad977e5",
+        "references/lark-base-field-create.md": "a472873b297118b0fa60b97b2a2c1e248675bc6d9538cfbed63a09d3cf591614",
+        "references/lark-base-field-extension.md": "1ed2ada016343838941a875f54953ad6b42ec866e2efbe7bfff9703ab660648b",
+        "references/lark-base-field-formula.md": "81e362ad160d7105a2ac5bb3a02a10af7d97e8fc1ec5c8942b4ceedb56b010f8",
+        "references/lark-base-field-lookup.md": "fb60344361ea1ce7c31872cc3175598250dbed16bd66a8aeb594c8c9798b6430",
+        "references/lark-base-field-schema.md": "a2e97dd9b4c75de9d5d74d26af89e554cbe2291719e01f0f6d29cf47038f16b3",
+        "references/lark-base-field-update.md": "104d42ae44618b104c35b8431ade39d13ded56daeec3e029e53ae4e61ba0a9db",
+        "references/lark-base-filter-condition.md": "45425064c651a6b14c0926d66ce32a3666ab4f07bf44eec11684bcad30a64f77",
+        "references/lark-base-form-detail.md": "bb3a11ab1ed875f178c557bac976ecdc0bcb56079c9fd7ec1fe5eac4d3b2b68d",
+        "references/lark-base-form-questions-create.md": "caa246246c151a8434264bc09e443f7a9b3beb7faee38ec189e3b1ca0e6a9a68",
+        "references/lark-base-form-questions-update.md": "b04f43902567a867f6d6f4c569074ff4e51c17e2690c8ac3335154a550d7169e",
+        "references/lark-base-form-submit.md": "a9b1d7a3c3bc101be72791be72eae49adb1db8ed346b9687e9c03b2c242bd032",
+        "references/lark-base-record-history-list.md": "7444b7e89c01fa8158a8661fbfec37db577c4305fc2c934191e7c854805995f0",
+        "references/lark-base-record-query-and-analysis-sop.md": "8aca5ba83494d118f18b7b358787dc84eb49c5d67312f14976e582348a8be398",
+        "references/lark-base-role-config.md": "817d377e7e76cad31527797fa3b4d8adcb5ebbb8509353a3eeda0d99f4240619",
+        "references/lark-base-template-center.md": "2959b39aee0ec531c91b72ab8260fc626d5f60a175bf66227cdf6b3d6fbb80c8",
+        "references/lark-base-view-set-filter.md": "6fb818ee341e454dcf89e341c17a36a5bf906472141be053d49ef8de6d979c4d",
+        "references/lark-base-view.md": "295c43fd489637711143b141ee0ffec1ff3e0e5d767b3c62f38f2c1017a4d934",
+        "references/lark-base-workflow-schema.md": "e3c44da0d4160074c282445fb2498aa320fd109a72d253b873c987930f769068",
+        "references/lark-base-workflow.md": "2ab361882a3f82f66c73b5f1187372ab2ffbbc83c51ef5b9257b1b0773a9cf9c"
+      }
+    },
+    "lark-calendar": {
+      "id": "lark-calendar",
+      "title": "飞书日历与日程安排",
+      "titleEn": "Feishu Calendar",
+      "description": "查询忙闲、创建与管理飞书日历日程、邀请参会人及会议室联动",
+      "descriptionEn": "Check availability, schedule events, and manage meeting rooms in Feishu Calendar.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-calendar",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-calendar"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "d5d0ebd02b68d90e3bd8c1992a05696c3ad9900f4dcb2c86ff95edeac840355f",
+        "references/lark-calendar-create.md": "86e1cf5166f762fda597dabdfe3d6f65935bf16bb68bb8e2cbb3e780f9f1b2a7",
+        "references/lark-calendar-join-event.md": "229a2a5e7087636e5a06b0bcd58bf7b67f8bbf0f394262c42cb2cd152f7e0d05",
+        "references/lark-calendar-list-attendees.md": "f2c6ba350e789f52339f496ce971e871fe2b868bf9e27f4e48989d12d3b6c94b",
+        "references/lark-calendar-meeting-relation.md": "5cd73e12cacae08a36ea5006e03fb3c180900409461fdb1a7e29fa412f23b653",
+        "references/lark-calendar-meeting.md": "9165c5f921be313f15cfca640752544ff1980433d985d9a2b710cd6a1a587b77",
+        "references/lark-calendar-recurring.md": "ac9de57e36a4ce057facb62204e538201fbdcfacb6b49b24cb960a86953f3d5b",
+        "references/lark-calendar-room-find.md": "c1d560b8617324065b9a49885347508033a2fd8527e16d24100feab4598634c3",
+        "references/lark-calendar-rsvp.md": "2410fbd793ec0a49a88c8759c019087e551dbc3b3f525e473e988ddfec25a1d6",
+        "references/lark-calendar-schedule-clear-time.md": "3cb98752aea1970886347da95b0cae47fb41588ec8499b8d2f024bda0f4de81d",
+        "references/lark-calendar-schedule-fuzzy-time.md": "b5643b93a5ccbb109aed10b76df9f4b615fa2170bd4a3adfa254f36657262a2b",
+        "references/lark-calendar-schedule-meeting.md": "693937ba8c3fd433d8a57e9ce431127a1cd93d6e59b6209655d6f049f7772c06",
+        "references/lark-calendar-suggestion.md": "5861ab08517f110accca8a6473bb019bd4fca05bd883f25ffc17e8d45289a577",
+        "references/lark-calendar-transfer.md": "d84c4c7d1007a7a9708fc4ead84dee4f404f63cd0dd6f19e7d413fb8e111cc70",
+        "references/lark-calendar-update.md": "2e87b4bb1758570535cefafdc4539642af818e63a246f2a2bfef1e294adbb767"
+      }
+    },
+    "lark-meeting": {
+      "id": "lark-meeting",
+      "title": "飞书会议与妙记纪要",
+      "titleEn": "Feishu Meetings & Minutes",
+      "description": "管理飞书视频会议、获取会议详情、读取妙记转写记录与参会统计",
+      "descriptionEn": "Manage Feishu meetings and retrieve transcripts and minutes via lark-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-meeting",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-meeting"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "e30f86cd113e72b7a0f17b57ab00f16555e68d69f2210e4f27b1ec17a1c65b48",
+        "references/lark-minutes-apply-permission.md": "6eb0938e4cec84613c39dd7d99dc4884977590723f768eafd08239979143dc6f",
+        "references/lark-minutes-detail.md": "697bf38645b1230cc3be69078c700b0a9a8468c0827f070ace6835b07cf0f216",
+        "references/lark-minutes-download.md": "fd96f0a959952eaa98b7542a372856ef1f3d4b7ceac72cd8bfc0a3dbf15a8bb7",
+        "references/lark-minutes-search.md": "62c6850baf56bd5eb7ab989dbde557397fcd41fbb57955f46e0a409a5f0f8c64",
+        "references/lark-minutes-speaker-replace.md": "f287b130dac2670f060609f2033d87c5f14dc2bfee5f07550fd8f20f77fa7e35",
+        "references/lark-minutes-summary.md": "167e0c289ca190b620e5acb3d978097410c37f1286859bcd40a2efeb305d23b8",
+        "references/lark-minutes-todo.md": "33cd94d619d9020a2555bf2b757b95557d771dbd3d4b79dd9318cd622b5eb56f",
+        "references/lark-minutes-update.md": "3807f31c5c19b41c72d5e9c1ba1fb8bc11ccdf7e420792b5d3a3cde335cfe296",
+        "references/lark-minutes-upload.md": "a0cb6eb118bf2276c87576200e18846cf643d9ca3b266b9fbfe31084b16bffbf",
+        "references/lark-note-detail.md": "39dfb2632275668d39bea8565d207dbbbc70bed7cc6b8d041dbe981b7b10f78a",
+        "references/lark-note-transcript.md": "79084d7e8d721da230d86c0b8eb6515a61e30496745815769a6905fa998c5145",
+        "references/lark-vc-agent-meeting-end.md": "7621bcf2c93256832217b5610d115138594821982fb6a50bb0480692a0f3f57a",
+        "references/lark-vc-agent-meeting-invite.md": "456a572f12e364e344b1c8b3636c8adb9787e19d1d48a2fbe62105b8e66d094d",
+        "references/lark-vc-agent-meeting-join.md": "1271ac4eb047440156a5b9d580722b5bdb4d863876fa4271fc9a0a3392c6798c",
+        "references/lark-vc-agent-meeting-leave.md": "fc7d8feaadb5ca928e7f90006dbae44d167bb40792f6ab2cc864b6d69de68dc1",
+        "references/lark-vc-detail.md": "7802420fa01663d9a2e6a378242544662783a6b7800a8c765c443b3474a14d97",
+        "references/lark-vc-meeting-countdown.md": "947be4ff1384e687922265f81790008a114981c84317515769b01bea835b614a",
+        "references/lark-vc-meeting-events.md": "6f5e94e03dae08358855a1de289eeac4599b88be6ce26cc93f1833bc7d761528",
+        "references/lark-vc-meeting-list-active.md": "d05b82e0f76baf3db8ef54436784aaed6e056b517712a3275fd9b6647f5bf810",
+        "references/lark-vc-meeting-message-send.md": "0b98fe7fe5fdb8ef3258cfc06431eacc883c32aaf41d398c473e721a21ef9bc7",
+        "references/lark-vc-recording.md": "1ae3349d4d245a19e65b8c53a66f2e5648316d7eaf8d2a64595256ee729242ea",
+        "references/lark-vc-search.md": "11990dcdaa5c4cfe345fd3dd1b5874fbacc327bd1bd1dbc026cd9b2577189511",
+        "scenes/create-and-edit-minutes.md": "b586fed8eb80cca08147df0bddd36a1b9b5b5f47deca10cfb25318a2c3da8754",
+        "scenes/live-meeting-attend.md": "bff2dddd84911e8e19fe7b4e10b2015343e1d7b33cc307bc35788eb737205be4",
+        "scenes/live-meeting-interact.md": "09cfca2565ff7ea28f857dd2d4dc0addedc9eac32dc12b272c57ceb4933090e3",
+        "scenes/query-meeting-and-artifacts.md": "250a86fb41e0e00b0223566cb9b4243da88958a370b04da71ab4e5003bc9b676",
+        "scenes/query-minutes-and-artifacts.md": "d5fbda3ab0546bd951f2a5a6896bea9db874e3b47bfcd46a378d360e86f5ef15",
+        "scenes/query-note-and-artifacts.md": "76a6fdc080e27beea72865a34736ae2b0d61ad570479fec897cb59f167a009c0"
+      }
+    },
+    "lark-task": {
+      "id": "lark-task",
+      "title": "飞书任务与待办协作",
+      "titleEn": "Feishu Tasks",
+      "description": "创建、指派、评论和跟进飞书任务清单及任务完成状态同步",
+      "descriptionEn": "Create, assign, comment on, and track Feishu tasks and checklists.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-task",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-task"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "c1a9ae229594fea6e4a31e48ea498459c7b22e72b3932c59000375485b37d12d",
+        "references/lark-task-assign.md": "66beb456e99fb0ae4207c9a40c9b8a95445bca269c3cfc07085e2e32e07ba491",
+        "references/lark-task-comment.md": "4434a5cce5701e7242e421e6f7a3066ddc4d74f7da12f374fd25c0099016fc52",
+        "references/lark-task-complete.md": "cfe7273f00c7732d5a8123870aaf8af32dca5140aaab7e3c1484517970f7a32b",
+        "references/lark-task-create.md": "c7b0abc4ab4cdab5436b94a0a99df1e2e02cbd5f0487b0526e3580a708bff871",
+        "references/lark-task-followers.md": "1112cabbff318c9cfd08266beea6cb21ded59ce7995c1ca29d8a308f6d7cdd2e",
+        "references/lark-task-get-my-tasks.md": "d3bf5c522cacaf08234d51d530aa4fe3d57023790ea34709ee89cf3f44977228",
+        "references/lark-task-get-related-tasks.md": "fa522a484d396f44f554b140b05e17caccc1be13d05d1358ecfd3b057a99c5ae",
+        "references/lark-task-reminder.md": "d96019a9644997b8fe471ec739e036e88fa81e01e1702aee3c6399e27bb955d6",
+        "references/lark-task-reopen.md": "fd0761e79f980234154fdcedba3b5866dc7ad30e9b820fb74af6df8fe56384a9",
+        "references/lark-task-search.md": "2cfe61f0f53960dc81bcbfc7cd024cece921c0e5fb4fb6fd7574418a11ce4c8f",
+        "references/lark-task-sections.md": "ef7a01ec6e0d450be27508b77010ed9594a0fda6df869bb6e78c89f5cc2f5799",
+        "references/lark-task-set-ancestor.md": "8fb64a233987cc3f10f8369d2fd69a447daaf121305a8360047b022a2e8083f3",
+        "references/lark-task-tasklist-create.md": "a03cf8fc7425b4f10fff630e5493a685a0661d6b40bef62ce0611303b72a08ad",
+        "references/lark-task-tasklist-members.md": "7ca7b27deba01bd6ce163f0f389341b1c30719bd650a78d4ef56ced33b401741",
+        "references/lark-task-tasklist-search.md": "00196785cba11b462a42e0134c97b5f15e62be9514d82550370755d40d07111b",
+        "references/lark-task-tasklist-task-add.md": "5d0f0814971289f18c668532c0349148d9888aea4e61cf0621e3495b85fa967b",
+        "references/lark-task-update.md": "66e3bf0b93bae3a8501a4ad2dea9ceaab09a64800a8cc6297eea8a23b6acce2a",
+        "references/lark-task-upload-attachment.md": "1d528518d1ec251183999f0f3efd73d1c46ffcbb33bc45216e68eaa034471f5d"
+      }
+    },
+    "lark-approval": {
+      "id": "lark-approval",
+      "title": "飞书 OA 审批流程",
+      "titleEn": "Feishu Approvals",
+      "description": "查询飞书审批定义与审批实例、发起审批及查看审批进度与处理意见",
+      "descriptionEn": "Query approval definitions, initiate instances, and inspect approval status in Feishu.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-approval",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-approval"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "2ac464c970291bf38e9a5ce7e2fb013c13abaf03d736ad75f64dd93a635aa5f7",
+        "references/lark-approval-approvals-get.md": "c53ad1afc07adf43cac455dd43e431e523203af5fc6396e596f46f7faa98e1ec",
+        "references/lark-approval-approvals-search.md": "9bdd13c466a294049d87afa4f385a7aeda31ac4a968be36bc66d6bcf04004f92",
+        "references/lark-approval-initiate.md": "aaa1e15dc06dbc55010540318d1f004f0c3a965bab8dacca64394ef44ed735af",
+        "references/lark-approval-instance-form-control-parameters.md": "8367dcd3328f3a1acaaead392caf72b390cdd6c603f4840a2c6c15c25c23dbf6",
+        "references/lark-approval-instance-value-sourcing.md": "91c55c1fff12e33b02275549c9d6ab0e040e388782bd38a882cb0a901b699b10",
+        "references/lark-approval-instances-cancel.md": "0d14981f7dd09adbdd6de20a49159c1d81605fbd1ee0baced2745aa3f3d6ed6f",
+        "references/lark-approval-instances-cc.md": "39dffced4a0a474ac17a94de85d83ff02c316ecde7610d73edc0c07c45fe2f10",
+        "references/lark-approval-instances-get.md": "9a7f0a7a31c1212c23e82bfa2eb24a63e4956e7d04f7dcc1afc14c086bfe2221",
+        "references/lark-approval-instances-initiated.md": "71dee82fe85dfcf42fae77711336a7f0b6c0cc7587a43b49d514b5749b2efd1a",
+        "references/lark-approval-tasks-add-sign.md": "d08ad4c059c3e0074186992384ca6bdc500744063b875994f2788fe877d3daf2",
+        "references/lark-approval-tasks-approve.md": "47c94f80c365d263d832c03e621e8bce8aa6f41811ae6daf3ec200e6e4d5ad18",
+        "references/lark-approval-tasks-query.md": "105d6f98f21999d91870dca1adf570a607cd67706473bcba3766129185119d5f",
+        "references/lark-approval-tasks-reject.md": "6735b308e38f6183e6c21a731104fbddcf7ad48f7c546d3a3ff135ea27029ea7",
+        "references/lark-approval-tasks-remind.md": "a9df62baf89ad56e97198b7f7afa610c5e68c9219eb33a84c93d7c9319fc7229",
+        "references/lark-approval-tasks-rollback.md": "28d02aac5d4ad641624703ba42571892d4ea93d6d6d8f700fc30a24d166d6c34",
+        "references/lark-approval-tasks-transfer.md": "4c761de1edb1c1ff1ee15b2ed4ef1f708255bcaa84b02ccf4800e92ed9d566cb"
+      }
+    },
+    "lark-wiki": {
+      "id": "lark-wiki",
+      "title": "飞书知识库空间",
+      "titleEn": "Feishu Wiki",
+      "description": "检索、浏览与维护飞书 Wiki 知识库空间节点、文档挂载与成员权限",
+      "descriptionEn": "Browse and manage Feishu Wiki spaces, nodes, and member permissions.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-wiki",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-wiki"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "736cd467c6099df4f71398460417d0247ed54b50510c82ec18d82d02a128c684",
+        "references/lark-wiki-delete-space.md": "b50ad54c9d3ea49e887816dcb3f19018d5f8e90636eb6a0f9c1f3c72b2671ac4",
+        "references/lark-wiki-member-add.md": "8bd78edd8099a33337b2d18745ec9d37f0fb793f6fe3e58ff99751951cb254c6",
+        "references/lark-wiki-member-list.md": "3846bd529361983f167e14ba993de89a716263500703db7812624fdd99ecca14",
+        "references/lark-wiki-member-remove.md": "03249541afa9eab994f9775e7cccbdfb012643bc1e5b467aabd7395aa1012fc7",
+        "references/lark-wiki-move-to-drive.md": "8d43928b24ec5206220b5181ac107f0538a4b7606b434af8ca54000bc3ecff92",
+        "references/lark-wiki-move.md": "4bf29ef7d1349712920dc14050e00376cb2b0a06903e7d79b466bc6d6b0623fb",
+        "references/lark-wiki-node-copy.md": "d6c5de760b0f400e3ae04dff5b3cc11e2d40b7a5cac769695ee2cacb40f1771f",
+        "references/lark-wiki-node-create.md": "8ce3fd63718c36d1efad57089bcfa981dd447a026e0a970d8d5929f9d30ad65f",
+        "references/lark-wiki-node-delete.md": "316d3ab994ed3aac99d0f1ddc59dfe818c60638e3f30019f41105f4754dca2ab",
+        "references/lark-wiki-node-get.md": "74d3c17417c250bbb9fa5dc2b2d609430d49daecfc071afaaf617b5dedb3fb57",
+        "references/lark-wiki-node-list.md": "771cce93c4755916f92136e283d2b85d0e901a505e852c5e8c9d6f70787082d6",
+        "references/lark-wiki-space-create.md": "b936ab670f525e6e9433ee6b145ed2eafee296df2c3062abdc651000a88c86ad",
+        "references/lark-wiki-space-list.md": "d4921cfbfaba564217f214b6f87daf7e3ccbfda5b9759f73ab6a999c682913ae"
+      }
+    },
+    "lark-workflow-meeting-summary": {
+      "id": "lark-workflow-meeting-summary",
+      "title": "飞书会议纪要工作流",
+      "titleEn": "Feishu Meeting Summary Workflow",
+      "description": "串联飞书会议妙记、云文档生成与群消息通知的端到端会议纪要工作流",
+      "descriptionEn": "End-to-end Feishu workflow summarizing meetings into docs and notifying chats.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-workflow-meeting-summary",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-workflow-meeting-summary"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "2cc95a5db67b9cb73bc4d3f3d38f49b348e56f99cadca5cd998ed8c443f6e166"
+      }
+    },
+    "lark-workflow-standup-report": {
+      "id": "lark-workflow-standup-report",
+      "title": "飞书站会与周报工作流",
+      "titleEn": "Feishu Standup Report Workflow",
+      "description": "基于飞书任务、日程与消息自动汇总团队站会同步与周报的工作流",
+      "descriptionEn": "Automate Feishu standup and weekly reports from tasks, calendar, and messages.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "lark-official",
+      "license": "MIT",
+      "author": "larksuite",
+      "upstream": {
+        "label": "larksuite/cli",
+        "url": "https://github.com/larksuite/cli/tree/0a061e4c811dbb208b2aa0f8dba826fef1a05d6b/skills/lark-workflow-standup-report",
+        "commit": "0a061e4c811dbb208b2aa0f8dba826fef1a05d6b",
+        "path": "skills/lark-workflow-standup-report"
+      },
+      "files": {
+        "LICENSE.txt": "c969fc7e3af68e6bf40b0d8dd9c3dcc377eb685a2139535b203b39fdcad739ee",
+        "SKILL.md": "a283de746e65f97d7d25c3b9e351c2e5c16702be81c0f004d5be718c50994690"
+      }
+    },
+    "dingtalk-shared": {
+      "id": "dingtalk-shared",
+      "title": "钉钉 DWS 共享执行规范",
+      "titleEn": "DingTalk DWS Shared Contract",
+      "description": "钉钉官方 dingtalk-workspace-cli (dws) 全局执行契约、URL 预检与跨产品路由",
+      "descriptionEn": "Shared execution contract and routing guide for official DingTalk Workspace CLI (dws).",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "dingtalk-official",
+      "license": "Apache-2.0",
+      "author": "DingTalk-Real-AI",
+      "upstream": {
+        "label": "DingTalk-Real-AI/dingtalk-workspace-cli",
+        "url": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/94fe317f83faa57b74401513a6494c9b70e248f1/skills/multi/dingtalk-shared",
+        "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+        "path": "skills/multi/dingtalk-shared"
+      },
+      "files": {
+        "LICENSE.txt": "1d951e8ca1019e1ad6fc14b8450df1b7ba788b9f242002873ca79df70ee376fd",
+        "NOTICE.txt": "b7d8a7d7c3c61cb0d4d78fa422fb81028c76d0e7ff1a23b1be68f058a9920d80",
+        "SKILL.md": "7c3f6231072cd0e038b69a94b94957e99a1b1b82b961882413e08a1cf56336fb",
+        "references/capability-limits.md": "0594e6623cb807f1a2db3e5e16e3edfbcd4f7c5433f57aec543a87154d69c150",
+        "references/channel-login.md": "f2cbdeeb61960bc1a9e73030228be8c862b52429cade18627038ec347c607425",
+        "references/confirmation.md": "29b39a22acfad74cf67be411badae5dcfde47ebe0096362cb13462ed9cda7a87",
+        "references/error-codes.md": "613937e9c2985d26b4867ed1c9b7538cfdc5d457598e2e84fd8f74ce69fe8351",
+        "references/global-reference.md": "1df494e2d4bf8c3dd325f848e692d4362e967a4438cf284d1ea2b4161df4d319",
+        "references/intent-guide.md": "24070b1a6667e33eefa8c0d39e9306fb854d90a915c8204d0773f92d82f89ec5",
+        "references/recipes/conventions.md": "48c7cd727af3ede8051b4992a2974f62e6f145a7620a70b8a0c03950cdcc2c65",
+        "references/recipes/lite-catalog.md": "13a1eb6cdece8cad3d68b3bb2f284e70694a33701d493f2c33995c7652191c06",
+        "references/recipes/meta.md": "a8840d78e260a78c5601f0cfeee2b11c3b5f12b2f6740b42dd8c46597908cd8f",
+        "references/routing.md": "adc7dab2312667421d4c7e9e56427052ec6f9fb73ef361989d84423be1179d71",
+        "references/runtime-contract.md": "8f23a3c443bcae72316973941a69d1d5e5cb8d5b1f935b34cb78274c2e809c7c",
+        "references/schema-usage.md": "c4d36937ca2e43b2e370fa80e74980c94ba751fbff616cda53cc4d769fd8d7ab",
+        "references/url-patterns.md": "193459bb46ad03425fb82a56ba939c8f605de199744efb526512eb4a9d0f8025",
+        "references/workflow-routing.md": "8b8030ec3cee3f133a2bd1d47547341051f873aa9cbbb7b61ddf170ab3488fa5"
+      }
+    },
+    "dingtalk-chat": {
+      "id": "dingtalk-chat",
+      "title": "钉钉群聊与机器人消息",
+      "titleEn": "DingTalk Chat & Bot Messaging",
+      "description": "通过钉钉官方 dws CLI 创建群聊、管理群成员并向群内发送消息通知",
+      "descriptionEn": "Manage DingTalk group chats and send bot notifications via official dws CLI.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "dingtalk-official",
+      "license": "Apache-2.0",
+      "author": "DingTalk-Real-AI",
+      "upstream": {
+        "label": "DingTalk-Real-AI/dingtalk-workspace-cli",
+        "url": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/94fe317f83faa57b74401513a6494c9b70e248f1/skills/multi/dingtalk-chat",
+        "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+        "path": "skills/multi/dingtalk-chat"
+      },
+      "files": {
+        "LICENSE.txt": "1d951e8ca1019e1ad6fc14b8450df1b7ba788b9f242002873ca79df70ee376fd",
+        "NOTICE.txt": "b7d8a7d7c3c61cb0d4d78fa422fb81028c76d0e7ff1a23b1be68f058a9920d80",
+        "SKILL.md": "c5f082e83cfe7a11310472e7e344a1fac3adf49c8806c01d428b065cd39f4a91",
+        "references/01-messaging.md": "7f74dff93d3fd5ae6d5c4c1a9aedd9aa37c78c13a0543a06315e3ec0ec6021b7",
+        "references/card/a2ui.md": "f5271fde6736acaf968f0747824ff9c6be6a232c7359de650a9813c218114009",
+        "references/card/callback.md": "f8f8767b491bd1bfedbcdd190bc78ea46844cb66be9cf097d2c1105e9c4081ec",
+        "references/card/create.md": "bc28d02d25b4b8884b973579c3f4d9a2b5e116e5feae3b1d81b2b4feee5219ed",
+        "references/card/schema.md": "2024d9758ad2381f8b9d7e829bbf87e8d3051f38773faff9959f35876fcec6d2",
+        "references/card/update.md": "f8df3205de37c9fc19c95911c93a67c7f3b6fa638f16aa8318be193d9297337e",
+        "references/chat-emoji-list.md": "674349490531742052ebb49deab361e576ff354b727970872a82f58abff9562f",
+        "references/chat.md": "40a4a7b2620abdb47e9e472fe710fcd3f8a3546ffd8292db2746b6a4c660b4ea",
+        "references/chat/chat-bot.md": "e6ba3bde3c2ab3771907afea93e32bb5a658bdbb4e39d0093b997fc13fe318c7",
+        "references/chat/chat-conversation.md": "6474921d449613a4f0b4f120d0df9480d1aea81e6cbf6d96379e59c74010165c",
+        "references/chat/group-admin.md": "9cf80c305aae2d32d0d0099b25c206421df72bc87328549033ecb02f155896c7",
+        "references/chat/group-discovery.md": "25de61b151479aa4facd1be536fa715ce5e4c8d0381c6206fa7f536d9a066c78",
+        "references/chat/message-actions.md": "1e886617816a2cfb4efb685bb91fa0733843c46c5d47c62da00a9985f61040ef",
+        "references/chat/message-media.md": "454b891be43304ac8dfc007d89f78a7f58564c4b3d30485f6e7ff3c4bb82da81",
+        "references/chat/message-query.md": "b53c2e4bf3c73864b82e3ff12d688d246675b7258f0e61cc4644ac4ac183bf06",
+        "references/chat/thread.md": "171938ab2870f825752128a246a05983ebc280839ee894a933f350272670c97c",
+        "references/contracts.md": "efe14d6b788bd43455d526f5777e2742d348320cd6bce8a004aa2cd51c5aa623",
+        "references/intent-guide.md": "c7ec590fd1feb8bb1751e29ea4c74b169dffbdfc23104f1c3e1348572715a54d"
+      }
+    },
+    "dingtalk-doc": {
+      "id": "dingtalk-doc",
+      "title": "钉钉文档读写与协作",
+      "titleEn": "DingTalk Docs",
+      "description": "通过钉钉官方 dws CLI 创建、读取和更新钉钉在线文档",
+      "descriptionEn": "Create, read, and update DingTalk cloud docs via official dws CLI.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "dingtalk-official",
+      "license": "Apache-2.0",
+      "author": "DingTalk-Real-AI",
+      "upstream": {
+        "label": "DingTalk-Real-AI/dingtalk-workspace-cli",
+        "url": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/94fe317f83faa57b74401513a6494c9b70e248f1/skills/multi/dingtalk-doc",
+        "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+        "path": "skills/multi/dingtalk-doc"
+      },
+      "files": {
+        "LICENSE.txt": "1d951e8ca1019e1ad6fc14b8450df1b7ba788b9f242002873ca79df70ee376fd",
+        "NOTICE.txt": "b7d8a7d7c3c61cb0d4d78fa422fb81028c76d0e7ff1a23b1be68f058a9920d80",
+        "SKILL.md": "6fbbb5d3b65308da20f04a93ec6d2a578738c61b0e889b881779cca0151fcbdb",
+        "references/04-document.md": "8f147ce3a7747ad5e20d9d7a7518e5e445c4b85180c403ddc61f620646892b42",
+        "references/contracts.md": "2e28c895528a320d4deca6fe2b0ee0dfc561bb23ec3e267f02166fe0eaccfe6e",
+        "references/doc.md": "cc2b40bffdf5988becc360db8339aa553bda9424d9c9b16cc84738652b0a948b",
+        "references/doc/doc-block.md": "3a236e7893d2240efaf98b34acc07d5171160d7bf8f0f17b50bb10516a21ac88",
+        "references/doc/doc-comment.md": "6f7aa5f4532dd1db43df2b6459114cf2c2b32fabdd449b31f739e2fef4d4b652",
+        "references/doc/doc-create.md": "13f13960780e872d010b6dfb37a7683a0c3501dbe3ceeb7aa191c2388280b616",
+        "references/doc/doc-export.md": "d1c7264a0fe1cac0c892b7ee0598c9b00e0c76f15421dc470ab59a7243cafa88",
+        "references/doc/doc-import.md": "ec9e6ba9e6dc515064d9a9fb21415a4d3e2e63d9b51d52e58b453c57c1c29504",
+        "references/doc/doc-info.md": "d87180022385478715b048b33473deef50f4c7628e74ba08664a7ff48e8c7a2a",
+        "references/doc/doc-media.md": "5725f5aa9e839eed4670cd3e9c1257f1f0a1ea45b45769388f3646a0c6b3583b",
+        "references/doc/doc-read.md": "6a68151aaf6a7c43aad57a06fa5f301081ae51a8267766a4640a74e90a8aa69c",
+        "references/doc/doc-update.md": "3934521e678fe5deadf8634968ff583fe23cd97f097ddaa1c81f3f615a9d78b5",
+        "references/doc/format/doc-jsonml-cookbook.md": "74242b129373ce39d68530de136f896c64f97cb9d5761d089e8d67b8fa53b8ed",
+        "references/doc/format/doc-jsonml-schema.json": "7255957d8cdc31bbf37c8b9f1107c5c909901c3dd0abf9a22249bd9762016ada",
+        "references/doc/format/doc-jsonml-schema.md": "0970a3204dcd12a12110567fabb78eb77ff1f7363d14c7f1525e5508cc08b5ee",
+        "references/doc/style/doc-create-workflow.md": "33ea8a0adc9a1ee30a86071e8be9d0116539cb2b9b4204fbd531c9ac9db4cdf3",
+        "references/doc/style/doc-style-guideline.md": "58b6351783d7334226d5ec9d40e56fa28476f3d6a090d502fa03d3c971f06c43",
+        "references/doc/style/doc-update-workflow.md": "9372d589d7919d6ebf9505bc190bb48e80073c8fb81d4f5d74a8a47d479c2f00",
+        "references/intent-guide.md": "d3577bde4194a903266e8e3eddeed3c046385565777ba9dc38b7b7da84e554da"
+      }
+    },
+    "dingtalk-aitable": {
+      "id": "dingtalk-aitable",
+      "title": "钉钉 AI 表格 (多维表)",
+      "titleEn": "DingTalk AI Table",
+      "description": "操作钉钉 AI 表格数据表、字段与批量记录（含官方 dws CLI 契约）",
+      "descriptionEn": "Read and update DingTalk AI Tables, schemas, and records via official dws CLI.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "dingtalk-official",
+      "license": "Apache-2.0",
+      "author": "DingTalk-Real-AI",
+      "upstream": {
+        "label": "DingTalk-Real-AI/dingtalk-workspace-cli",
+        "url": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/94fe317f83faa57b74401513a6494c9b70e248f1/skills/multi/dingtalk-aitable",
+        "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+        "path": "skills/multi/dingtalk-aitable"
+      },
+      "files": {
+        "LICENSE.txt": "1d951e8ca1019e1ad6fc14b8450df1b7ba788b9f242002873ca79df70ee376fd",
+        "NOTICE.txt": "b7d8a7d7c3c61cb0d4d78fa422fb81028c76d0e7ff1a23b1be68f058a9920d80",
+        "SKILL.md": "771ea699afdcd103a4953f7c727f5ea4492c3ed9fc963600e812500412aa0325",
+        "references/06-data-analytics.md": "07d32cbe03bb90604cffe7973e953c1dde9e4df9b63f129f32b92fbf4a9f83e9",
+        "references/aitable-record-ops.md": "ef772aa84101f07f747e4ead154b3249932109eb5ac4265ea148ee2e0773c9d8",
+        "references/aitable-section.md": "330ee7872fd797b5f973c6112a0cc68bf22e4555a6ea1643b018233794364a6f",
+        "references/aitable.md": "b12b856943594be35f7c380b8b4a979c04ea7538e6831da6b66d03aec4f25816",
+        "references/aitable/aitable-advperm.md": "bf26ecfb49128e274ba33afa066105ef1a6cc20151f8ed0ed15aa80a7d24ebcb",
+        "references/aitable/aitable-api-key.md": "5426cac467a80ab8e4593ab3df468bbf6d455c4251af1adc5c560fb7fdc75ad5",
+        "references/aitable/aitable-attachment.md": "da7afe3ed3c022671af1726d05e0e74696a83920454d52546914feda59a06a1d",
+        "references/aitable/aitable-best-practices.md": "9ce0142131dc5bc4d3199bf806a682b14db74da706e3d86c96addf76a5ad4160",
+        "references/aitable/aitable-cell-value.md": "e1c52ed89748f175fbe61ff21f16edfa51b693f06fa3120e72d716141cd49f11",
+        "references/aitable/aitable-comment.md": "66cf4f3aa8d983f0e7060cc7b6ce0e6174d1b35edaeac4ce7d36ae358f1d78a2",
+        "references/aitable/aitable-dashboard-chart.md": "2dca521dce23a2df89f0af1afa220715d827233bc5d9e3db432eee2a3bc61ac7",
+        "references/aitable/aitable-data-analysis-sop.md": "ae3685efa61598459f8611e92151e602e2b07158b8ddf3607056accff96c4c92",
+        "references/aitable/aitable-datasource.md": "f7f1aab0af5217fddad3b856cc1bb141077194cca873c66e64c4fdb3b6acbbe5",
+        "references/aitable/aitable-error-recovery.md": "777304c9fec018dbee746f2bf6863f7cb8c4a879efcdb79343ce6f6b844e62d2",
+        "references/aitable/aitable-export-import.md": "0639bf7ec656894ffe6cf37fa1c97aee7d1db18bd8258f6066fbae08a3fd5310",
+        "references/aitable/aitable-field-properties.md": "fe3468f8eb8e96764eab13574a7a366e92ec8222afcebf633811b9a7b1fd55da",
+        "references/aitable/aitable-field.md": "cef564f70f3790f36f9263dae641cedb91acbe30f5d6ca34a428e219584d936e",
+        "references/aitable/aitable-filter-sort.md": "300f59a5847fc6f9427b03a3628aa21bff564f1c788ec18d1a806b84a236d881",
+        "references/aitable/aitable-form.md": "f8e1681be58f8a425c84947016816fd38c1b92a7a50f4015041f47eb5a460f66",
+        "references/aitable/aitable-formula-guide.md": "4793037f4cf0ef042e3267df1e5e6371042b10d8a750a82566f6e5394e3c6a5c",
+        "references/aitable/aitable-primary-doc.md": "de306fc90849af37c91a633070450bda3dde973b950f67b8ecd43dc8a18a3740",
+        "references/aitable/aitable-psql.md": "8492bce2f1dfde6248be55b52413fdb6e873969555b7acbf4d8bd90f3e924706",
+        "references/aitable/aitable-record-create.md": "274a6b32ea0b685076e98779e813051d80d7ad8bdd91fc5df98cda9de1ccbdaf",
+        "references/aitable/aitable-record-delete.md": "2eb097c11319919fc7987595c6d71146a2776930d817cf2ab67cddad5ac86c55",
+        "references/aitable/aitable-record-history.md": "42f06342f7894e686b7b40024a37f15b5ea17e4437ce1fc158e26830bf0ad2fd",
+        "references/aitable/aitable-record-name-key.md": "a6c333da9ff6b2475526dad1ebe58926d06d3f88a71b513f7ec7bde6a3408ac1",
+        "references/aitable/aitable-record-query.md": "87bbd8711ae18ad881d844386e27609c1ae3d81348c2b073821b70743a227c6e",
+        "references/aitable/aitable-record-share.md": "daa45e2a2b494c856eeb058b8de797aea7bb7b0f05d39306075ef213c8592546",
+        "references/aitable/aitable-record-stats.md": "0016fbb07da9be3c0bd03c21b712114cf753c3f15ded6de54bd2855f7898ed9b",
+        "references/aitable/aitable-record-update.md": "3bede3cbe74c914f9fc6d6328557616678b5a893abcd0f3e14ead851d200085d",
+        "references/aitable/aitable-record-upsert.md": "ea2d304486f6cf2dc6307622949fb6dc354d4f41bdc6dcd290d3de357ce7ba5d",
+        "references/aitable/aitable-view-config.md": "71a235984e3f9600570471efd6a8f1eaef9f5f2e9a72c861eb9a732c29003410",
+        "references/aitable/aitable-view-extras.md": "4c12136f94a5df759c9b933c3ddfe1f51d3782815f2871577eb8e8b6a6b9cbf9",
+        "references/aitable/aitable-view-types.md": "6a50287e7b4e6e1dc07473a6c6f0edf3542bfbf63efdeca6fded18de0663f5ff",
+        "references/aitable/aitable-workflow.md": "28c67897af32bc2facdfe8face0e092764dd7404facfbf516f8c70d0d6452a0f",
+        "references/field-rules.md": "2cbdba32789f385b050b761190c6ed51193752ed87e94afdbab0e8661a11deea",
+        "references/intent-guide.md": "9c145a372654b5958c0b44f0cb2dcac65d56ef4fdf791f0ecd96854ec76c33e1",
+        "references/recipes/conventions.md": "ba3b7d98cf729b486831558e0bd6e281b6a72f062b3799828ad2180d1d13dc33",
+        "references/url-patterns.md": "b7ba999005edeedb97abe463536c92a14f41a354c30ebb8a9b2edf9409bd8e93",
+        "scripts/aitable_export_via_task.py": "c8ea6030e1b49aa4de0147dda77fc6b5b6d9217b16634ad3e49c44aa8c191756",
+        "scripts/aitable_import_via_task.py": "c479f54868474fae97c84aaf487cf00b9fd538e9c63ba29c8ed6e414a1cfa0c4",
+        "scripts/bulk_add_fields.py": "73c0c8267968e5ea8be10e8f9a4ee5cb853d2addfa97f4ef6f25dbec1bbb0a61",
+        "scripts/import_records.py": "b725f2cbee2f1e407d664aea5f5859797f753b104a44950b928725f8ceacbca1",
+        "scripts/read_import_headers.py": "af0975c9940c1af27119cf02ca10be864f2dcb0d6eae8a0279680e9727530631",
+        "scripts/upload_attachment.py": "708710193133e7a4e5ae3a98d55261f4d4ae36fb726e31bcfd918fad1d58d5c7"
+      }
+    },
+    "dingtalk-calendar": {
+      "id": "dingtalk-calendar",
+      "title": "钉钉日历与日程安排",
+      "titleEn": "DingTalk Calendar",
+      "description": "查询忙闲、创建与管理钉钉日程及会议室安排",
+      "descriptionEn": "Check availability and manage DingTalk calendar events via official dws CLI.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "dingtalk-official",
+      "license": "Apache-2.0",
+      "author": "DingTalk-Real-AI",
+      "upstream": {
+        "label": "DingTalk-Real-AI/dingtalk-workspace-cli",
+        "url": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/94fe317f83faa57b74401513a6494c9b70e248f1/skills/multi/dingtalk-calendar",
+        "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+        "path": "skills/multi/dingtalk-calendar"
+      },
+      "files": {
+        "LICENSE.txt": "1d951e8ca1019e1ad6fc14b8450df1b7ba788b9f242002873ca79df70ee376fd",
+        "NOTICE.txt": "b7d8a7d7c3c61cb0d4d78fa422fb81028c76d0e7ff1a23b1be68f058a9920d80",
+        "SKILL.md": "a1619f7f57a564b85914d18f759b36dcb25e06e4259bcf8965dd3db2a18c9e5a",
+        "references/03-meeting.md": "5d07dfd6ed170ac17e1fa6ad153001b081cfed962d3a010e894979576d5e7462",
+        "references/calendar.md": "dab6a47ad6fbdab41fe33c4ae7a11ddad2dcedd42b015d048f14783eac665bfb",
+        "references/intent-guide.md": "790e59a9c837a9cf02fa973b0b79c4357ec37fdf7f72280a376ddfff0e72df8f",
+        "references/lite-recipes.md": "891fb46b515f573f27ae77925e7c4c656a17a01101d278c76e138bf5f0f96f0b",
+        "scripts/calendar_free_slot_finder.py": "7a4fd3009f323e4f581cff71bc8174c93e90361519e20c8a22760c3a57964879",
+        "scripts/calendar_schedule_meeting.py": "cf74592d5e8cc1e939ca6eb954b19c99e63881e95893ffb140a87a7af9a92e9a",
+        "scripts/calendar_today_agenda.py": "6c8ac48c96586f56878464a37cdf666f0287eb10f415f9be51bd9c7a4b33ebce"
+      }
+    },
+    "dingtalk-minutes": {
+      "id": "dingtalk-minutes",
+      "title": "钉钉会议纪要与转写",
+      "titleEn": "DingTalk Meeting Minutes",
+      "description": "获取钉钉会议录音转写与会议纪要摘要内容",
+      "descriptionEn": "Retrieve DingTalk meeting transcripts and minutes via official dws CLI.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "dingtalk-official",
+      "license": "Apache-2.0",
+      "author": "DingTalk-Real-AI",
+      "upstream": {
+        "label": "DingTalk-Real-AI/dingtalk-workspace-cli",
+        "url": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/94fe317f83faa57b74401513a6494c9b70e248f1/skills/multi/dingtalk-minutes",
+        "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+        "path": "skills/multi/dingtalk-minutes"
+      },
+      "files": {
+        "LICENSE.txt": "1d951e8ca1019e1ad6fc14b8450df1b7ba788b9f242002873ca79df70ee376fd",
+        "NOTICE.txt": "b7d8a7d7c3c61cb0d4d78fa422fb81028c76d0e7ff1a23b1be68f058a9920d80",
+        "SKILL.md": "9338f90e82dba94f7fb3ce89349096fcaaf13f9db6270632d761d51b51d5cbe2",
+        "references/07-minutes.md": "a8d8680a6cbd974c38fb561be691ce4f13b90eac8a235139c0ed226d92da99ce",
+        "references/10-minutes-speaker-match.md": "8e03fd9d62eaa12705399c6a96b1a608b03cb655caad02dde6dd64d33e3ef84f",
+        "references/11-minutes-speaker-correct.md": "8f9a0e6fb1dcc528654e4f68921c5e7d037ac13a037a02db7cb02fe1a7227c22",
+        "references/intent-guide.md": "40f0e9acb4a911cc9373aadda49c5a87a3999b09eb673e0fb36a8944f2093e49",
+        "references/lite-recipes.md": "ecda26b093fc066a2fa3f10a9053c4abd5a88a2487f96255dbe6c8a948cdf0c2",
+        "references/minutes.md": "93ca8742d477bc3c4e35cb30c1c548c7b088b5cb69852d1c54081ba24883a78b",
+        "references/recipes/conventions.md": "0378e27dabf90683ba501e35bf36c021013f340c18a777ced0e95cfe442b6ebd",
+        "scripts/format_timestamp.py": "59879cc27743d7593a6b6c7a8b109d970b3777c5b536aae7b6510699e939897a",
+        "scripts/minutes_recent_summary.py": "6e2588c5f78e5b6471db27618036496d9978fe599fc70d2b29fd14e25346bc0e"
+      }
+    },
+    "dingtalk-todo": {
+      "id": "dingtalk-todo",
+      "title": "钉钉待办任务协作",
+      "titleEn": "DingTalk To-Do Tasks",
+      "description": "创建、指派、查询与完成钉钉待办任务清单",
+      "descriptionEn": "Create, assign, and complete DingTalk to-do tasks via official dws CLI.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "dingtalk-official",
+      "license": "Apache-2.0",
+      "author": "DingTalk-Real-AI",
+      "upstream": {
+        "label": "DingTalk-Real-AI/dingtalk-workspace-cli",
+        "url": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/94fe317f83faa57b74401513a6494c9b70e248f1/skills/multi/dingtalk-todo",
+        "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+        "path": "skills/multi/dingtalk-todo"
+      },
+      "files": {
+        "LICENSE.txt": "1d951e8ca1019e1ad6fc14b8450df1b7ba788b9f242002873ca79df70ee376fd",
+        "NOTICE.txt": "b7d8a7d7c3c61cb0d4d78fa422fb81028c76d0e7ff1a23b1be68f058a9920d80",
+        "SKILL.md": "f3a83a0c821cdea73d3fe242e90ba13735b88abe05570b7554b0bdcdac602126",
+        "references/02-task.md": "b745afdb48e9d75a0017668c2eea96992a3c72b7d0a2a06a4358272a0ba5c954",
+        "references/intent-guide.md": "bd0d8f5c04932520bed23a7131b819db69783b5facf860e49060aa937d0ac098",
+        "references/lite-recipes.md": "1e29a2245f027f1cb5241d9030d72d02336ef95f34176ee36238238e83711519",
+        "references/recipes/conventions.md": "ba3b7d98cf729b486831558e0bd6e281b6a72f062b3799828ad2180d1d13dc33",
+        "references/todo.md": "db4fec7f8a523757727d5b05a988aef00013b418a533cdda8fdb8938d8a20a22",
+        "scripts/todo_batch_create.py": "3ecd1a07780d5775de113cc5d60f71391ce3bc14210c7dd99fe670b6f9b95e23",
+        "scripts/todo_daily_summary.py": "6fc5fb724feca3acf2ccb3e3a7cae40e7f5990cde96a29554e7965fdbbc5e5e7",
+        "scripts/todo_overdue_check.py": "6db23e0e541ce6ec46762dd26b5819720bb868ed86e62805eccca023b04eb6c8"
+      }
+    },
+    "dingtalk-wiki": {
+      "id": "dingtalk-wiki",
+      "title": "钉钉知识库空间",
+      "titleEn": "DingTalk Wiki",
+      "description": "检索、浏览与维护钉钉企业知识库及空间页面",
+      "descriptionEn": "Search and manage DingTalk workspace knowledge bases via official dws CLI.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "dingtalk-official",
+      "license": "Apache-2.0",
+      "author": "DingTalk-Real-AI",
+      "upstream": {
+        "label": "DingTalk-Real-AI/dingtalk-workspace-cli",
+        "url": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/94fe317f83faa57b74401513a6494c9b70e248f1/skills/multi/dingtalk-wiki",
+        "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+        "path": "skills/multi/dingtalk-wiki"
+      },
+      "files": {
+        "LICENSE.txt": "1d951e8ca1019e1ad6fc14b8450df1b7ba788b9f242002873ca79df70ee376fd",
+        "NOTICE.txt": "b7d8a7d7c3c61cb0d4d78fa422fb81028c76d0e7ff1a23b1be68f058a9920d80",
+        "SKILL.md": "3cf6079ee074ed4b98a67bba3dd4e0a0ef0d3729935a1c7c910acf6a6462d04f",
+        "references/intent-guide.md": "a170582a2ae488c47eaba3ef3bc5222290a562bdf9e83417b2af546857ad86d6",
+        "references/lite-recipes.md": "5077ceda91d677ceeafa1e2ec4cd4c796c9343ec7331f490e4177971546ff7e1",
+        "references/wiki-members.md": "1c6a47eb6bdffe99642b5bdae7ad67b9e6c80afbbdc41415449ee6ec57fdc764",
+        "references/wiki-node-ops.md": "ea0f165bd27e0c980496228ab6e5b498f9196400b96bad673a0a504fca90f089",
+        "references/wiki.md": "e50e9ba5849111c8aeccb4e28f13dadd845234045b14c7e4391f3a9b448ddc0a"
+      }
+    },
+    "dingtalk-contact": {
+      "id": "dingtalk-contact",
+      "title": "钉钉通讯录与组织查询",
+      "titleEn": "DingTalk Contacts & Directory",
+      "description": "按姓名、工号或部门查询钉钉企业通讯录成员与组织架构",
+      "descriptionEn": "Search DingTalk organization directory, departments, and members via official dws CLI.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "dingtalk-official",
+      "license": "Apache-2.0",
+      "author": "DingTalk-Real-AI",
+      "upstream": {
+        "label": "DingTalk-Real-AI/dingtalk-workspace-cli",
+        "url": "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/94fe317f83faa57b74401513a6494c9b70e248f1/skills/multi/dingtalk-contact",
+        "commit": "94fe317f83faa57b74401513a6494c9b70e248f1",
+        "path": "skills/multi/dingtalk-contact"
+      },
+      "files": {
+        "LICENSE.txt": "1d951e8ca1019e1ad6fc14b8450df1b7ba788b9f242002873ca79df70ee376fd",
+        "NOTICE.txt": "b7d8a7d7c3c61cb0d4d78fa422fb81028c76d0e7ff1a23b1be68f058a9920d80",
+        "SKILL.md": "37d1a981669f6f3baba032d9eb5a08caf7276cb75c96d58143d205d5e2fee4d5",
+        "references/08-directory.md": "f8d5e3a4a7e5ee361080f24dbfde8535e05adf1972cf63f9564026e3311d5ef3",
+        "references/contact.md": "c860e5a93b711fd36c268aaaf33d1c81d8f3c6bd97390b0f367bd65680806c64",
+        "references/intent-guide.md": "57f8ded1cfb15c0c30c5916d204a364995bfd0e9d4d38b0af7078a0fdce87499",
+        "references/lite-recipes.md": "7e7b13cd621771cb9777e58f0340ec5e9cb42a65adf3087f402bb058dd6d388f",
+        "references/recipes/conventions.md": "ba3b7d98cf729b486831558e0bd6e281b6a72f062b3799828ad2180d1d13dc33",
+        "scripts/contact_dept_members.py": "a8dc14fce52f12c6f1ff6f6bb856f79448e59d09463a1989f8e2c1d55734f9d1"
+      }
+    },
+    "wecomcli-shared": {
+      "id": "wecomcli-shared",
+      "title": "企业微信 CLI 认证与通用规范",
+      "titleEn": "WeCom CLI Auth & Shared Rules",
+      "description": "企业微信官方 wecom-cli 前置检查、扫码授权及 ID 隐私保护通用规范",
+      "descriptionEn": "Preflight auth, authorization checks, and ID-privacy rules for official wecom-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "wecom-official",
+      "license": "MIT",
+      "author": "WecomTeam",
+      "upstream": {
+        "label": "WecomTeam/wecom-cli",
+        "url": "https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6687b/skills/wecomcli-shared",
+        "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+        "path": "skills/wecomcli-shared"
+      },
+      "files": {
+        "LICENSE.txt": "c3a04de0d3355538eff29db2e32f6c400628292fc1d118d756b4c87267bb7cca",
+        "SKILL.md": "af941d24fbeec2d128f9e23ec467d454a944eefdc51138a2ebff9590926e22a0"
+      }
+    },
+    "wecomcli-message": {
+      "id": "wecomcli-message",
+      "title": "企业微信消息与群聊通知",
+      "titleEn": "WeCom Messaging",
+      "description": "通过企业微信官方 wecom-cli 发送文本、Markdown 与文件消息通知",
+      "descriptionEn": "Send WeCom text, Markdown, and file messages via official wecom-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "wecom-official",
+      "license": "MIT",
+      "author": "WecomTeam",
+      "upstream": {
+        "label": "WecomTeam/wecom-cli",
+        "url": "https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6687b/skills/wecomcli-message",
+        "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+        "path": "skills/wecomcli-message"
+      },
+      "files": {
+        "LICENSE.txt": "c3a04de0d3355538eff29db2e32f6c400628292fc1d118d756b4c87267bb7cca",
+        "SKILL.md": "1f60aaf8a20e6d6415675caa0198b46dd9c7cb1eab2808f5249bf61e34f97200"
+      }
+    },
+    "wecomcli-doc": {
+      "id": "wecomcli-doc",
+      "title": "企业微信文档协作",
+      "titleEn": "WeCom Docs",
+      "description": "通过企业微信官方 wecom-cli 创建、读取与编辑企业微信文档",
+      "descriptionEn": "Create, read, and edit WeCom documents via official wecom-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "wecom-official",
+      "license": "MIT",
+      "author": "WecomTeam",
+      "upstream": {
+        "label": "WecomTeam/wecom-cli",
+        "url": "https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6687b/skills/wecomcli-doc",
+        "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+        "path": "skills/wecomcli-doc"
+      },
+      "files": {
+        "LICENSE.txt": "c3a04de0d3355538eff29db2e32f6c400628292fc1d118d756b4c87267bb7cca",
+        "SKILL.md": "54c397b1c06c5aa645aa864b072bf18045c5aabaf400a6ebd982db7e868e96a8",
+        "references/doc-contents-append.md": "9c1d5a8b8a1ed5e281d8fe1e5cc6c9ad7c97112aa948e4f06bb55eb7fc538a2a",
+        "references/doc-contents-overwrite.md": "4d0dbbe9aa70213f82f60b5beb829c4253ef05fa82f0ca1d97674bc5c6c88e8c",
+        "references/doc-create.md": "75bca8d3fc0d129dafeb8f0b074f48b6289b17a780ffc64f81f715811f55f1a9",
+        "scripts/build_docx.py": "b4b1130a763edd80c53ccfcf98281f6cec424968450e2e4f4625c6b9e660177a"
+      }
+    },
+    "wecomcli-smartsheet": {
+      "id": "wecomcli-smartsheet",
+      "title": "企业微信智能表格",
+      "titleEn": "WeCom SmartSheet",
+      "description": "操作企业微信智能表格子表、字段视图与记录增删改查",
+      "descriptionEn": "Manage WeCom SmartSheet sub-tables, fields, and records via official wecom-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "wecom-official",
+      "license": "MIT",
+      "author": "WecomTeam",
+      "upstream": {
+        "label": "WecomTeam/wecom-cli",
+        "url": "https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6687b/skills/wecomcli-smartsheet",
+        "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+        "path": "skills/wecomcli-smartsheet"
+      },
+      "files": {
+        "LICENSE.txt": "c3a04de0d3355538eff29db2e32f6c400628292fc1d118d756b4c87267bb7cca",
+        "SKILL.md": "aa988ca89ddf93847840683e5f981bbed539e96fe1692d1dc9424b25c6722b11",
+        "assets/templates/README.md": "51632f78960a0a1206c6dfe772e4ced126ece963f1e0028469dd695653b4c07a",
+        "assets/templates/ai_efficiency.md": "8cae2d0c802c73bbbd7c975fcdf644d491ebe2485dc3ce26ab36be3d5f47ad93",
+        "assets/templates/connect_to_app.md": "dc050477b0f2cbd7966319f64c81f90857d273791eb819b4377b1043a94295ed",
+        "assets/templates/financial_accounting.md": "a0e53f19e905aa826c299f66c2f91d13f541c424c99a18e5217df4019a403b4b",
+        "assets/templates/hr_and_administration.md": "47d43f828874c612cb0b72b8615ed559859bdc98d68647ed1b6c32b14e79e3b7",
+        "assets/templates/ledger_records.md": "3ac77c6e0f59fcf3b808829e2f3b30cf3c2b8a5fd00e9643c42dc93fe9c575d7",
+        "assets/templates/manufacturing.md": "da11195d4668ee9c5730d882316c9adb5fb2a198da1edeccca1f3de0cdfd6a81",
+        "assets/templates/marketing.md": "0171ea30af1de50c047a6f35fbf67fe31a329b81f6bbb97e635510c21142406d",
+        "assets/templates/office_essentials.md": "816d8c239f95f64457054fbafbd183f809c4b9429af703e53e9985d3c6a21a00",
+        "assets/templates/personal_efficiency.md": "60edfda5962ba29a3ddf4b637798a70e721ab24309e82a07586fcb0fd4309e49",
+        "assets/templates/procurement_logistics.md": "3688ed9583f0859a391acff02095f5d9b19e72b246556da73cadc1eb63e7d1ba",
+        "assets/templates/project_management.md": "3d101477c50b635af7d1c7ba873a01fa9537c63199367c5e447f25b0a00dd114",
+        "assets/templates/rd_process_customer.md": "5b5d4bae53983777ec8168683409e5df937026807be0739c1b5b47bd0663381f",
+        "assets/templates/rd_process_ops.md": "61f11c30a5b026c75cb903006d251b57cd9c92b93edcee1d9e530e18c66cc48c",
+        "assets/templates/rd_process_project.md": "b33d3c10e3269c94bf7f97b5fa669ab01c22da1897418dee2a00ec062c48d8c7",
+        "assets/templates/rd_process_research.md": "ab936b92614c95d62734950c256a07cffc5ddc2d3fdca01b1a8f9f1569626639",
+        "assets/templates/sales_and_operations.md": "038468fc31bf4230b22becf4da55a20abbe5b13c30fdec2676f864b9eeb2cff4",
+        "assets/templates/store_management.md": "02abc1175ffacd7f9138bae2f514f53a5cf7b4db4a51292d4b4b042ee980a978",
+        "assets/templates/team_tasks.md": "99061040dcba1b541e9c173dcaf8df10ca4bdc0e79257da48bfba16d95668acc",
+        "assets/templates/wechat_customer.md": "d1e9b2e7aa8738d7638461d2d04182b4e096368fee03e0d41cec407ec3a29a99",
+        "assets/templates/work_report.md": "471a898c0687599a8a4b8324183504111ae76e17ebcf5e20624a626f14f36999",
+        "references/common.md": "ce6b2e1494d76571aac416b913ef45c5357eea48526b24bf83676cff51a97b8d",
+        "references/smart-sheet-chart-types.md": "b7fb72370789f21dccdc3fe8809f942e09ec8ee741b1f960fb52ff78c7ea76f5",
+        "references/smart-sheet-edit.md": "2c43acbf7e77f7e5812080d7b6a1434fb46091b9d59d93fcc50cd9c529c965a7",
+        "references/smart-sheet-field-types.md": "083f9c2c34bfd43a26bd3fd009cee1e32cb2bc34c0d8fe07c4e3641b2e592087",
+        "references/smart-sheet-formula.md": "756a18d9eac0a553b9c1616f8252c225df75911f8b370cdc1c8b3f7801b709d2",
+        "references/smart-sheet-read.md": "fc6def8984655528774dc8690b612b5bb2295b42368d69e7d4cf9c1a95fb5c6a",
+        "references/smart-sheet-record-values.md": "d7b5db96117b0b500be3e006e8ff9eadb8d128fd9b125d2f12e661a63c2e802b",
+        "references/smart-sheet-view-types.md": "b5f080d8a89043d7011cc397bd6f8950eb2e8b9aa6f89d9d1bd431b4305b5cc1",
+        "references/smart-sheet-webhook-examples.md": "f208c134e3dd9e4b7714b56482c000d07daa98a705e15dfc8467097a9d0f39e5",
+        "references/smart-sheet-webhook.md": "89b97e7f0111b87b542fbf78f583dfe05a78b5e5383fc96ea5fd5dcceaabb3b0"
+      }
+    },
+    "wecomcli-calendar": {
+      "id": "wecomcli-calendar",
+      "title": "企业微信日程安排",
+      "titleEn": "WeCom Calendar",
+      "description": "创建、查询与管理企业微信个人及团队日程安排",
+      "descriptionEn": "Create and manage WeCom calendar events via official wecom-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "wecom-official",
+      "license": "MIT",
+      "author": "WecomTeam",
+      "upstream": {
+        "label": "WecomTeam/wecom-cli",
+        "url": "https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6687b/skills/wecomcli-calendar",
+        "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+        "path": "skills/wecomcli-calendar"
+      },
+      "files": {
+        "LICENSE.txt": "c3a04de0d3355538eff29db2e32f6c400628292fc1d118d756b4c87267bb7cca",
+        "SKILL.md": "7049a0cc61ec52b051cd3261b27416ef8d971c13069ad3be0e45c68bae214b04",
+        "references/calendar-agenda.md": "6f4647c09ef86b0c0fbaa1609089b05ea374018b661fbce1743da0137fcb3cb5",
+        "references/calendar-cancel.md": "6f0e6b83015a5276a55d00d4586b45f98bc71573d9577a6ef066b8753dc7914e",
+        "references/calendar-create.md": "0a073295e754861b2358d926c9d8da455e42220e3b5da0926c15c4b18385b9dc",
+        "references/calendar-freebusy.md": "fd36e3c55a136ae326695e604792f3505a7e656c2177da2dd4f4c6a74ba928b0",
+        "references/calendar-meeting-room.md": "4c950eb62896fe3eb8e32c5cfbaf1f321815dac7fae0cb95d868c00561690b4b",
+        "references/calendar-search.md": "cb5c834aaa9ab3b5433b3e35d550a1aaddfbecf19ce60bd70958b28b821cd848",
+        "references/calendar-update.md": "0d8d83663fe69e1e259b2a785916bc186ab3da335106f00f97402fa91e3f78a3"
+      }
+    },
+    "wecomcli-meeting": {
+      "id": "wecomcli-meeting",
+      "title": "企业微信预约会议",
+      "titleEn": "WeCom Meetings",
+      "description": "预约、查询、修改与取消企业微信线上会议及参会成员",
+      "descriptionEn": "Schedule, inspect, and manage WeCom meetings via official wecom-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "wecom-official",
+      "license": "MIT",
+      "author": "WecomTeam",
+      "upstream": {
+        "label": "WecomTeam/wecom-cli",
+        "url": "https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6687b/skills/wecomcli-meeting",
+        "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+        "path": "skills/wecomcli-meeting"
+      },
+      "files": {
+        "LICENSE.txt": "c3a04de0d3355538eff29db2e32f6c400628292fc1d118d756b4c87267bb7cca",
+        "SKILL.md": "53fc4ae916e1d93880a0bd6c3e563f3b45f767170f9f88396f452f1229e863b8",
+        "references/meeting-cancel.md": "2720b171921981c131cdb812fe566fdeb60229609d54e29b22617de858447dca",
+        "references/meeting-create.md": "31b0c162ba2d1e5544b0508fc338fe9354976b2facd8b3414877c2529a4f4367",
+        "references/meeting-list.md": "ed19a5685a115e1e2381e237598a193b20f1535dbc2500c9bb018b895a6909a4",
+        "references/meeting-original-get.md": "3bdd4ecb561813a2054ecbae6065edfb5146bd0706929444aa4f5e422bb78a88",
+        "references/meeting-search.md": "985b7eb60b3bb4dd55658de73954f511b55dcd14fecd4b6498ffab317bbab8cf",
+        "references/meeting-update.md": "4ae70717a0a93cfc66c419b438c91f02dfced8255e4222218d3a49fbc1d49d24"
+      }
+    },
+    "wecomcli-todo": {
+      "id": "wecomcli-todo",
+      "title": "企业微信待办任务",
+      "titleEn": "WeCom To-Do Tasks",
+      "description": "管理企业微信待办事项创建、分配与状态跟进",
+      "descriptionEn": "Create and track WeCom to-do tasks via official wecom-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "wecom-official",
+      "license": "MIT",
+      "author": "WecomTeam",
+      "upstream": {
+        "label": "WecomTeam/wecom-cli",
+        "url": "https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6687b/skills/wecomcli-todo",
+        "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+        "path": "skills/wecomcli-todo"
+      },
+      "files": {
+        "LICENSE.txt": "c3a04de0d3355538eff29db2e32f6c400628292fc1d118d756b4c87267bb7cca",
+        "SKILL.md": "170ba50f1afad46cf948020baf29310f1732f9ce60450f77341da471fefe4f02",
+        "references/todo-create.md": "b3a3247e9b5c3a73710ef70400f460ffcf9a309d58aa61d36170c5f53cef2ca0",
+        "references/todo-delete.md": "2e1196ce337241f233e339f9274eb232d2da697e08834a0c86577990a177b519",
+        "references/todo-finish.md": "685312126b86dea4eb52b23f017f2093df6ce1c9453a3a311fe98a8b2f5aaee6",
+        "references/todo-get.md": "29cb45264ad84bbc678c40b3f07f4ea69183bc80d08c7dd2eb8654333faa90e7",
+        "references/todo-list.md": "1b8e28e19dd4977c20d6930874e54d69a47b0888307d1046af961f9f518c4481",
+        "references/todo-update.md": "ceaddebf083b459699fc033df98f555793cf5db4265acb48b4e6b38c7910a904"
+      }
+    },
+    "wecomcli-contact": {
+      "id": "wecomcli-contact",
+      "title": "企业微信通讯录查询",
+      "titleEn": "WeCom Contacts & Directory",
+      "description": "查询企业微信部门架构与员工通讯录信息",
+      "descriptionEn": "Query WeCom departments and contacts via official wecom-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "wecom-official",
+      "license": "MIT",
+      "author": "WecomTeam",
+      "upstream": {
+        "label": "WecomTeam/wecom-cli",
+        "url": "https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6687b/skills/wecomcli-contact",
+        "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+        "path": "skills/wecomcli-contact"
+      },
+      "files": {
+        "LICENSE.txt": "c3a04de0d3355538eff29db2e32f6c400628292fc1d118d756b4c87267bb7cca",
+        "SKILL.md": "d78f735e55136b2d3254f8f41912020709034f5aef02d712b6daad1d948c6e52"
+      }
+    },
+    "wecomcli-disk": {
+      "id": "wecomcli-disk",
+      "title": "企业微信微盘文件",
+      "titleEn": "WeCom Drive (WeDisk)",
+      "description": "检索、上传、下载与管理企业微信微盘空间与文件权限",
+      "descriptionEn": "Search, upload, and manage WeCom WeDisk files and permissions via official wecom-cli.",
+      "category": "im",
+      "defaultDistribution": "profile",
+      "source": "wecom-official",
+      "license": "MIT",
+      "author": "WecomTeam",
+      "upstream": {
+        "label": "WecomTeam/wecom-cli",
+        "url": "https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6687b/skills/wecomcli-disk",
+        "commit": "078e7e10c2c815734892d60b915f155d39e6687b",
+        "path": "skills/wecomcli-disk"
+      },
+      "files": {
+        "LICENSE.txt": "c3a04de0d3355538eff29db2e32f6c400628292fc1d118d756b4c87267bb7cca",
+        "SKILL.md": "4acf653e52c2d0ddfc5fda924f90601f12cb3fbef166085b4babde5fd35d04f8"
+      }
+    },
+    "internal-comms": {
+      "id": "internal-comms",
+      "title": "企业内部沟通写作（Anthropic）",
+      "titleEn": "Internal Comms (Anthropic)",
+      "description": "撰写公司内部公告、项目进展更新、FAQ、领导力简报等全员沟通文档",
+      "descriptionEn": "Write company-wide updates, leadership newsletters, FAQs, and internal announcements.",
+      "category": "base",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/skills",
+        "url": "https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/internal-comms",
+        "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+        "path": "skills/internal-comms"
+      },
+      "files": {
+        "LICENSE.txt": "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362",
+        "SKILL.md": "067b7587a344a928fc6534ef66b1bcd591fc7c26d207ea7ca3334aeb678d6475",
+        "examples/3p-updates.md": "087e4363c0f3513728a7e695eeb9ead5c3ecd12a4681b59340691180e65b68fc",
+        "examples/company-newsletter.md": "30f81cfbdb03858a006169c72169024089c7c5d3d32611d337782da4f38c86b5",
+        "examples/faq-answers.md": "5ecd3356cd6666937f2ebefa753253edfdbdca15e368d07baf398bfcced72484",
+        "examples/general-comms.md": "4d3a4bb198a77626bcf018e96b2b45a2dbabed172d4ade0fcd70d23ae8a47a47"
+      }
+    },
+    "frontend-design": {
+      "id": "frontend-design",
+      "title": "生产级前端界面设计（Anthropic）",
+      "titleEn": "Frontend Design (Anthropic)",
+      "description": "避免模板感，打造高质量、富有设计感的网页组件、页面与 Web 应用",
+      "descriptionEn": "Build distinctive, production-grade frontend interfaces avoiding generic AI aesthetics.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/skills",
+        "url": "https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/frontend-design",
+        "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+        "path": "skills/frontend-design"
+      },
+      "files": {
+        "LICENSE.txt": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "SKILL.md": "d91970639e9f5c37682ac7ab60094d35f1c7c1f38d731bd56396563aee10c1d3"
+      }
+    },
+    "webapp-testing": {
+      "id": "webapp-testing",
+      "title": "Web 应用自动化测试（Anthropic）",
+      "titleEn": "Webapp Testing (Anthropic)",
+      "description": "使用 Playwright 验证本地 Web 应用交互、排查前端 Bug、采集控制台日志与截图",
+      "descriptionEn": "Test local web applications with Playwright, capture screenshots, and inspect console logs.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/skills",
+        "url": "https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/webapp-testing",
+        "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+        "path": "skills/webapp-testing"
+      },
+      "files": {
+        "LICENSE.txt": "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362",
+        "SKILL.md": "51b7349e77ec63b7744a6f63647e7566a0b4d2e301121cc10e8c2113af6556a2",
+        "examples/console_logging.py": "ea46877289acb82da7e7ce59d0bc37c8977cd57e2a006d0c88d7a1c625bf95da",
+        "examples/element_discovery.py": "d63c89604a22f8845d724e95dda45db49b1bf57c25ce0a83afbb7b8da3d402f0",
+        "examples/static_html_automation.py": "9d533aafb875ee3ab8b8ebf8f5b9003ac8d999da3d09b285cce252e623140064",
+        "scripts/with_server.py": "b0dcf4918935b795f4eda9821579b9902119235ff4447f687a30286e7d0925fd"
+      }
+    },
+    "ops-status-report": {
+      "id": "ops-status-report",
+      "title": "项目进展与状态汇报",
+      "titleEn": "Project & Executive Status Report",
+      "description": "汇总周期成果、里程碑进度、阻塞风险与下阶段计划，输出清晰的项目/团队状态汇报",
+      "descriptionEn": "Compile structured weekly, project, or executive status reports covering wins, milestones, risks, and next steps.",
+      "category": "base",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/operations/skills/status-report",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "operations/skills/status-report"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "8c3a21075294a5c5b7a1a7930613e53f0afbdbc12cf9e05d4bd08e6950c0a0d9"
+      }
+    },
+    "knowledge-synthesis": {
+      "id": "knowledge-synthesis",
+      "title": "跨源信息综合与决策简报",
+      "titleEn": "Knowledge Synthesis & Decision Brief",
+      "description": "将分散的讨论记录、文档与会议素材综合提炼为结构化结论、分歧点与待办简报",
+      "descriptionEn": "Synthesize scattered documents, threads, and notes into structured executive briefs and action items.",
+      "category": "base",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/enterprise-search/skills/knowledge-synthesis",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "enterprise-search/skills/knowledge-synthesis"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "8dc66c66ef0004010bbf2d569251163e90a6675b982e0cb99ef26b4dd1c5a0f6"
+      }
+    },
+    "ops-process-doc": {
+      "id": "ops-process-doc",
+      "title": "行政制度与标准流程文档",
+      "titleEn": "Process & Policy Documentation",
+      "description": "编写清晰可落地的企业管理制度、行政办事指南、岗位交接与标准作业流程 (SOP)",
+      "descriptionEn": "Author clear standard operating procedures, internal policies, and administrative process guides.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/operations/skills/process-doc",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "operations/skills/process-doc"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "fceeeddb363e813ba831f9f2de1adb4c7e45ad179366bbb9ea9e40377abe96a9"
+      }
+    },
+    "hr-recruiting-pipeline": {
+      "id": "hr-recruiting-pipeline",
+      "title": "招聘管线与候选人推进",
+      "titleEn": "Recruiting Pipeline Management",
+      "description": "跟踪招聘阶段漏斗、候选人筛选打标、面试进展汇总与卡点诊断",
+      "descriptionEn": "Track recruiting pipeline stages, candidate triage, and hiring bottleneck analysis.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/human-resources/skills/recruiting-pipeline",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "human-resources/skills/recruiting-pipeline"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "a00b442f701faa6eb65b8ecc8fcf375d5a33ec827b987ba8b04edaef0e90b92f"
+      }
+    },
+    "hr-interview-prep": {
+      "id": "hr-interview-prep",
+      "title": "结构化面试题与评估设计",
+      "titleEn": "Structured Interview Prep",
+      "description": "围绕岗位胜任力设计结构化面试指南、追问清单与面试评分表",
+      "descriptionEn": "Design competency-based interview guides, follow-up probes, and scoring rubrics.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/human-resources/skills/interview-prep",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "human-resources/skills/interview-prep"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "c687311babdeccf086aa5f6d86dcbfc3a9d1b8bb7124f072450ffa4315d98c4c"
+      }
+    },
+    "hr-performance-review": {
+      "id": "hr-performance-review",
+      "title": "绩效评估与反馈面谈设计",
+      "titleEn": "Performance Review & Feedback",
+      "description": "围绕周期目标与行为证据撰写客观公正的绩效评语、校准摘要与改进发展计划",
+      "descriptionEn": "Draft evidence-based performance reviews, calibration summaries, and actionable development plans.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/human-resources/skills/performance-review",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "human-resources/skills/performance-review"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "a34e3f49e7c8619f07fd218cb2b6a6d57572dd7a0a78c72977dcd1739578e588"
+      }
+    },
+    "finance-statements": {
+      "id": "finance-statements",
+      "title": "财务三大报表分析",
+      "titleEn": "Financial Statements Analysis",
+      "description": "编制与解读利润表、资产负债表和现金流量表核心指标与趋势",
+      "descriptionEn": "Prepare and analyze income statements, balance sheets, and cash flow statements.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/finance/skills/financial-statements",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "finance/skills/financial-statements"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "1a9ba1cc85495eef32fa250b8a4c05e4854430af574a290b855f919dbb557dfc"
+      }
+    },
+    "finance-variance-analysis": {
+      "id": "finance-variance-analysis",
+      "title": "预算执行与经营差异分析",
+      "titleEn": "Budget & Variance Analysis",
+      "description": "拆解预算与实际的量价差异、期间费用波动并形成管理层解读报告",
+      "descriptionEn": "Decompose budget-vs-actual variances and prepare executive management commentary.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/finance/skills/variance-analysis",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "finance/skills/variance-analysis"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "467db7de3fb118550d013409254e2d4a9f87385a661e154655bf3431919b0ba1"
+      }
+    },
+    "finance-reconciliation": {
+      "id": "finance-reconciliation",
+      "title": "财务账目核对与勾稽排查",
+      "titleEn": "Financial Account Reconciliation",
+      "description": "执行总账/明细账与银行流水核对，定位差异项、编制调节表并留存审计轨迹",
+      "descriptionEn": "Reconcile ledger accounts against source statements, isolate discrepancies, and document tie-outs.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/finance/skills/reconciliation",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "finance/skills/reconciliation"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "aa17e90539f4d4d84130c910c7f527236bfaa71977c4c03493c8e8e515ddeea6"
+      }
+    },
+    "legal-contract-review": {
+      "id": "legal-contract-review",
+      "title": "企业合同审查与红线修订",
+      "titleEn": "Enterprise Contract Review",
+      "description": "对照企业谈判红线逐条审查商业合同偏离项，标注风险等级并输出修订条款",
+      "descriptionEn": "Review contracts against organization playbooks, flag risk deviations, and draft redlines.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/legal/skills/review-contract",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "legal/skills/review-contract"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "3a6413475f51adedbff130f4d5aabbeeacfb2abd323e0338bc91c21937fbfb76"
+      }
+    },
+    "legal-triage-nda": {
+      "id": "legal-triage-nda",
+      "title": "保密协议 (NDA) 快速初审",
+      "titleEn": "NDA Risk Triage",
+      "description": "快速筛查保密协议的适用范围、期限、例外条款与竞业陷阱并给出分级审批建议",
+      "descriptionEn": "Rapidly screen NDAs for non-standard clauses, term length, carve-outs, and escalation triggers.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/legal/skills/triage-nda",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "legal/skills/triage-nda"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "767a8f6759268e003ee882af8dfb56579aca2121b9dc49a2c65c4e77de93f768"
+      }
+    },
+    "legal-compliance-check": {
+      "id": "legal-compliance-check",
+      "title": "企业合规风险审查清单",
+      "titleEn": "Regulatory Compliance Review",
+      "description": "围绕数据隐私、信息披露与业务合规要求审查方案与对外材料，输出风险整改清单",
+      "descriptionEn": "Screen product plans, policies, and external materials for regulatory and privacy compliance gaps.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/legal/skills/compliance-check",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "legal/skills/compliance-check"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "8dff8ebe7eda9ad5e38f3faf1016a7fc1eeba65bcdb7f5ae45ea507824bbc1c2"
+      }
+    },
+    "ops-vendor-review": {
+      "id": "ops-vendor-review",
+      "title": "供应商准入与履约评估",
+      "titleEn": "Vendor Evaluation & Review",
+      "description": "对供应商报价、资质、SLA 履约及续约风险进行多维度评审与打分",
+      "descriptionEn": "Evaluate vendor proposals, SLA compliance, onboarding readiness, and renewal risks.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/operations/skills/vendor-review",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "operations/skills/vendor-review"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "c2a959a7ed068e34a83984cf223754062e6819deb0ba1ca33eb747b4cc808d5e"
+      }
+    },
+    "ops-risk-assessment": {
+      "id": "ops-risk-assessment",
+      "title": "供应链与业务风险评估矩阵",
+      "titleEn": "Operational & Supply Risk Assessment",
+      "description": "识别采购、供应商履约与运营连续性风险，量化影响概率并制定缓解预案",
+      "descriptionEn": "Identify vendor, supply-chain, and operational risks with likelihood/impact scoring and mitigation plans.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/operations/skills/risk-assessment",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "operations/skills/risk-assessment"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "82e29810a762c396a56f92bbd5c5afd252f7a07c6be69a246c28f7b82c4086d9"
+      }
+    },
+    "sales-call-prep": {
+      "id": "sales-call-prep",
+      "title": "大客户拜访与售前沟通准备",
+      "titleEn": "Sales Call Preparation",
+      "description": "整理客户背景动态、决策链假设、探索性问题清单与拜访议程",
+      "descriptionEn": "Prepare customer research briefs, stakeholder hypotheses, and discovery questions before calls.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/sales/skills/call-prep",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "sales/skills/call-prep"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "4f772694f3f8fc1ef0d8bb8bb868f6c44661160f57c99dd8c9ebf97f7fe2a947"
+      }
+    },
+    "sales-objection-handling": {
+      "id": "sales-objection-handling",
+      "title": "销售异议应答与商机推进",
+      "titleEn": "Sales Objection Handling",
+      "description": "针对价格、竞品对比、安全合规与排期疑虑给出结构化应答话术与下一步动作",
+      "descriptionEn": "Address buyer objections on pricing, competitors, and security with structured responses.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/sales/skills/handle-objection",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "sales/skills/handle-objection"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "88d2da6cd89218459271ab6159ef981b88b6f763148b3955b56277d30acc4e19"
+      }
+    },
+    "support-ticket-triage": {
+      "id": "support-ticket-triage",
+      "title": "客户工单分级与路由排查",
+      "titleEn": "Support Ticket Triage",
+      "description": "快速识别客户工单情绪与严重度、归类问题根因并决定升级流转路径",
+      "descriptionEn": "Categorize, prioritize, and route incoming support tickets with clear escalation paths.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/customer-support/skills/ticket-triage",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "customer-support/skills/ticket-triage"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "d0e5e95443e358ad2a74811b196071d10807ca95aa20351ab5760feeecee1294"
+      }
+    },
+    "support-draft-response": {
+      "id": "support-draft-response",
+      "title": "客户咨询与投诉专业回复",
+      "titleEn": "Customer Support Response Drafting",
+      "description": "先共情后解决，输出得体、准确且符合服务策略的客户答复模板",
+      "descriptionEn": "Draft empathetic, policy-aligned customer replies for inquiries and escalations.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/customer-support/skills/draft-response",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "customer-support/skills/draft-response"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "1a201228b75a98fc3b5d45090cb7443d50df204b2ee748bfc8970790a64f0026"
+      }
+    },
+    "ops-process-optimization": {
+      "id": "ops-process-optimization",
+      "title": "跨团队流程优化与瓶颈诊断",
+      "titleEn": "Business Process Optimization",
+      "description": "梳理业务流程浪费与交接断点，制定可量化的提效与自动化改进方案",
+      "descriptionEn": "Identify workflow bottlenecks and design measurable process and automation improvements.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/operations/skills/process-optimization",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "operations/skills/process-optimization"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "14099838fdbfca24057e934fc22ed17f94629c5e9c9cec470f32e3063d0575f9"
+      }
+    },
+    "pm-write-spec": {
+      "id": "pm-write-spec",
+      "title": "产品需求文档 (PRD) 编写",
+      "titleEn": "Product Spec & PRD Writing",
+      "description": "将业务目标转化为包含用户故事、范围边界、交互逻辑与验收标准的 PRD",
+      "descriptionEn": "Turn product ideas into structured PRDs with user stories, scope, and acceptance criteria.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/product-management/skills/write-spec",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "product-management/skills/write-spec"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "ca6670913878b4ac4582727562bfced5271492a5a800d934f68c9e7bc1cd4dcc"
+      }
+    },
+    "ops-runbook": {
+      "id": "ops-runbook",
+      "title": "标准运维手册与变更 SOP",
+      "titleEn": "Operations Runbook & SOP",
+      "description": "编写含前置检查、执行命令、监控验证与回滚步骤的标准化运维手册",
+      "descriptionEn": "Author operational runbooks with preflight checks, verification, and rollback steps.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/operations/skills/runbook",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "operations/skills/runbook"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "c5c3eaa4c22fff96ec7239ce67eb3e100661b20a2818749e2f7ee21787233185"
+      }
+    },
+    "eng-incident-response": {
+      "id": "eng-incident-response",
+      "title": "线上故障应急与无责复盘",
+      "titleEn": "Engineering Incident Response",
+      "description": "按严重度分级止损、组织时间线通报并产出可落地的无责故障复盘",
+      "descriptionEn": "Coordinate production incident triage, mitigation, and blameless postmortems.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/engineering/skills/incident-response",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "engineering/skills/incident-response"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "9eaa7a974c90395ac7116e82710f74546f38e69f735d78f684ee13fd79646e9a"
+      }
+    },
+    "data-analyze": {
+      "id": "data-analyze",
+      "title": "数据分析与业务洞察简报",
+      "titleEn": "Data Analysis & Insights",
+      "description": "从单点查数到全链路拆解，输出口径严谨、结论先行的数据分析报告",
+      "descriptionEn": "Run structured data analyses from quick lookups to deep metric investigations.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "anthropics",
+      "upstream": {
+        "label": "anthropics/knowledge-work-plugins",
+        "url": "https://github.com/anthropics/knowledge-work-plugins/tree/ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25/data/skills/analyze",
+        "commit": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+        "path": "data/skills/analyze"
+      },
+      "files": {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "SKILL.md": "4ee816363d944c7a959e43384576d979a414f37fff7071c0bfb8935aae10143e"
+      }
+    },
+    "humanizer-zh": {
+      "id": "humanizer-zh",
+      "title": "中文文本去 AI 味润色",
+      "titleEn": "Humanizer-zh (Natural Chinese Prose)",
+      "description": "基于《AI 写作特征》消除公文、邮件和报告中的机械表达与空话，使中文更自然",
+      "descriptionEn": "Remove AI-sounding phrasing and filler from Chinese prose for natural, human writing.",
+      "category": "base",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "op7418",
+      "upstream": {
+        "label": "op7418/Humanizer-zh",
+        "url": "https://github.com/op7418/Humanizer-zh/tree/f4518a8eab97b8bfebc66a89d34320a89bef6930",
+        "commit": "f4518a8eab97b8bfebc66a89d34320a89bef6930",
+        "path": "."
+      },
+      "files": {
+        "LICENSE.txt": "aa00e74769e1b9d8e7fa7094dbfcca9b129a0ded6dce1cf4da050b99146d2fa7",
+        "SKILL.md": "95627fd4437d886f98032ccc62d79136e6310f1fc04e354bb86431795ff206df"
+      }
+    },
+    "chinese-official-writing": {
+      "id": "chinese-official-writing",
+      "title": "中文公文写作与国标排版",
+      "titleEn": "Chinese Official Document Writing (GB/T 9704)",
+      "description": "起草、审校与 GB/T 9704 国标 Word 排版请示、报告、通知、函、纪要等正式公文",
+      "descriptionEn": "Draft, proofread, and format Chinese official documents following GB/T 9704 standards.",
+      "category": "function",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "gongyu0918-debug",
+      "upstream": {
+        "label": "gongyu0918-debug/chinese-official-writing-skill",
+        "url": "https://github.com/gongyu0918-debug/chinese-official-writing-skill/tree/8fa676bdcf47283e164077a9c6ad040cbeb8c2ab/chinese-official-writing",
+        "commit": "8fa676bdcf47283e164077a9c6ad040cbeb8c2ab",
+        "path": "chinese-official-writing"
+      },
+      "files": {
+        "LICENSE": "80f0c345dc22aed5f59c33d0354c43a27642bdf78ec1b0e054bacca4443879ec",
+        "README.md": "3b70469cfe47699ed2266cb165eddc4edf4acc33388b17b81ed4b76eafe26195",
+        "SKILL.md": "8a37895c3a85d5a00b29704544b2acd6093a033b87acacea0134151a2436afc2",
+        "references/addressing-and-style.md": "46ac0a1580e430a4655a3ff4c44e722bbc7778c1bc00936763790c1ff4141cd6",
+        "references/domain-incident-reporting.md": "7fa6efe5c5b4fad263cf5fcca88de765b8a1651f1515871e2de2c98555e8a32d",
+        "references/domain-tech-procurement.md": "f2a3e1ea0250e99a2e076ab1a9f3bcb6cc53587593c2d552fdafe76a39ca785f",
+        "references/editing-and-multisource.md": "1e56c429c65e2da3dbe30a7a359daa9088c2d9158563ed0ebc0b0a65ab9c6629",
+        "references/external-research.md": "3fe3837860a044b41c1e0e021998979c08dc0932803f2eeb63fd882550b14898",
+        "references/format-gbt9704.md": "97aa3eebb97f6db49dd3c55df953047fb0ad3ca419e9a008f9b6c82df921fa96",
+        "references/genre-correspondence-reply.md": "91c716b0a7e8ecefb263d540fb91b7851ce1f73e44a4845341c8207386514b54",
+        "references/genre-explanation-feedback.md": "a95667d0cf9832d38c815b0c6d8f0797b0f3a6262e6a91ed4837a9ea48951367",
+        "references/genre-meetings-research.md": "5d9353209fc69ada4d14254abfb211af370e5d6991514e8e84cb96ebf6f0d4ed",
+        "references/genre-notice-deployment.md": "6d152a1085d13d38f213b7528416882ba70dae21595e2056b8a7824bdc06c071",
+        "references/genre-personnel-certificates.md": "0f1b2b391b0ae9c4e2c0ac3783969af64474bd8483c8e5b7699a7a4fde5d27ef",
+        "references/genre-plan-rules.md": "725b99da151416215320c7e21f09ab55f1f9c6d93820fc652b1efa4a0c334717",
+        "references/genre-report-summary.md": "e4ae2fd415b6da5c5de6f6339ac0a7422aa83bab75565dded6f75d9f5e8ce598",
+        "references/genre-request-application.md": "c927c7dbc5c3baa0f3883115eeb42362c04eb8a2bb9f71b7e19dd49bf2e18181",
+        "references/genre-speech-publicity-news.md": "41271ad7d0a4b485183d08a5adb082d0c8cdddcd73c94fd47320ea5d7b7e7238",
+        "references/genre-statutory-decisions.md": "82da04814ad55c59c148c1ecb0f8affdfab832e8407430dd2ea2b45614e5c5db",
+        "references/prose-lint-usage.md": "1b2a1fba7073c55a7c14f544d9d2be62b66489463cd7dc7e72ce026f0b779b36",
+        "references/review-checklist.md": "6c5b2b51ae946eae379d6968913e0cdb90494ddc7ea48449cd151ab1ae410289",
+        "references/writing-rules.md": "f33b419dc0ef0b65405c7354dbff9b78d87a055248c3e4f5b10796256dab6039",
+        "scripts/build_docx.py": "3bd2d2d4578873c8c9bd4ca6d29e8cc93860907213451c0058b58f5b71c25c17",
+        "scripts/draft_length.py": "674cbcd20db38ec1841309db3c797af81bd2537381d9e726efa59cc1887973ce",
+        "scripts/edit_scope.py": "b6e7d59b95de7425673ad77a44159babea130ac85184f3d5d9c71c67278fdd02",
+        "scripts/material_diff.py": "38b271120ef87bea765c1eb4c7178dfc4d679d822ca9950a650386124321153a",
+        "scripts/patch_docx.py": "5bde00260a84c38aa31c8b44822cbe86f9c865ba4091987cda311b82c91960bd",
+        "scripts/prose_lint.py": "9176529620963ce2c06a98d193e4a5e9211f125d9e118e449fdbfbc02621121c"
+      }
+    },
+    "marketing-copywriting": {
+      "id": "marketing-copywriting",
+      "title": "营销转化文案撰写",
+      "titleEn": "Marketing Copywriting",
+      "description": "撰写高转化落地页、产品介绍、活动主视觉文案、CTA 与邮件营销序列",
+      "descriptionEn": "Write high-conversion landing page, campaign, CTA, and product marketing copy.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "coreyhaines31",
+      "upstream": {
+        "label": "coreyhaines31/marketingskills",
+        "url": "https://github.com/coreyhaines31/marketingskills/tree/911ac974ec2f6891e99622f6fa4b5233fde86878/skills/copywriting",
+        "commit": "911ac974ec2f6891e99622f6fa4b5233fde86878",
+        "path": "skills/copywriting"
+      },
+      "files": {
+        "LICENSE.txt": "b70d71e24e40fce5da8f4b6f9cd862096a048e433db7f3c8cac5e348e6d34591",
+        "SKILL.md": "209ca5af0bd4ee9564167ceb2d7e30f7a04da9da5a95c6f533a664469475a3c1",
+        "references/ai-tells.md": "42b841f27084ffcb6bcb770e4a2d5efd614fe7987842725404d10fcbbceea903",
+        "references/copy-frameworks.md": "d5c15516c71cbd0cd5e5adc0d0ebb64b78b1b425281c3c7a1f08bbb4af54a6bf",
+        "references/natural-transitions.md": "9bd61b0de5be2c4de4ce130c68236b4f290b12737823827a458bb2b4c8584683"
+      }
+    },
+    "marketing-seo-audit": {
+      "id": "marketing-seo-audit",
+      "title": "SEO 诊断与搜索增长审计",
+      "titleEn": "SEO Audit & Search Growth",
+      "description": "排查网站技术 SEO、内容结构、关键词布局与自然流量增长瓶颈",
+      "descriptionEn": "Audit technical SEO, content structure, and organic search ranking opportunities.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "coreyhaines31",
+      "upstream": {
+        "label": "coreyhaines31/marketingskills",
+        "url": "https://github.com/coreyhaines31/marketingskills/tree/911ac974ec2f6891e99622f6fa4b5233fde86878/skills/seo-audit",
+        "commit": "911ac974ec2f6891e99622f6fa4b5233fde86878",
+        "path": "skills/seo-audit"
+      },
+      "files": {
+        "LICENSE.txt": "b70d71e24e40fce5da8f4b6f9cd862096a048e433db7f3c8cac5e348e6d34591",
+        "SKILL.md": "fc03ff0fbb5823990862ff0280c14b13411aaae65e60af8f143c8eee7879e701",
+        "references/ai-writing-detection.md": "f1e273f56ce7e2215ff218bf903680ddcec0fd026ab90c3ebfb3439ed0edfaa4",
+        "references/international-seo.md": "0603022cca968acf7889fc224221aa0e70955ba64355bc18b06f7e86b32f45e5",
+        "references/local-seo-pages-and-measurement.md": "20607ef91c4b8b37346f42130a6f51ed4ce64dc2731b6e1328b5b14f16917fe3",
+        "references/local-seo-profile-and-citations.md": "83b1b63eb6083e7aab1f56c4928335ea2a235e837861a9e9e8043b6af162a1f3",
+        "references/local-seo.md": "d2666d9c225bc36f9737ce612894abbe7e263b5974e2db7c1efc50f6010bb376",
+        "references/rankings-push.md": "1b131c2f93a32d2c990aa7d4e7df8f445d292bfedba3822d6abcfcfdfe203ec8",
+        "references/title-tags.md": "c40b3c6af3600ca15670db8eb81000c7ca6fa25265a6550ccc630f53db3fcf51"
+      }
+    },
+    "marketing-content-strategy": {
+      "id": "marketing-content-strategy",
+      "title": "品牌内容矩阵与选题规划",
+      "titleEn": "Content Strategy & Editorial Planning",
+      "description": "制定面向受众痛点的选题规划、分发节奏与品效合一内容策略",
+      "descriptionEn": "Plan audience-driven editorial topics, content pillars, and multi-channel distribution.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "coreyhaines31",
+      "upstream": {
+        "label": "coreyhaines31/marketingskills",
+        "url": "https://github.com/coreyhaines31/marketingskills/tree/911ac974ec2f6891e99622f6fa4b5233fde86878/skills/content-strategy",
+        "commit": "911ac974ec2f6891e99622f6fa4b5233fde86878",
+        "path": "skills/content-strategy"
+      },
+      "files": {
+        "LICENSE.txt": "b70d71e24e40fce5da8f4b6f9cd862096a048e433db7f3c8cac5e348e6d34591",
+        "SKILL.md": "6bc1c8df711a6c9466e312dca9c99a895bd76989b7a52d0f39dca340db3bc5f5",
+        "references/content-distribution.md": "1861a1aab0627ab29c279000879a9889242da1ba85e677acdc759c66a6241778",
+        "references/headless-cms.md": "efc796ae9596d1efcb876683db2d9b7c10c83e76e1cb69e527097907d5b4fc3f"
+      }
+    },
+    "marketing-launch": {
+      "id": "marketing-launch",
+      "title": "产品发布与大促上线攻略",
+      "titleEn": "Product & Campaign Launch Playbook",
+      "description": "规划产品发布与营销活动上线节奏、渠道协同、物料清单与上线后复盘指标",
+      "descriptionEn": "Plan phased product and campaign launches with channel coordination, checklists, and post-launch review.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "coreyhaines31",
+      "upstream": {
+        "label": "coreyhaines31/marketingskills",
+        "url": "https://github.com/coreyhaines31/marketingskills/tree/911ac974ec2f6891e99622f6fa4b5233fde86878/skills/launch",
+        "commit": "911ac974ec2f6891e99622f6fa4b5233fde86878",
+        "path": "skills/launch"
+      },
+      "files": {
+        "LICENSE.txt": "b70d71e24e40fce5da8f4b6f9cd862096a048e433db7f3c8cac5e348e6d34591",
+        "SKILL.md": "217d9920634cefd4c1bcec9a39ad3bf9a3940563215fed714c21a67d69f312d3",
+        "references/launch-week.md": "b7377a7f83f01571e64538094db4e142adf9f95b650ed26294b0eb84d091d3a1",
+        "references/shipped-changes.md": "873c79d17d3f428147348a9cc2a5e3d6bb8282cf13fc8a143d539840e8abaa96",
+        "references/site-launch-qa.md": "aac0447d0d518468e86e971f4e781b61ee05e81dada402e2edcef709cc6418ab"
+      }
+    },
+    "marketing-ab-testing": {
+      "id": "marketing-ab-testing",
+      "title": "增长实验与 A/B 测试设计",
+      "titleEn": "Growth A/B Testing & Experimentation",
+      "description": "设计严谨的增长实验假设、样本量、核心转化与护栏指标，避免伪显著结论",
+      "descriptionEn": "Design rigorous A/B tests with clear hypotheses, guardrails, sample sizing, and statistical readout.",
+      "category": "business",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "coreyhaines31",
+      "upstream": {
+        "label": "coreyhaines31/marketingskills",
+        "url": "https://github.com/coreyhaines31/marketingskills/tree/911ac974ec2f6891e99622f6fa4b5233fde86878/skills/ab-testing",
+        "commit": "911ac974ec2f6891e99622f6fa4b5233fde86878",
+        "path": "skills/ab-testing"
+      },
+      "files": {
+        "LICENSE.txt": "b70d71e24e40fce5da8f4b6f9cd862096a048e433db7f3c8cac5e348e6d34591",
+        "SKILL.md": "518bfe5c25887c4b47f145ed87e75f20bca8f5a13d16add043702908f15cd630",
+        "references/sample-size-guide.md": "53525ddf0e904477262dc3dbc89d4bd4205f2e07d655616de91e22a310f768c4",
+        "references/test-templates.md": "761a40b9de8d16f18fa7f60b59e77aa749607ac8014af43e0b022f47fa87c812"
+      }
+    },
+    "ui-ux-pro-max": {
+      "id": "ui-ux-pro-max",
+      "title": "UI/UX 设计系统与规范大师",
+      "titleEn": "UI/UX Pro Max Design Intelligence",
+      "description": "涵盖多风格设计系统、配色、字体排版、图表选型与无障碍设计的 UI/UX 指南",
+      "descriptionEn": "Comprehensive UI/UX design intelligence for color palettes, typography, charts, and accessibility.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "nextlevelbuilder",
+      "upstream": {
+        "label": "nextlevelbuilder/ui-ux-pro-max-skill",
+        "url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/tree/9ea32acb021f2a8cc1389cc941f9219c75d16e8e/.claude/skills/ui-ux-pro-max",
+        "commit": "9ea32acb021f2a8cc1389cc941f9219c75d16e8e",
+        "path": ".claude/skills/ui-ux-pro-max"
+      },
+      "files": {
+        "LICENSE.txt": "738f69dfa83db5c347c678fb9d90e560877059f0de93a327c39001bff92dc014",
+        "SKILL.md": "1cb96476a5049743422391163363a86404abd224c8309f3ab970064a33e0ddad",
+        "data/app-interface.csv": "331e7cf2c0b222d80c566c5f255c63cb339f65bfd02e471a720f28e4864a9f08",
+        "data/charts.csv": "80045f5793cbeca3b1373831851c992444a38967960cbba900c1472f1420e978",
+        "data/colors.csv": "f14cc97bc4c3527e6181b2ec3231704271249ca4ad56dcaa9bf562ab795a3dd7",
+        "data/icons.csv": "50816c6012030178195a16ee481ebf58b47bd985d70e8ec58886cc83f6eddafc",
+        "data/landing.csv": "9a2edd3bb676c2a58f00ade7a062e285222d4297bfd847c8d5b056f0dbbf52d0",
+        "data/motion.csv": "f3fde3b915b2d9eeb7aed034ca728fc0a9cf497421b28ded07154dea69e66933",
+        "data/products.csv": "2b78d254f0fe0cc137ee811df280215c257868df24d2041264624d01f747f511",
+        "data/react-performance.csv": "3d925802539abac5afeb63ae8aa1960b7229ad271b3a47caed40ab2d97ad0734",
+        "data/stacks/angular.csv": "704be83f2bad30c7e6de01afb113ffa01e0c458762f48b7102f31ba2367b5553",
+        "data/stacks/astro.csv": "2c2f55fadaafc05e04cc321c8194a1a28b656e6757fe2ba316f41b16428299c6",
+        "data/stacks/avalonia.csv": "442fca14675a020683473e7e49f08abb27b9df0765c80efe54aef61f1a4ac258",
+        "data/stacks/flutter.csv": "64dba0ac17349f28bce517a0f5f48c54d9ed2e487ec0c0258303463b382f41a0",
+        "data/stacks/html-tailwind.csv": "d05a581d20af57b8ca0104a6d31d90a07c437d500662a96c3029fc2f9a4678ee",
+        "data/stacks/javafx.csv": "2e819b8d5abdd23ad4dae0991650fdb57af497aabd68b37463aa9c442944c869",
+        "data/stacks/jetpack-compose.csv": "699de218b286948eaec7d15767b6e1350ee299167e49bf476d82e3ff58724e0a",
+        "data/stacks/laravel.csv": "854ea4daa5fc61292d22235ad33b49ba3fe22423c3de8d3cb03758ffed3b59f9",
+        "data/stacks/nextjs.csv": "ecd2c27b2ea0127d203ae726060efcdd7335b5e83f96b99e4f3befbbfeebd5a4",
+        "data/stacks/nuxt-ui.csv": "9c0179d559abe39ad63b958b54cb29c82be1dd20706430476096ea8967bfa328",
+        "data/stacks/nuxtjs.csv": "3d9b54ed2d151bd9c86e9e5609b8a6f88a00c4c52fa601a30af96c49b2c4d176",
+        "data/stacks/pyside6-qss.csv": "95c9f067dc6b250ea0b0eb6175ec41fc1e366524d6971202a4b71267518ea238",
+        "data/stacks/react-native.csv": "ba31dd9c0c04da6bc02a74448bf121f9c0728ae5ba3b4d47b487778b0a1135b5",
+        "data/stacks/react.csv": "4dd176a9787e5c6306b5df94158d75955adcdc6edab41ce5286641a5842303c1",
+        "data/stacks/shadcn.csv": "e56cfde5b74907836ac3582a4779d5b7f3d206a702ab81b8669a1b668c3eeb51",
+        "data/stacks/svelte.csv": "f6e379ba802941ba26b01d4ffbe3cd39120f2587659a1d93851c707f66bc13db",
+        "data/stacks/swiftui.csv": "bdd9231ff3ad658f4e7c063e1eb49df2fd09ac8d90631a86df899b39833b9623",
+        "data/stacks/threejs.csv": "155d583b9c64da0df4b6c6cb060c02eab222505e0734d6353da02c9e2b5d982b",
+        "data/stacks/uno.csv": "a0474363e4225b5367214d5675fd3e075f137026f9500f0d04357882ef4f6d48",
+        "data/stacks/uwp.csv": "c409f08c1fbba1f1029f1acaa554e7b4471cc85517a5751c9f2e62465badcd5c",
+        "data/stacks/vue.csv": "b655f1ebb9dff2652d15981f31b1784c8a6d4759efd2815a14f3088257569f95",
+        "data/stacks/winui.csv": "e676dc1c13ee6c205c40b0746f1335150a346c7a49a0616d2545bc3d2c930c85",
+        "data/stacks/wpf.csv": "9781a9950b20333637b30a02e498b7efca21b618a3eeb8665836f3ac6e974da7",
+        "data/styles.csv": "a9b6cadbd1cb9e7cb8398a3b445e0691d01e42ed5e5efa60a5d0c08c99c8100d",
+        "data/typography.csv": "321fc446e89024488ebae96dda93efc4d2307bd8bddb240857ad51364f6782c8",
+        "data/ui-reasoning.csv": "60b8b1a0fc426d65c8d536fbd348e89e6c6484ab9cb54ddbcfe85b4339d960f9",
+        "data/ux-guidelines.csv": "03b89ae5e237ab2f23a2e9a7ecebd5d70e42776341d0d7eb7302393fbd79c26a",
+        "references/pro-rules.md": "a70245dd2ddd295d363cb162269aa692fae82ace82f435caf91ef79f5433565f",
+        "references/quick-reference.md": "96abf9945ed3f0b14a304d45a4d0a1453cce37f8130977caad0940415167eb3c",
+        "scripts/core.py": "7eacf8d076badec555ea17366a3c538db1a72c32dda9d36c29e21d78aa0e578d",
+        "scripts/design_system.py": "80630f9b17bda3f113ee247380052b99455ae478507b5df782cb26dd7382bbab",
+        "scripts/preview.py": "da5cd285784563fc081bdf4d225c8e2e774cf1b2cfa98591d967b62656916256",
+        "scripts/reasoning_contract.py": "b8bac1af82aa280d3e06f00aabaeac4337e632996b07fed874e2b6ee6e9c5913",
+        "scripts/search.py": "c1ba6faba36f705f0c52893e0456a394e38128bc9c09aa5089fa747a3384e09a"
+      }
+    },
+    "requesting-code-review": {
+      "id": "requesting-code-review",
+      "title": "PR 代码评审与质量门禁",
+      "titleEn": "Code Review & PR Verification",
+      "description": "对照需求、边界条件、安全性与测试覆盖开展系统化代码评审",
+      "descriptionEn": "Conduct structured code reviews checking correctness, edge cases, security, and tests.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "obra",
+      "upstream": {
+        "label": "obra/superpowers",
+        "url": "https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/requesting-code-review",
+        "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+        "path": "skills/requesting-code-review"
+      },
+      "files": {
+        "LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+        "SKILL.md": "2180e14a448e9410bec88e6646a2d1f0ce7fdd58de27388c1e052e929679d2bc",
+        "code-reviewer.md": "82e370be6b3447523816286195571e4216ba56ba1ad6ad0e87862294c4c78dcb"
+      }
+    },
+    "systematic-debugging": {
+      "id": "systematic-debugging",
+      "title": "系统化根因定位与调试",
+      "titleEn": "Systematic Root-Cause Debugging",
+      "description": "在修复前先复现、隔离变量与追到真实根因，杜绝盲目猜测式改代码",
+      "descriptionEn": "Reproduce, isolate, and trace bugs to their root cause before applying fixes.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "obra",
+      "upstream": {
+        "label": "obra/superpowers",
+        "url": "https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/systematic-debugging",
+        "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+        "path": "skills/systematic-debugging"
+      },
+      "files": {
+        "LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+        "SKILL.md": "51c6435d98c83c42c96ba7c35725a0b2c376cd487fb1a4e6bd0ddbe7e33ef202",
+        "condition-based-waiting-example.ts": "40ae5ebe497fdf310200e43fe986552546d0a22837c0d39e855db1cfd33eb88e",
+        "condition-based-waiting.md": "e89fec8400d6cd50f43407cec9fab50976ba4d55d0ec2eb51c0bd68036b54c26",
+        "defense-in-depth.md": "1e175fb86fc357e58c6aebf5441e481e1b7868b4380c0456b63a17eefbd18ba7",
+        "find-polluter.sh": "dd7b8f13c4cc2a24b33ff87b18da9248f3e1c80a085c3316224f69ff0fa5c43c",
+        "root-cause-tracing.md": "75b933b6a8c40bdb2031b10f21654395b56ec6ab6bc7b018c18d3fe57aeb7fb8"
+      }
+    },
+    "test-driven-development": {
+      "id": "test-driven-development",
+      "title": "测试驱动开发 (TDD) 规范",
+      "titleEn": "Test-Driven Development (TDD)",
+      "description": "遵循“红—绿—重构”循环编写高质量自动化测试并验证实现边界",
+      "descriptionEn": "Follow red-green-refactor cycles to build reliable, well-tested software.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "obra",
+      "upstream": {
+        "label": "obra/superpowers",
+        "url": "https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/test-driven-development",
+        "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+        "path": "skills/test-driven-development"
+      },
+      "files": {
+        "LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+        "SKILL.md": "64b03fce4aee5a97a93160cea8111f3ba13a17b7c001db4bd5836d67fd10705d",
+        "writing-good-tests.md": "51471c853306ff92ca8bb41dcaea05f31c0e46b03651f8f3c99754b7172f4ae1"
+      }
+    },
+    "security-and-hardening": {
+      "id": "security-and-hardening",
+      "title": "应用安全审计与系统加固",
+      "titleEn": "Security Audit & Hardening",
+      "description": "排查认证授权、注入、XSS/CSRF、密钥泄露与 OWASP Top 10 安全风险",
+      "descriptionEn": "Audit authentication, injection, secrets handling, and OWASP Top 10 security risks.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "addyosmani",
+      "upstream": {
+        "label": "addyosmani/agent-skills",
+        "url": "https://github.com/addyosmani/agent-skills/tree/57d90c8b288b6d87787e6451f24af6e095ef4488/skills/security-and-hardening",
+        "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+        "path": "skills/security-and-hardening"
+      },
+      "files": {
+        "LICENSE.txt": "6f202f8bd568cd730dbb2b0d1f8e243bc74c2fa1f64dbce9b2c7ea08bd5c9fd7",
+        "SKILL.md": "61eb8050566ffab5ab0f891c247cacae615f685b83f0d9e02283561761ea692b",
+        "references/hardening-patterns.md": "873ee9a5a7471c09e828923975acb5f2acde3ccabbe53f6d68380e3f8c7508a5",
+        "references/shared/security-checklist.md": "594615c28ae13b90c53bf723aa5d43fd96dc2f0e707b3f56727dc91243a2815a"
+      }
+    },
+    "playwright-cli": {
+      "id": "playwright-cli",
+      "title": "Playwright 浏览器自动化测试",
+      "titleEn": "Playwright CLI Browser Testing",
+      "description": "使用官方 playwright-cli 开展网页 E2E 自动化测试、元素定位与页面调试",
+      "descriptionEn": "Automate browser interactions, E2E flows, and UI debugging with official playwright-cli.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "Apache-2.0",
+      "author": "microsoft",
+      "upstream": {
+        "label": "microsoft/playwright-cli",
+        "url": "https://github.com/microsoft/playwright-cli/tree/57a222af808cdabefb76413a8f4f10f8562e4ca2/skills/playwright-cli",
+        "commit": "57a222af808cdabefb76413a8f4f10f8562e4ca2",
+        "path": "skills/playwright-cli"
+      },
+      "files": {
+        "LICENSE.txt": "9a7110fc2d2f964038e5dc49128f908f29f47a574c961cba16085914e879cbda",
+        "SKILL.md": "1c4c34000f6102ee71fe91bf25351a221f7da37f48f2d556e1756f66e17d356f",
+        "references/element-attributes.md": "bf19aa4671e0a50a0fefa9c790f39124e803060eefe395042b723c29fcb7faa2",
+        "references/playwright-tests.md": "c5b0719fef2cfdff50bd744051b2f9afc119775db4b48e9b2882c1cf3886797c",
+        "references/pr-attachments.md": "24b118e74598be72e73e24fe223d295b9099c85b1860a7c8f6e5690c9038fa2a",
+        "references/request-mocking.md": "54e801c9663fc2b6d68ceb058cb1c360724c2499f42acc7852a68e83e5b5f37c",
+        "references/running-code.md": "eac97e0b77e723f8b1d7b64f276f92efa72f74453f45a805352d27ea1853a495",
+        "references/session-management.md": "2f4d953136cbfb998136095c064c38f4223ea049d6e13610e17db078dde8971c",
+        "references/storage-state.md": "71e90f774b5a7d61367f2336940f30be7c5693d43197b63d1154634b99ae5045",
+        "references/test-generation.md": "b9c5dda349a469b9abf9f10f3787135e6521f433f5743de399a164e14e76f7ce",
+        "references/tracing.md": "4e397e16e6bd92d8696cb815c4ee6dc4ce0be1da9e760e261a9c30b44c7857c7",
+        "references/video-recording.md": "1c800b897824cb54394c34265d8ebffdbb530adfc8d612c5d798b667a1799f48"
+      }
+    },
+    "sql-optimization": {
+      "id": "sql-optimization",
+      "title": "SQL 性能调优与执行计划分析",
+      "titleEn": "SQL Query Optimization",
+      "description": "优化复杂 SQL 查询、索引设计、执行计划分析与慢查询治理",
+      "descriptionEn": "Tune SQL queries, analyze execution plans, design indexes, and eliminate slow queries.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "github",
+      "upstream": {
+        "label": "github/awesome-copilot",
+        "url": "https://github.com/github/awesome-copilot/tree/a79765242d31b158ce279f11a88f7eb155a52aea/skills/sql-optimization",
+        "commit": "a79765242d31b158ce279f11a88f7eb155a52aea",
+        "path": "skills/sql-optimization"
+      },
+      "files": {
+        "LICENSE.txt": "e32449d23085399adc1222f7a17408b730550258e51627c153cb108ca9955823",
+        "SKILL.md": "d87639dea8e0208e2161b78b22f6427b0fdf59e95e693b40d48b1226a0c35ccf"
+      }
+    },
+    "mermaid-diagrams": {
+      "id": "mermaid-diagrams",
+      "title": "Mermaid 架构与流程图绘制",
+      "titleEn": "Mermaid Architecture & Flow Diagrams",
+      "description": "绘制规范的 Mermaid 流程图、时序图、状态机、ER 图与系统架构图",
+      "descriptionEn": "Author valid Mermaid flowcharts, sequence diagrams, ERDs, and architecture visuals.",
+      "category": "tech",
+      "defaultDistribution": "profile",
+      "source": "skills-sh",
+      "license": "MIT",
+      "author": "softaworks",
+      "upstream": {
+        "label": "softaworks/agent-toolkit",
+        "url": "https://github.com/softaworks/agent-toolkit/tree/3027f20f3181758385a1bb8c022d4041dfb4de84/skills/mermaid-diagrams",
+        "commit": "3027f20f3181758385a1bb8c022d4041dfb4de84",
+        "path": "skills/mermaid-diagrams"
+      },
+      "files": {
+        "LICENSE.txt": "4b4447da5344f8b2d3a8a19ba8366d1ac7a24d9ab4690bd04576dc772ddf8321",
+        "README.md": "e2f7f6e8d4415c57368cf0492eb98b12be18526f963383a9e64dcb741eb602de",
+        "SKILL.md": "79bca3c767a821a28aa7d83a9673010b2066afa4889923ea5946153c8967e824",
+        "references/advanced-features.md": "5b816a153915de49ccae229a70103e724f68c3fc8b7a5b38f67a59f973af37bc",
+        "references/architecture-diagrams.md": "117bc72208e20dacb355d007b444dce7433f174a0ba9b76ab0a3361b8d580706",
+        "references/c4-diagrams.md": "28e73813c730721995aab4084b913459687a8065f28e2a5e8ef7a94cd8116fd9",
+        "references/class-diagrams.md": "5eba3606f37be8409843826901f0c846a1bd4796e2e9145c787d4e5ba1646ce3",
+        "references/erd-diagrams.md": "639ee58f4925e0721fc3a2c70fd083ec256fe861baa62a56d039c01315fc58ff",
+        "references/flowcharts.md": "73b599797659ced9211ab947e3d4aee4f3ef2bfb4c1aefcfd6537276d2a21f96",
+        "references/sequence-diagrams.md": "11900f082d21c7e3fc0addcd2bf50689a1c36a5af806207942a2f772cb5e2b3b"
+      }
+    }
+  }
+}

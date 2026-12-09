@@ -1,9 +1,11 @@
-// Scene-pack templates: one-click starter profiles for common mainland-China departments and roles.
-import { t, tf } from './i18n.js'
+// Scene-pack templates: one-click starter profiles for common mainland-China departments, roles, and IM platforms.
+import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
 import { companyModelRoute, toolLabel } from './page-profiles.js'
 import { orgTreePicker, targetKey } from './org-tree.js'
-import { SCENE_CATEGORIES, SCENE_PACKS, SCENE_POLICIES, buildPackSpec, defaultTargets, pickDefaultModel } from './scene-packs.js'
+import {
+  SCENE_CATEGORIES, SCENE_PACKS, SCENE_POLICIES, buildPackSpec, defaultTargets, pickDefaultModel, shouldAutoSelectPack,
+} from './scene-packs.js'
 import { badge, busy, button, callout, h, icon, openDialog, orgDisplayName, pageHead, panel, toast } from './ui.js'
 
 function policyBadge(pack) {
@@ -11,24 +13,84 @@ function policyBadge(pack) {
   return badge(t(policy.label), pack.policy === 'standard' ? 'plain' : 'warn plain')
 }
 
-function skillDescription(item) {
-  return /\ndescription: (.*)\n/.exec(item.files['SKILL.md'])?.[1] ?? ''
+export function presetTitle(item) {
+  if (!item) return ''
+  return lang === 'en' ? (item.titleEn || item.title) : item.title
 }
 
-/** Read-only preview of everything a template would create. */
-function previewDrawer(pack, { modelRoute, catalogModels = [], useModels = false } = {}) {
+export function presetDescription(item) {
+  if (!item) return ''
+  return lang === 'en' ? (item.descriptionEn || item.description) : item.description
+}
+
+export function presetSourceLabel(item) {
+  if (!item) return ''
+  if (item.source === 'lark-official') return tf('飞书官方 · {license}', { license: item.license })
+  if (item.source === 'dingtalk-official') return tf('钉钉官方 · {license}', { license: item.license })
+  if (item.source === 'wecom-official') return tf('企业微信官方 · {license}', { license: item.license })
+  return tf('skills.sh · {license}', { license: item.license })
+}
+
+export function presetStatusBadge(item) {
+  if (!item) return null
+  if (item.status === 'installed') return badge(t('复用 Skill 库'), 'ok')
+  if (item.status === 'customized') return badge(t('复用库中自定义版本'), 'warn')
+  return badge(t('将自动入库'), 'plain')
+}
+
+/** Read-only preview of everything a template would create, with lazy SKILL.md inspection. */
+function previewDrawer(pack, { presetById = new Map(), modelRoute, catalogModels = [], useModels = false } = {}) {
   const policy = SCENE_POLICIES[pack.policy] ?? SCENE_POLICIES.standard
   const denied = [...new Set(policy.deny.map(toolLabel))]
   const routeIds = modelRoute ? new Set(modelRoute.route.models.map(model => model.id)) : null
   const defaultModel = useModels && modelRoute
     ? pickDefaultModel(pack, catalogModels.filter(model => routeIds.has(model.id)))
     : undefined
+
+  const skillBoxes = (pack.skillIds ?? []).map((id) => {
+    const meta = presetById.get(id)
+    const pre = h('pre', { class: 'code notice-text' }, t('展开后加载 SKILL.md 内容…'))
+    const filesMeta = h('div', { class: 'muted' }, meta ? tf('共 {n} 个文件', { n: meta.fileCount }) : '')
+    const details = h('details', { class: 'details-box' },
+      h('summary', {},
+        meta ? presetTitle(meta) : id,
+        ' ',
+        h('span', { class: 'mono' }, id),
+        meta && ' ',
+        meta && badge(presetSourceLabel(meta), 'plain'),
+        meta && ' ',
+        meta && presetStatusBadge(meta)),
+      meta && presetDescription(meta) && h('p', { class: 'muted' }, presetDescription(meta)),
+      h('div', { class: 'title-line' },
+        filesMeta,
+        meta?.upstream?.url && h('a', { href: meta.upstream.url, target: '_blank', rel: 'noreferrer' }, t('查看来源 ↗'))),
+      pre)
+    let loaded = false
+    details.addEventListener('toggle', () => {
+      if (!details.open || loaded) return
+      loaded = true
+      pre.textContent = t('正在加载…')
+      void api('GET', '/admin/api/preset-skills/' + encodeURIComponent(id) + '?preview=1')
+        .then((detail) => {
+          pre.textContent = detail.files?.['SKILL.md'] ?? ''
+          const names = detail.fileNames ?? Object.keys(detail.files ?? {})
+          filesMeta.textContent = tf('共 {n} 个文件：{files}', { n: names.length, files: names.slice(0, 6).join('、') + (names.length > 6 ? '…' : '') })
+        })
+        .catch(() => {
+          loaded = false
+          pre.textContent = t('加载 Skill 预览失败，请收起后重试')
+        })
+    })
+    return details
+  })
+
   return openDialog({
     title: t(pack.name),
     drawer: true,
     build: (close) => ({
       body: [
         h('p', { class: 'muted' }, t(pack.description)),
+        pack.cliNote && callout('info', t(pack.cliNote)),
         useModels && modelRoute && [
           h('div', { class: 'section-title' }, t('默认模型')),
           h('p', { class: 'muted' }, defaultModel
@@ -42,11 +104,9 @@ function previewDrawer(pack, { modelRoute, catalogModels = [], useModels = false
         h('p', { class: 'muted' }, pack.target === 'tenant'
           ? t('分配给全员')
           : tf('按部门名称自动匹配：{keywords}', { keywords: pack.keywords.join('、') })),
-        h('div', { class: 'section-title' }, tf('内置 Skill（{n}）', { n: pack.skills.length })),
-        ...pack.skills.map(item => h('details', { class: 'details-box' },
-          h('summary', {}, h('span', { class: 'mono' }, item.name), ' · ', skillDescription(item)),
-          h('pre', { class: 'code notice-text' }, item.files['SKILL.md']))),
-        h('p', { class: 'faint' }, t('创建后会成为普通场景包，可在详情页继续调整模型、工具权限、插件、Skill 与 MCP。')),
+        h('div', { class: 'section-title' }, tf('关联 Skill（{n}）', { n: pack.skillIds.length })),
+        ...skillBoxes,
+        h('p', { class: 'faint' }, t('创建时将自动把缺失的预置 Skill 写入「Skill 库」（按场景包下发）并建立引用，不会覆盖库中已有同名 Skill；创建后可在场景包与 Skill 库中随时调整或同步更新。')),
       ].flat().filter(Boolean),
       actions: [button(t('关闭'), { onclick: () => close() })],
     }),
@@ -85,23 +145,33 @@ function adjustTargetsDialog(ctx, pack, departments, users, current) {
 
 export async function render(ctx) {
   const isDirect = ctx.me.gateway === 'direct'
-  const [profiles, departments, users, office, catalog] = await Promise.all([
+  const [profiles, departments, users, office, presetCatalog, identity, catalog] = await Promise.all([
     api('GET', '/admin/api/profiles'),
     api('GET', '/admin/api/departments').catch(() => []),
     api('GET', '/admin/api/users').catch(() => []),
     api('GET', '/admin/api/office-skills').catch(() => null),
+    api('GET', '/admin/api/preset-skills').catch(() => ({ skills: [] })),
+    api('GET', '/admin/api/identity').catch(() => null),
     isDirect ? api('GET', '/admin/api/catalog').catch(() => ({ upstreams: [], models: [] })) : Promise.resolve({ upstreams: [], models: [] }),
   ])
   const writable = ctx.canWrite()
   const deptById = new Map(departments.map(dep => [dep.id, dep]))
   const userById = new Map(users.map(user => [user.id, user]))
+  const presetById = new Map((presetCatalog?.skills ?? []).map(item => [item.id, item]))
   const existingNames = new Set(profiles.map(profile => profile.name))
   const exists = (pack) => existingNames.has(pack.name) || existingNames.has(t(pack.name))
+  const shellToolSet = new Set(SCENE_POLICIES.office.deny)
+  const hasExistingRestricted = profiles.some(profile => !profile.archived && (profile.spec?.tools?.deny ?? []).some(tool => shellToolSet.has(tool)))
   const modelRoute = companyModelRoute(ctx, catalog, profiles)
   const missingOffice = (office?.skills ?? []).filter(item => item.status === 'missing')
+  const directorySource = identity?.directory?.source ?? identity?.configured?.directory?.kind ?? null
 
   const targets = new Map(SCENE_PACKS.map(pack => [pack.id, defaultTargets(pack, departments)]))
-  const selected = new Set(SCENE_PACKS.filter(pack => !exists(pack) && (pack.target === 'tenant' || targets.get(pack.id).length > 0)).map(pack => pack.id))
+  const selected = new Set(
+    SCENE_PACKS
+      .filter(pack => shouldAutoSelectPack(pack, { exists: exists(pack), targets: targets.get(pack.id) }))
+      .map(pack => pack.id),
+  )
   const options = { seedOffice: missingOffice.length > 0, models: modelRoute !== undefined }
 
   const targetText = (item) => {
@@ -111,6 +181,7 @@ export async function render(ctx) {
   }
 
   const summary = h('span')
+  const imConflictHost = h('div')
   const createLabel = h('span', {}, t('创建场景包'))
   const createButton = button(createLabel, { kind: 'primary', iconName: 'plus', onclick: () => void create() })
   const updateSummary = () => {
@@ -121,6 +192,11 @@ export async function render(ctx) {
       : tf('已选 {n} 个场景模板，将分配给 {m} 个对象', { n: chosen.length, m: objects.size })
     createLabel.textContent = chosen.length === 0 ? t('创建场景包') : tf('创建 {n} 个场景包', { n: chosen.length })
     createButton.disabled = !writable || chosen.length === 0
+    const hasIm = chosen.some(pack => Boolean(pack.imSource))
+    const hasRestricted = hasExistingRestricted || chosen.some(pack => pack.policy !== 'standard')
+    imConflictHost.replaceChildren(hasIm && hasRestricted
+      ? callout('warn', t('已勾选办公 IM 联动包，且当前选择或已有场景包中包含「办公安全 / 严格管控」等禁用终端命令的策略：多场景包权限取并集，命中受控部门的成员将无法执行 IM CLI 终端命令。如需为这些部门开放 IM 联动，请在创建后调整其部门工具权限。'))
+      : '')
   }
 
   const redrawCard = new Map()
@@ -138,6 +214,7 @@ export async function render(ctx) {
       const done = exists(pack)
       const on = selected.has(pack.id) && !done
       const list = targets.get(pack.id)
+      const imMatch = pack.imSource && directorySource === pack.imSource
       host.replaceChildren(h('div', { class: 'check scene-card' + (on ? ' on' : '') + (done ? ' disabled' : '') },
         h('label', { class: 'scene-card-main' },
           h('input', { type: 'checkbox', checked: on, disabled: done || !writable, onchange: (event) => {
@@ -147,7 +224,11 @@ export async function render(ctx) {
             updateSummary()
           } }),
           h('div', {},
-            h('div', { class: 'check-title title-line' }, t(pack.name), done ? badge(t('已创建'), 'ok') : policyBadge(pack)),
+            h('div', { class: 'check-title title-line' },
+              t(pack.name),
+              done ? badge(t('已创建'), 'ok') : policyBadge(pack),
+              !done && imMatch && badge(t('已接入通讯录'), 'ok'),
+              badge(tf('{n} 个 Skill', { n: pack.skillIds.length }), 'plain')),
             h('div', { class: 'check-desc' }, t(pack.description)))),
         h('div', { class: 'scene-card-foot' },
           h('div', { class: 'scene-card-targets', title: list.map(targetText).join('、') }, icon(pack.target === 'tenant' ? 'overview' : 'tree'),
@@ -164,7 +245,7 @@ export async function render(ctx) {
               draw()
               updateSummary()
             } }),
-            button(t('预览'), { kind: 'small ghost', onclick: () => previewDrawer(pack, { modelRoute, catalogModels: catalog.models, useModels: options.models }) })))))
+            button(t('预览'), { kind: 'small ghost', onclick: () => previewDrawer(pack, { presetById, modelRoute, catalogModels: catalog.models, useModels: options.models }) })))))
     }
     redrawCard.set(pack.id, draw)
     draw()
@@ -194,41 +275,52 @@ export async function render(ctx) {
     const chosen = SCENE_PACKS.filter(pack => selected.has(pack.id) && !exists(pack))
     if (chosen.length === 0) return
     await busy(createButton, async () => {
-      if (options.seedOffice && missingOffice.length > 0) await api('POST', '/admin/api/office-skills/seed')
       const created = []
       const failed = []
       let assigned = 0
-      for (const [index, pack] of chosen.entries()) {
-        createLabel.textContent = tf('正在创建 {i} / {n}', { i: index + 1, n: chosen.length })
-        try {
-          const spec = buildPackSpec(pack, options.models ? { modelRoute, catalogModels: catalog.models, translate: t } : { translate: t })
-          const profile = await api('POST', '/admin/api/profiles', { name: t(pack.name), description: t(pack.description), spec })
-          created.push(profile)
-          const list = targets.get(pack.id)
-          if (list.length > 0) {
-            await api('PUT', '/admin/api/bindings', { profileId: profile.id, targets: list.map(({ type, id }) => ({ type, id: type === 'tenant' ? '' : id })), baseIds: [] })
-            assigned += 1
-          }
-        } catch (error) {
-          failed.push(t(pack.name) + (error?.message ? '（' + error.message + '）' : ''))
+      let seededCount = 0
+      try {
+        const neededSkillIds = [...new Set(chosen.flatMap(pack => pack.skillIds))]
+        if (neededSkillIds.length > 0) {
+          createLabel.textContent = t('正在导入预置 Skill…')
+          const seeded = await api('POST', '/admin/api/preset-skills/seed', { ids: neededSkillIds })
+          seededCount = seeded.created?.length ?? 0
         }
-      }
-      if (failed.length > 0) toast(tf('以下场景包未能创建或分配：{names}', { names: failed.join('、') }), 'bad')
-      if (created.length > 0) {
-        toast(assigned > 0
-          ? tf('已创建 {n} 个场景包，其中 {m} 个已分配，在线设备将自动同步', { n: created.length, m: assigned })
-          : tf('已创建 {n} 个场景包，分配后将自动同步至客户端', { n: created.length }))
-        location.hash = '#/profiles'
-      } else {
-        ctx.refresh()
+        if (options.seedOffice && missingOffice.length > 0) await api('POST', '/admin/api/office-skills/seed')
+        for (const [index, pack] of chosen.entries()) {
+          createLabel.textContent = tf('正在创建 {i} / {n}', { i: index + 1, n: chosen.length })
+          try {
+            const spec = buildPackSpec(pack, options.models ? { modelRoute, catalogModels: catalog.models, translate: t } : { translate: t })
+            const profile = await api('POST', '/admin/api/profiles', { name: t(pack.name), description: t(pack.description), spec })
+            created.push(profile)
+            const list = targets.get(pack.id)
+            if (list.length > 0) {
+              await api('PUT', '/admin/api/bindings', { profileId: profile.id, targets: list.map(({ type, id }) => ({ type, id: type === 'tenant' ? '' : id })), baseIds: [] })
+              assigned += 1
+            }
+          } catch (error) {
+            failed.push(t(pack.name) + (error?.message ? '（' + error.message + '）' : ''))
+          }
+        }
+        if (failed.length > 0) toast(tf('以下场景包未能创建或分配：{names}', { names: failed.join('、') }), 'bad')
+        if (created.length > 0) {
+          toast(assigned > 0
+            ? tf('已创建 {n} 个场景包（{m} 个已分配，入库 {s} 个预置 Skill），在线设备将自动同步', { n: created.length, m: assigned, s: seededCount })
+            : tf('已创建 {n} 个场景包（入库 {s} 个预置 Skill），分配后将自动同步至客户端', { n: created.length, s: seededCount }))
+          location.hash = '#/profiles'
+        }
+      } finally {
+        if (created.length === 0 && (seededCount > 0 || failed.length > 0)) ctx.refresh()
+        updateSummary()
       }
     })
   }
 
   ctx.render([{ label: t('场景包'), href: '#/profiles' }, { label: t('场景模板') }], [
     pageHead({ title: t('场景模板') }),
-    callout('info', t('按中国内地企业常见的部门与岗位分工预置，每个模板包含适配岗位的工具权限和中文 Skill，并会按部门名称自动匹配分配对象。勾选后一键创建，之后可在场景包中随时调整。')),
+    callout('info', t('按中国内地企业常见的部门、岗位及办公 IM（飞书/钉钉/企业微信）预置。每个模板从精选开源 Skill 预置库（官方开源与 skills.sh 规范仓库）关联对应技能并写入 Skill 库，创建后可在场景包与 Skill 库中随时互通调整。')),
     ...optionNotes,
+    imConflictHost,
     optionItems.length > 0 && panel({ title: t('初始化选项'), body: h('div', { class: 'checks two' }, optionItems) }),
     ...SCENE_CATEGORIES.map((category) => {
       const packs = SCENE_PACKS.filter(pack => pack.category === category.id)

@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-09
+
+- **场景模板与 Skill 库单源互通**：19 套部门及办公 IM 场景模板全部改为通过 `spec.skillLibrary` 引用 Skill 库条目，创建时原子导入缺失的预置 Skill，在 Skill 库更新后自动联动同步到所有绑定场景包；支持在场景包详情页搜索引用 Skill 库、并将旧版内嵌 Skill 一键「转入 Skill 库」。
+- **70 个纯开源预置 Skill 库与官方 IM CLI 套件**：全部采用来自固定 commit 上游仓库的开源 Skill（仅允许 `MIT` / `Apache-2.0` 协议并保留原始 `LICENSE` 与钉钉 `NOTICE`），新增飞书官方 `larksuite/cli`（11 个）、钉钉官方 `dingtalk-workspace-cli / dws`（9 个）、企业微信官方 `wecom-cli`（9 个）以及 `skills.sh` 规范仓库（41 个）；IM 联动包默认不自动勾选并在存在受控工具限制时实时给出并集冲突提醒。
+- **内网 npm 镜像源与 `.tgz` 插件托管**：支持在插件市场直接上传 `.tgz` 插件包并由服务端内置只读 npm 源托管，支持组织默认与场景包级内部 npm 镜像及备用镜像源配置。
+- **可配置 OIDC 声明映射与 MCP 代理身份头透传**：支持自定义 OIDC `scopes`、声明映射与扩展属性，并在远程 Streamable HTTP MCP 服务端代理时按模板注入防篡改身份 HTTP Header。
+- **预置预览、性能优化与文档完善**：`GET /admin/api/preset-skills/:id?preview=1` 返回轻量 `SKILL.md` 预览与文件名清单并启用 gzip 压缩，Skill 列表读取按租户配置修订号共享缓存，完善错误映射、YAML 块级简介解析与跨平台 `.gitattributes` `-text` 防护。
+
 ## [1.4.0] - 2026-12-06
 
 - **部门场景包模板**：内置 4 类共 16 套面向中国内地常见部门的中文模板，支持按组织树匹配部门、选择工具策略和配置模型。

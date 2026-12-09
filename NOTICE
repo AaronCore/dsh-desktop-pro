@@ -11,3 +11,22 @@ compatibility.
 
 The bundled official @deepseek-ai/dsh runtime and other third-party
 dependencies are distributed under their own licenses.
+
+Vendored skills shipped with the management server:
+- Office document skills (`apps/server/office-skills/`): adapted from
+  `anthropics/skills` under the Apache License, Version 2.0.
+- Feishu / Lark CLI skills (`apps/server/preset-skills/lark-*`): vendored from
+  `larksuite/cli` under the MIT License.
+- DingTalk Workspace CLI skills (`apps/server/preset-skills/dingtalk-*`): vendored
+  from `DingTalk-Real-AI/dingtalk-workspace-cli` under the Apache License, Version 2.0.
+- WeCom CLI skills (`apps/server/preset-skills/wecomcli-*`): vendored from
+  `WecomTeam/wecom-cli` under the MIT License.
+- Curated workplace & engineering skills (`apps/server/preset-skills/`): vendored
+  from pinned commits of verified `skills.sh` upstream GitHub repositories
+  (`anthropics/skills`, `anthropics/knowledge-work-plugins`, `microsoft/playwright-cli`,
+  `op7418/Humanizer-zh`, `gongyu0918-debug/chinese-official-writing-skill`,
+  `coreyhaines31/marketingskills`, `nextlevelbuilder/ui-ux-pro-max-skill`,
+  `obra/superpowers`, `addyosmani/agent-skills`, `github/awesome-copilot`, and
+  `softaworks/agent-toolkit`) under their respective Apache-2.0 or MIT licenses,
+  with verbatim upstream LICENSE files and SHA-256 digests recorded in
+  `apps/server/preset-skills/manifest.json`.

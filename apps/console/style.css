@@ -698,6 +698,7 @@ a.kpi { display: block; color: var(--dsw-alias-label-primary); transition: borde
 .pick-actions { grid-area: actions; display: flex; align-items: center; gap: 8px; align-self: center; }
 .pick-actions select { width: 220px; }
 .checks.two { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-bottom: 0; }
+.checks.three { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); margin-bottom: 0; }
 .file-editor { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; }
 .file-list { display: flex; flex-direction: column; gap: 2px; }
 .file-tab { text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: var(--dsw-radius-sm); font: inherit; font-size: 13px; line-height: 20px; font-family: var(--ds-font-family-code); color: var(--console-ink-secondary); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -983,6 +984,25 @@ pre.notice-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: no
 .scene-chips { display: flex; flex-wrap: wrap; margin-top: 8px; }
 .savebar-spacer { height: 68px; }
 
+.preset-picker-bar { margin: 12px 0 10px; }
+.preset-picker-bar .search { max-width: none; width: 100%; }
+.preset-picker-cats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.preset-picker-list { max-height: 340px; overflow-y: auto; padding: 2px 4px 4px 2px; margin-bottom: 14px; }
+.preset-picker-list .checks { margin-bottom: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.preset-card { flex-direction: column; align-items: stretch; justify-content: space-between; gap: 10px; cursor: default; padding: 12px 14px; }
+.preset-card.disabled { opacity: 0.72; background: var(--console-surface); }
+@media (hover: hover) {
+  .preset-card.disabled:hover { background: var(--console-surface); }
+}
+.preset-card-main { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; min-width: 0; }
+.preset-card.disabled .preset-card-main { cursor: default; }
+.preset-card-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.preset-card-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.preset-card-desc { font-size: 13px; line-height: 19px; color: var(--console-ink-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.preset-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--dsw-alias-border-l1); min-width: 0; }
+.preset-card-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; font-size: 12px; line-height: 18px; color: var(--console-ink-secondary); }
+.preset-card-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
+
 .brand-logo-uploader { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .brand-logo-tile { width: 64px; height: 64px; padding: 0; border-radius: var(--dsw-radius-md); border: 1px dashed var(--dsw-alias-border-l3); background: var(--console-canvas); color: var(--console-ink-secondary); display: inline-flex; align-items: center; justify-content: center; overflow: hidden; flex: none; cursor: pointer; transition: border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out), background-color var(--ds-transition-duration-fast) var(--ds-ease-in-out); }
 .brand-logo-tile:hover:not(:disabled), .brand-logo-tile.is-dragover { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-primary); }
@@ -1022,5 +1042,5 @@ pre.notice-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: no
 }
 @media (max-width: 760px) {
   .member-hero-actions { margin-left: 0; }
-  .state-grid, .scene-grid { grid-template-columns: minmax(0, 1fr); }
+  .state-grid, .scene-grid, .preset-picker-list .checks { grid-template-columns: minmax(0, 1fr); }
 }

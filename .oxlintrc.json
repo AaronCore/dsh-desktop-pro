@@ -15,5 +15,5 @@
     "react/jsx-no-target-blank": "error",
     "react/no-unknown-property": "error"
   },
-  "ignorePatterns": ["dist/**", ".build/**", "node_modules/**", "shots/**", "apps/server/office-skills/**"]
+  "ignorePatterns": ["dist/**", ".build/**", "node_modules/**", "shots/**", "apps/server/office-skills/**", "apps/server/preset-skills/**"]
 }

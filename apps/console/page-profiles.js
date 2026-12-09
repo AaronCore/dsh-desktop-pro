@@ -4,7 +4,7 @@ import { loc } from './localized.js'
 import { parseMcpJson } from './mcp-json.js'
 import { rolloutPanel } from './rollout.js'
 import {
-  badge, busy, button, callout, confirmAction, empty, field, h, icon, lineDiff, openDialog, orgDisplayName, setFieldError, stableJson, pageHead, panel, select, table,
+  badge, busy, button, callout, confirmAction, empty, field, h, icon, lineDiff, openDialog, orgDisplayName, searchBox, setFieldError, stableJson, pageHead, panel, select, table,
   tabs, timeCell, toast,
 } from './ui.js'
 import { orgTreePicker, targetKey } from './org-tree.js'
@@ -761,13 +761,78 @@ function toolsTab(draft, changed, writable) {
   return host
 }
 
+function extractSkillMeta(skill) {
+  const md = String(skill.files?.['SKILL.md'] ?? '')
+  const fm = md.match(/^---\r?\n([\s\S]*?)\r?\n---/)
+  let description = ''
+  if (fm !== null) {
+    const block = fm[1].match(/^description:\s*[|>][-+]?\s*\r?\n((?:[ \t]+.*\r?\n?)+)/m)
+    if (block) {
+      description = block[1].split(/\r?\n/).map(line => line.trim()).filter(Boolean).join(' ').slice(0, 500)
+    } else {
+      const line = fm[1].match(/^description:\s*(.+)$/m)
+      if (line) {
+        const raw = line[1].trim()
+        if (!/^[|>][-+]?$/.test(raw)) description = raw.replace(/^(['"])(.*)\1$/, '$2').slice(0, 500)
+      }
+    }
+  }
+  const heading = md.match(/^#\s+(.+)$/m)
+  const title = (heading ? heading[1].trim() : skill.name).slice(0, 120) || skill.name
+  return { title, description }
+}
+
+async function promoteInlineSkill(skill, spec, libraryRef, redraw) {
+  const id = String(skill.name ?? '').trim()
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) {
+    toast(t('Skill ID 只能包含小写字母、数字和 . _ -，且以字母或数字开头'), 'bad')
+    return
+  }
+  const { title, description } = extractSkillMeta(skill)
+  let promoted = null
+  let reused = false
+  try {
+    promoted = await api('PUT', '/admin/api/skills/' + encodeURIComponent(id), {
+      createOnly: true,
+      title,
+      description,
+      distribution: 'profile',
+      files: skill.files,
+    })
+  } catch (error) {
+    if (error?.code !== 'skill_id_taken') throw error
+    const ok = await confirmAction({
+      title: tf('Skill 库中已存在「{id}」', { id }),
+      text: t('是否将此场景包改为引用 Skill 库中的现有版本，并移除内嵌副本？'),
+      confirmLabel: t('改用 Skill 库版本'),
+      danger: false,
+    })
+    if (!ok) return
+    reused = true
+  }
+  if (promoted) {
+    libraryRef.items = [...libraryRef.items.filter(item => item.id !== promoted.id), { ...promoted, files: Object.keys(promoted.files ?? {}) }]
+  } else {
+    libraryRef.items = await api('GET', '/admin/api/skills').catch(() => libraryRef.items)
+  }
+  spec.skills = (spec.skills ?? []).filter(item => item !== skill)
+  if (spec.skills.length === 0) delete spec.skills
+  spec.skillLibrary = [...new Set([...(spec.skillLibrary ?? []), id])]
+  redraw()
+  toast(reused
+    ? tf('已改用 Skill 库中的「{name}」，请保存场景包生效', { name: id })
+    : tf('已将「{name}」转入 Skill 库并建立引用，请保存场景包生效', { name: id }))
+}
+
 function extensionsTab(draft, changed, writable, librarySkills = []) {
   const spec = draft.spec
-  const skillById = new Map(librarySkills.map(item => [item.id, item]))
-  const globalSkills = librarySkills.filter(item => item.distribution === 'everyone')
+  const libraryRef = { items: librarySkills }
   const host = h('div')
   const redraw = () => { changed(); host.replaceChildren(...sections()) }
-  const sections = () => [
+  const sections = () => {
+    const skillById = new Map(libraryRef.items.map(item => [item.id, item]))
+    const globalSkills = libraryRef.items.filter(item => item.distribution === 'everyone')
+    return [
     // plugins
     panel({
       title: t('插件'),
@@ -837,7 +902,7 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
       title: 'Skill',
       description: t('随场景包自动下发至员工电脑，不会覆盖员工同名的个人 Skill'),
       actions: writable ? [
-        button(t('从 Skill 库选择'), { kind: 'small', iconName: 'book', onclick: () => pickSkillFromLibrary(spec, redraw) }),
+        button(t('从 Skill 库选择'), { kind: 'small', iconName: 'book', onclick: () => pickSkillFromLibrary(spec, libraryRef, redraw) }),
         button(t('新建内嵌 Skill'), { kind: 'small', iconName: 'plus', onclick: () => {
           spec.skills ??= []
           let name = 'new-skill'
@@ -867,6 +932,7 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
           h('div', { class: 'subsection-head' }, icon('book'),
             h('input', { value: skill.name, disabled: !writable, 'aria-label': t('Skill 名称'), class: 'mono', oninput: (event) => { skill.name = event.target.value; changed() } }),
             Object.keys(skill.files).length > 1 && h('span', { class: 'faint' }, tf('另含 {n} 个附带文件，可在「高级与历史 → JSON」中编辑', { n: Object.keys(skill.files).length - 1 })),
+            writable && button(t('转入 Skill 库'), { kind: 'small ghost', onclick: (event) => busy(event.currentTarget, () => promoteInlineSkill(skill, spec, libraryRef, redraw)) }),
             writable && button(t('移除'), { kind: 'small ghost', onclick: () => { spec.skills = spec.skills.filter(item => item !== skill); if (spec.skills.length === 0) delete spec.skills; redraw() } })),
           h('textarea', { class: 'skill', disabled: !writable, 'aria-label': tf('{name} 的 SKILL.md', { name: skill.name }), value: skill.files['SKILL.md'] ?? '', oninput: (event) => { skill.files['SKILL.md'] = event.target.value; changed() } }))),
         (spec.skillLibrary ?? []).length === 0 && (spec.skills ?? []).length === 0 && h('p', { class: 'muted' }, t('暂无场景包专属 Skill')),
@@ -898,36 +964,58 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
         } }) },
       ], [...(spec.mcpLibrary ?? []).map(name => ({ name, library: true })), ...(spec.mcp ?? [])], { emptyState: h('p', { class: 'faint' }, t('暂无场景包专属 MCP')) }),
     }),
-  ]
+    ]
+  }
   host.replaceChildren(...sections())
   return host
 }
 
-async function pickSkillFromLibrary(spec, redraw) {
+async function pickSkillFromLibrary(spec, libraryRef, redraw) {
   const list = await api('GET', '/admin/api/skills')
+  libraryRef.items = list
   const inline = new Set((spec.skills ?? []).map(item => item.name))
   const chosen = new Set(spec.skillLibrary ?? [])
   const initial = new Set(chosen)
+  const distLabels = { profile: t('按场景包下发'), everyone: t('全员下发'), optional: t('员工自选') }
+  let query = ''
   const picked = await openDialog({
     title: t('从 Skill 库选择'),
     wide: true,
     isDirty: () => !sameMembers(chosen, initial),
-    build: (close) => ({
-      body: list.length === 0
-        ? empty({ iconName: 'book', title: t('Skill 库为空'), text: t('请先在 Skill 库中新建或导入 Skill，再在此按场景包下发'), action: h('a', { class: 'btn', href: '#/skills', onclick: () => close() }, t('前往 Skill 库')) })
-        : [
-          h('p', { class: 'muted' }, t('勾选的 Skill 将按引用随此场景包下发，在 Skill 库更新后自动同步')),
-          h('div', { class: 'checks' }, list.map(item => h('label', { class: 'check' + (chosen.has(item.id) || inline.has(item.id) ? ' on' : '') },
-            h('input', { type: 'checkbox', checked: chosen.has(item.id) || inline.has(item.id), disabled: inline.has(item.id), onchange: (event) => {
-              if (event.target.checked) chosen.add(item.id); else chosen.delete(item.id)
-              event.target.closest('.check').classList.toggle('on', event.target.checked)
-            } }),
-            h('div', {},
-              h('div', { class: 'check-title title-line' }, item.title, item.distribution === 'everyone' && badge(t('全员下发'), 'plain')),
-              h('div', { class: 'check-desc mono' }, item.id + ' / ' + tf('{n} 个文件', { n: item.files.length })))))),
-        ],
-      actions: list.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('确定'), { kind: 'primary', onclick: () => close(true) })],
-    }),
+    build: (close) => {
+      const listHost = h('div', { class: 'preset-picker-list' })
+      const drawList = () => {
+        const q = query.trim().toLowerCase()
+        const matched = list.filter(item => q === ''
+          || item.id.toLowerCase().includes(q)
+          || item.title.toLowerCase().includes(q)
+          || (item.description ?? '').toLowerCase().includes(q))
+        if (matched.length === 0) {
+          listHost.replaceChildren(h('p', { class: 'muted' }, t('没有匹配的 Skill')))
+          return
+        }
+        listHost.replaceChildren(h('div', { class: 'checks' }, matched.map(item => h('label', { class: 'check' + (chosen.has(item.id) || inline.has(item.id) ? ' on' : '') },
+          h('input', { type: 'checkbox', checked: chosen.has(item.id) || inline.has(item.id), disabled: inline.has(item.id), onchange: (event) => {
+            if (event.target.checked) chosen.add(item.id); else chosen.delete(item.id)
+            event.target.closest('.check').classList.toggle('on', event.target.checked)
+          } }),
+          h('div', {},
+            h('div', { class: 'check-title title-line' }, item.title, badge(distLabels[item.distribution] ?? item.distribution, 'plain')),
+            item.description && h('div', { class: 'check-desc' }, item.description),
+            h('div', { class: 'cell-sub mono' }, item.id + ' / ' + tf('{n} 个文件', { n: item.files.length })))))))
+      }
+      drawList()
+      return {
+        body: list.length === 0
+          ? empty({ iconName: 'book', title: t('Skill 库为空'), text: t('请先在 Skill 库中新建或导入 Skill，再在此按场景包下发'), action: h('a', { class: 'btn', href: '#/skills', onclick: () => close() }, t('前往 Skill 库')) })
+          : [
+            h('p', { class: 'muted' }, t('勾选的 Skill 将按引用随此场景包下发，在 Skill 库更新后自动同步')),
+            h('div', { class: 'preset-picker-bar' }, searchBox(t('搜索 Skill 库（名称、ID、简介）'), (value) => { query = value; drawList() })),
+            listHost,
+          ],
+        actions: list.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('确定'), { kind: 'primary', onclick: () => close(true) })],
+      }
+    },
   })
   if (!picked) return
   if (chosen.size > 0) spec.skillLibrary = [...chosen]

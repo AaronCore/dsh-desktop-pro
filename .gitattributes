@@ -1,2 +1,3 @@
-# The Office Skill manifest hashes the original file bytes.
+# The Office and Preset Skill manifests hash the original file bytes.
 apps/server/office-skills/** -text
+apps/server/preset-skills/** -text

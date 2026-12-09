@@ -28,10 +28,13 @@ import {
   bearer, cookies, createRouter, HttpError, readBuffer, readForm, readJson, readMultipart, readText, redirect, securityHeaders, sendHtml, sendJson, sendJsonCompressed, setCookie, type Context,
 } from './http.ts'
 import { migrate } from './migrations.ts'
-import { createMarket, isValidPackageName, type Market } from './market.ts'
+import { createMarket, isValidPackageName, SKILL_DISTRIBUTIONS, type LibrarySkill, type Market, type SkillDistribution } from './market.ts'
 import { MCP_SECRET_MASK, redactMcpConfig, restoreMaskedMcpSecrets } from './mcp-credentials.ts'
 import { createMetering, localDay, type Metering } from './metering.ts'
 import { OFFICE_SKILLS_CATALOG_VERSION, OFFICE_SKILLS_SOURCE, OFFICE_STARTER_SKILLS, officeCatalogEntries } from './office-catalog.ts'
+import {
+  PRESET_SKILLS, PRESET_SKILLS_BY_ID, PRESET_SKILLS_CATALOG_VERSION, PRESET_SKILLS_SOURCES, presetCatalogEntries,
+} from './preset-skills-catalog.ts'
 import { startRetention } from './retention.ts'
 import { installMcpProxy, MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
@@ -1838,11 +1841,24 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, { ok: true })
   })
 
+  let skillsListCache: { revision: number; list: Promise<LibrarySkill[]> } | undefined
+  async function cachedSkills(): Promise<LibrarySkill[]> {
+    const revision = (await store.tenant()).config_revision
+    const cached = skillsListCache
+    if (cached !== undefined && cached.revision === revision) return cached.list
+    const list = market.skills()
+    skillsListCache = { revision, list }
+    list.catch(() => {
+      if (skillsListCache?.revision === revision && skillsListCache.list === list) skillsListCache = undefined
+    })
+    return list
+  }
+
   async function officeCatalogPayload() {
     return {
       catalogVersion: OFFICE_SKILLS_CATALOG_VERSION,
       source: OFFICE_SKILLS_SOURCE,
-      skills: officeCatalogEntries(await market.skills()),
+      skills: officeCatalogEntries(await cachedSkills()),
     }
   }
 
@@ -1877,9 +1893,100 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, { created, skipped, ...(await officeCatalogPayload()) })
   })
 
+  async function presetCatalogPayload() {
+    return {
+      catalogVersion: PRESET_SKILLS_CATALOG_VERSION,
+      sources: PRESET_SKILLS_SOURCES,
+      skills: presetCatalogEntries(await cachedSkills()),
+    }
+  }
+
+  router.get('/admin/api/preset-skills', async (ctx) => {
+    await admin(ctx, false)
+    await sendJsonCompressed(ctx.req, ctx.res, 200, await presetCatalogPayload())
+  })
+
+  router.get('/admin/api/preset-skills/:id', async (ctx) => {
+    await admin(ctx, false)
+    const found = PRESET_SKILLS_BY_ID.get(ctx.params['id'] ?? '')
+    if (found === undefined) throw new HttpError(404, 'preset_skill_not_found')
+    if (ctx.url.searchParams.get('preview') === '1') {
+      const { files, ...meta } = found
+      await sendJsonCompressed(ctx.req, ctx.res, 200, {
+        ...meta,
+        fileNames: Object.keys(files).sort(),
+        files: { 'SKILL.md': files['SKILL.md'] ?? '' },
+      })
+      return
+    }
+    await sendJsonCompressed(ctx.req, ctx.res, 200, found)
+  })
+
+  router.post('/admin/api/preset-skills/seed', async (ctx) => {
+    const me = await admin(ctx)
+    const rawBody: unknown = await readJson(ctx.req)
+    if (rawBody === null || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      throw new HttpError(400, 'invalid_preset_ids', 'request body must be an object')
+    }
+    const input = rawBody as Record<string, unknown>
+    const rawIds = input['ids']
+    const maxSeedIds = Math.max(100, PRESET_SKILLS.length)
+    if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > maxSeedIds) {
+      throw new HttpError(400, 'invalid_preset_ids', 'ids must be a non-empty array of at most ' + String(maxSeedIds) + ' preset skill IDs')
+    }
+    const ids: string[] = []
+    for (const raw of rawIds) {
+      if (typeof raw !== 'string' || !PRESET_SKILLS_BY_ID.has(raw)) {
+        throw new HttpError(400, 'unknown_preset_skill', 'unknown preset skill: ' + String(raw).slice(0, 64))
+      }
+      if (!ids.includes(raw)) ids.push(raw)
+    }
+    let distribution: SkillDistribution | undefined
+    if (input['distribution'] !== undefined) {
+      if (!(SKILL_DISTRIBUTIONS as readonly unknown[]).includes(input['distribution'])) {
+        throw new HttpError(400, 'invalid_distribution')
+      }
+      distribution = input['distribution'] as SkillDistribution
+    }
+    const { created, skipped } = await retryTransaction(db, async (transaction) => {
+      const txMarket = createMarket(transaction, store.tenantId, config, fetchImpl, sealer)
+      const existing = new Set((await transaction.all<{ id: string }>('SELECT id FROM market_skills WHERE tenant_id = $1', [store.tenantId])).map(item => item.id))
+      const createdIds: string[] = []
+      const skippedIds: string[] = []
+      for (const id of ids) {
+        const item = PRESET_SKILLS_BY_ID.get(id)
+        if (item === undefined) continue
+        const inserted = !existing.has(id) && await txMarket.createSkill(id, {
+          title: item.title,
+          description: item.description,
+          distribution: distribution ?? item.defaultDistribution,
+          files: item.files,
+        }, me.id)
+        if (inserted) createdIds.push(id)
+        else skippedIds.push(id)
+      }
+      if (createdIds.length > 0) {
+        await store.bumpRevision(transaction)
+        await appendAuditInTransaction(transaction, store.tenantId, {
+          actorType: 'admin',
+          actorId: me.id,
+          action: 'preset-skills.seeded',
+          detail: {
+            catalogVersion: PRESET_SKILLS_CATALOG_VERSION,
+            created: createdIds,
+            skipped: skippedIds,
+            ...distribution !== undefined && { distribution },
+          },
+        })
+      }
+      return { created: createdIds, skipped: skippedIds }
+    })
+    await sendJsonCompressed(ctx.req, ctx.res, 200, { created, skipped, ...(await presetCatalogPayload()) })
+  })
+
   router.get('/admin/api/skills', async (ctx) => {
     await admin(ctx, false)
-    sendJson(ctx.res, 200, (await market.skills()).map(({ files, ...item }) => ({ ...item, files: Object.keys(files) })))
+    sendJson(ctx.res, 200, (await cachedSkills()).map(({ files, ...item }) => ({ ...item, files: Object.keys(files) })))
   })
   router.get('/admin/api/skills/:id', async (ctx) => {
     await admin(ctx, false)

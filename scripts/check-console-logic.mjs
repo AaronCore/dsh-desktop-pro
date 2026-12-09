@@ -16,7 +16,7 @@ const { sameDirtyScope } = await import('../apps/console/hash-scope.js')
 const { diffLines } = await import('../apps/console/ui.js')
 const { installSpec, companyModelRoute } = await import('../apps/console/page-profiles.js')
 const {
-  SCENE_CATEGORIES, SCENE_PACKS, SCENE_POLICIES, buildPackSpec, defaultTargets, keywordMatches, matchDepartments, pickDefaultModel,
+  SCENE_CATEGORIES, SCENE_PACKS, SCENE_POLICIES, buildPackSpec, defaultTargets, keywordMatches, matchDepartments, pickDefaultModel, shouldAutoSelectPack,
 } = await import('../apps/console/scene-packs.js')
 const { EN } = await import('../apps/console/i18n-en.js')
 const { validateProfileSpec } = await import('@dsh-desktop-pro/protocol')
@@ -115,10 +115,12 @@ assert.deepEqual(diffLines('a\nb\nc', 'a\nx\nc'), [['same', 'a'], ['del', 'b'], 
 console.log('✓ line diffs are valid edit scripts across fixed and deterministic randomized cases')
 
 // Built-in Chinese enterprise scene-pack templates: validity, uniqueness, matching, model routing, and i18n.
-assert.ok(SCENE_PACKS.length >= 16)
+assert.ok(SCENE_PACKS.length >= 19)
+for (const imId of ['im-feishu', 'im-dingtalk', 'im-wecom']) {
+  assert.ok(SCENE_PACKS.some(p => p.id === imId), 'missing IM scene pack: ' + imId)
+}
 const packIds = new Set()
 const packNames = new Set()
-const skillNames = new Set()
 const categoryIds = new Set(SCENE_CATEGORIES.map(c => c.id))
 const mockCatalogModels = [
   { id: 'deepseek-chat', name: 'DeepSeek Chat', upstreamId: 'up_1', tags: ['code', 'fast'], recommended: true, enabled: true, contextWindow: 128000 },
@@ -146,16 +148,23 @@ for (const pack of SCENE_PACKS) {
   packNames.add(pack.name)
   assert.ok(categoryIds.has(pack.category), 'unknown category: ' + pack.category)
   assert.ok(Object.hasOwn(SCENE_POLICIES, pack.policy), 'unknown policy: ' + pack.policy)
-  assert.ok(pack.skills.length > 0, 'pack has no skills: ' + pack.id)
-  for (const s of pack.skills) {
-    assert.ok(!skillNames.has(s.name), 'duplicate skill name: ' + s.name)
-    skillNames.add(s.name)
-  }
-  const bare = validateProfileSpec(buildPackSpec(pack))
+  assert.ok(Array.isArray(pack.skillIds) && pack.skillIds.length > 0, 'pack has no skillIds: ' + pack.id)
+  assert.equal(new Set(pack.skillIds).size, pack.skillIds.length, 'duplicate skillId inside pack: ' + pack.id)
+  const bareSpec = buildPackSpec(pack)
+  assert.deepEqual(bareSpec.skillLibrary, pack.skillIds, pack.id + ' links skillLibrary IDs')
+  assert.equal(bareSpec.skills, undefined, pack.id + ' does not embed inline skills')
+  const bare = validateProfileSpec(bareSpec)
   assert.equal(bare.ok, true, pack.id + ' bare invalid: ' + JSON.stringify(bare))
   const withModels = validateProfileSpec(buildPackSpec(pack, { modelRoute: createdRoute, catalogModels: mockCatalogModels }))
   assert.equal(withModels.ok, true, pack.id + ' with models invalid: ' + JSON.stringify(withModels))
 }
+
+assert.equal(shouldAutoSelectPack(SCENE_PACKS.find(p => p.id === 'all-staff'), { exists: false, targets: [{ type: 'tenant', id: '' }] }), true)
+assert.equal(shouldAutoSelectPack(SCENE_PACKS.find(p => p.id === 'im-feishu'), { exists: false, targets: [{ type: 'tenant', id: '' }] }), false)
+assert.equal(shouldAutoSelectPack(SCENE_PACKS.find(p => p.id === 'im-dingtalk'), { exists: false, targets: [{ type: 'tenant', id: '' }] }), false)
+assert.equal(shouldAutoSelectPack(SCENE_PACKS.find(p => p.id === 'im-wecom'), { exists: false, targets: [{ type: 'tenant', id: '' }] }), false)
+assert.equal(shouldAutoSelectPack(SCENE_PACKS.find(p => p.id === 'engineering'), { exists: false, targets: [{ type: 'department', id: 'd_eng' }] }), true)
+assert.equal(shouldAutoSelectPack(SCENE_PACKS.find(p => p.id === 'engineering'), { exists: false, targets: [] }), false)
 
 assert.equal(keywordMatches('IT部', 'IT'), true)
 assert.equal(keywordMatches('IT Support', 'IT'), true)
@@ -199,6 +208,7 @@ for (const category of SCENE_CATEGORIES) {
 for (const pack of SCENE_PACKS) {
   assert.ok(Object.hasOwn(EN, pack.name), 'missing EN for pack name: ' + pack.name)
   assert.ok(Object.hasOwn(EN, pack.description), 'missing EN for pack description: ' + pack.description)
+  if (pack.cliNote) assert.ok(Object.hasOwn(EN, pack.cliNote), 'missing EN for pack cliNote: ' + pack.cliNote)
 }
 console.log('✓ built-in scene-pack templates, matching, model routing and EN strings are valid')
 

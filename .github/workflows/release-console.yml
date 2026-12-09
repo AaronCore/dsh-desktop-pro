@@ -110,7 +110,7 @@ jobs:
 
       - name: 验证 PostgreSQL 服务端 / Verify server on PostgreSQL
         run: |
-          for db in server gateway mcp_gateway market office_catalog oidc directory_feishu directory_dingtalk directory_wecom; do
+          for db in server gateway mcp_gateway market office_catalog preset_catalog oidc directory_feishu directory_dingtalk directory_wecom; do
             psql -h 127.0.0.1 -U dsh -d dsh -c "CREATE DATABASE check_$db"
           done
           DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_server pnpm run check:server
@@ -118,6 +118,7 @@ jobs:
           DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_mcp_gateway pnpm run check:mcp-gateway
           DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_market node scripts/check-market.mjs
           DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_office_catalog pnpm run check:office-catalog
+          DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_preset_catalog pnpm run check:preset-catalog
           DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_oidc pnpm run check:oidc
           DSH_CHECK_DATABASE_URL=postgres://dsh:dsh@127.0.0.1:5432/check_directory pnpm run check:directory
 
