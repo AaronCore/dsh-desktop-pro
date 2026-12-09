@@ -25,17 +25,17 @@ import { createGateway } from './gateway.ts'
 import { createIdentitySources } from './identity/index.ts'
 import { createDirectorySync, type DirectorySync } from './identity/sync.ts'
 import {
-  bearer, cookies, createRouter, HttpError, readForm, readJson, readText, redirect, securityHeaders, sendHtml, sendJson, sendJsonCompressed, setCookie, type Context,
+  bearer, cookies, createRouter, HttpError, readBuffer, readForm, readJson, readMultipart, readText, redirect, securityHeaders, sendHtml, sendJson, sendJsonCompressed, setCookie, type Context,
 } from './http.ts'
 import { migrate } from './migrations.ts'
-import { createMarket, type Market } from './market.ts'
+import { createMarket, isValidPackageName, type Market } from './market.ts'
 import { MCP_SECRET_MASK, redactMcpConfig, restoreMaskedMcpSecrets } from './mcp-credentials.ts'
 import { createMetering, localDay, type Metering } from './metering.ts'
 import { OFFICE_SKILLS_CATALOG_VERSION, OFFICE_SKILLS_SOURCE, OFFICE_STARTER_SKILLS, officeCatalogEntries } from './office-catalog.ts'
 import { startRetention } from './retention.ts'
 import { installMcpProxy, MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
-import { createStore, ROLES, tenantBranding, type BindingTarget, type Role, type Store, type User } from './store.ts'
+import { createStore, ROLES, tenantBranding, tenantPluginRegistry, type BindingTarget, type Role, type Store, type User } from './store.ts'
 
 function redactMcp<T extends { config: ManagedMcpServer }>(item: T): T {
   return { ...item, config: redactMcpConfig(item.config) } as T
@@ -1526,7 +1526,109 @@ export async function createApp(options: AppOptions): Promise<App> {
     if (person === undefined || person.status !== 'active') throw new HttpError(404, 'not_found')
     const tenant = await store.tenant()
     ctx.res.setHeader('cache-control', 'private, max-age=60')
-    sendJson(ctx.res, 200, await market.index(tenant.name))
+    sendJson(ctx.res, 200, await market.index(tenant.name, market.registryUrl(person.id)))
+  })
+
+  async function requireMarketPerson(token: string) {
+    const userId = market.tokenUser(token)
+    const person = userId === undefined ? undefined : await store.user(userId)
+    if (person === undefined || person.status !== 'active') throw new HttpError(404, 'not_found')
+    return person
+  }
+
+  function isSelfMarketUrl(url: string): boolean {
+    try {
+      const target = new URL(url)
+      const pub = new URL(config.publicUrl)
+      return target.origin === pub.origin && target.pathname.startsWith('/v1/market/')
+    } catch {
+      return false
+    }
+  }
+
+  async function servePackument(ctx: Context, pkgName: string): Promise<void> {
+    const person = await requireMarketPerson(ctx.params['token'] ?? '')
+    if (!isValidPackageName(pkgName)) {
+      sendJson(ctx.res, 404, { error: 'Not found' })
+      return
+    }
+    const result = await market.packument(pkgName, market.registryUrl(person.id))
+    if (result.status === 'blocked') {
+      sendJson(ctx.res, 403, { error: 'Plugin is blocked by organisation policy' })
+      return
+    }
+    if (result.status === 'ok') {
+      ctx.res.setHeader('cache-control', 'private, max-age=60')
+      sendJson(ctx.res, 200, result.document)
+      return
+    }
+    const upstream = tenantPluginRegistry(await store.tenant()).registry
+    if (upstream !== undefined && !isSelfMarketUrl(upstream)) {
+      const encoded = pkgName.startsWith('@') ? '@' + encodeURIComponent(pkgName.slice(1)).replace(/%2F/i, '%2f') : encodeURIComponent(pkgName)
+      redirect(ctx.res, upstream + encoded)
+      return
+    }
+    sendJson(ctx.res, 404, { error: 'Not found' })
+  }
+
+  async function serveTarball(ctx: Context, pkgName: string, filename: string): Promise<void> {
+    await requireMarketPerson(ctx.params['token'] ?? '')
+    if (!isValidPackageName(pkgName)) {
+      sendJson(ctx.res, 404, { error: 'Not found' })
+      return
+    }
+    const meta = await market.tarballMeta(pkgName, filename)
+    if (meta.status === 'blocked') {
+      sendJson(ctx.res, 403, { error: 'Plugin is blocked by organisation policy' })
+      return
+    }
+    if (meta.status === 'not_found') {
+      sendJson(ctx.res, 404, { error: 'Not found' })
+      return
+    }
+    const etag = '"' + meta.sha256 + '"'
+    ctx.res.setHeader('etag', etag)
+    ctx.res.setHeader('cache-control', 'private, max-age=3600')
+    if (ctx.req.headers['if-none-match'] === etag) {
+      ctx.res.writeHead(304)
+      ctx.res.end()
+      return
+    }
+    if (ctx.method === 'HEAD') {
+      ctx.res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': String(meta.sizeBytes),
+      })
+      ctx.res.end()
+      return
+    }
+    const buffer = await market.tarballBlob(pkgName, meta.version)
+    if (buffer === undefined) {
+      sendJson(ctx.res, 404, { error: 'Not found' })
+      return
+    }
+    ctx.res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-length': String(meta.sizeBytes),
+    })
+    ctx.res.end(buffer)
+  }
+
+  router.get('/v1/market/:token/registry/:pkg', async (ctx) => {
+    await servePackument(ctx, ctx.params['pkg'] ?? '')
+  })
+  router.get('/v1/market/:token/registry/:scope/:name', async (ctx) => {
+    const scope = ctx.params['scope'] ?? ''
+    if (!scope.startsWith('@')) throw new HttpError(404, 'not_found')
+    await servePackument(ctx, scope + '/' + (ctx.params['name'] ?? ''))
+  })
+  router.get('/v1/market/:token/registry/:pkg/-/:filename', async (ctx) => {
+    await serveTarball(ctx, ctx.params['pkg'] ?? '', ctx.params['filename'] ?? '')
+  })
+  router.get('/v1/market/:token/registry/:scope/:name/-/:filename', async (ctx) => {
+    const scope = ctx.params['scope'] ?? ''
+    if (!scope.startsWith('@')) throw new HttpError(404, 'not_found')
+    await serveTarball(ctx, scope + '/' + (ctx.params['name'] ?? ''), ctx.params['filename'] ?? '')
   })
 
   router.get(API.skills, async (ctx) => {
@@ -1589,12 +1691,95 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   router.get('/admin/api/market', async (ctx) => {
     await admin(ctx, false)
-    sendJson(ctx.res, 200, { plugins: await market.plugins(), sources: await market.sources() })
+    sendJson(ctx.res, 200, {
+      plugins: await market.plugins(),
+      sources: await market.sources(),
+      settings: tenantPluginRegistry(await store.tenant()),
+      maxPackageBytes: config.marketPackageMaxBytes,
+    })
+  })
+  router.patch('/admin/api/market/settings', async (ctx) => {
+    const me = await admin(ctx)
+    const body = await readJson(ctx.req) as { registry?: unknown; fallbackRegistries?: unknown }
+    if (body.registry === undefined && body.fallbackRegistries === undefined) {
+      throw new HttpError(400, 'invalid_registry')
+    }
+    const updated = await store.updateTenant({
+      ...body.registry !== undefined && { pluginRegistry: body.registry },
+      ...body.fallbackRegistries !== undefined && { pluginFallbackRegistries: body.fallbackRegistries },
+    })
+    const settings = tenantPluginRegistry(updated)
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'market.settings.updated',
+      target: updated.id,
+      detail: {
+        hasRegistry: settings.registry !== undefined,
+        fallbackCount: settings.fallbackRegistries?.length ?? 0,
+      },
+    })
+    sendJson(ctx.res, 200, settings)
   })
   /** The index as employees' clients read it. */
   router.get('/admin/api/market/index', async (ctx) => {
     await admin(ctx, false)
-    sendJson(ctx.res, 200, await market.index((await store.tenant()).name))
+    const previewRegistry = config.publicUrl.replace(/\/$/, '') + '/v1/market/preview/registry/'
+    sendJson(ctx.res, 200, await market.index((await store.tenant()).name, previewRegistry))
+  })
+  router.post('/admin/api/market/packages', async (ctx) => {
+    const me = await admin(ctx)
+    const contentType = (ctx.req.headers['content-type'] ?? '').toLowerCase()
+    let raw: Buffer
+    let uploadMeta: { title?: unknown; description?: unknown; note?: unknown; featured?: unknown; expectedName?: string } = {}
+    if (contentType.startsWith('multipart/form-data')) {
+      const form = await readMultipart(ctx.req, config.marketPackageMaxBytes + 256 * 1024)
+      const filePart = form.files['file']
+      if (filePart === undefined) throw new HttpError(400, 'invalid_package', 'missing package file')
+      if (filePart.data.length > config.marketPackageMaxBytes) throw new HttpError(413, 'package_too_large')
+      raw = filePart.data
+      if (form.fields['metadata'] !== undefined && form.fields['metadata'] !== '') {
+        let parsedMeta: unknown
+        try { parsedMeta = JSON.parse(form.fields['metadata']) } catch { throw new HttpError(400, 'invalid_json') }
+        if (parsedMeta !== null && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+          const metaObj = parsedMeta as Record<string, unknown>
+          uploadMeta = {
+            ...metaObj['title'] !== undefined && { title: metaObj['title'] },
+            ...metaObj['description'] !== undefined && { description: metaObj['description'] },
+            ...metaObj['note'] !== undefined && { note: metaObj['note'] },
+            ...metaObj['featured'] !== undefined && { featured: metaObj['featured'] },
+            ...typeof metaObj['expectedName'] === 'string' && { expectedName: metaObj['expectedName'] },
+          }
+        }
+      }
+    } else {
+      raw = await readBuffer(ctx.req, config.marketPackageMaxBytes)
+      const query = ctx.url.searchParams
+      const featuredParam = query.get('featured')
+      uploadMeta = {
+        ...query.get('title') !== null && { title: query.get('title') },
+        ...query.get('description') !== null && { description: query.get('description') },
+        ...query.get('note') !== null && { note: query.get('note') },
+        ...featuredParam !== null && { featured: featuredParam === '1' || featuredParam === 'true' },
+        ...query.get('expectedName') !== null && { expectedName: query.get('expectedName') ?? undefined },
+      }
+    }
+    const result = await market.uploadPackage(raw, uploadMeta, me.id)
+    await store.bumpRevision()
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'market.package.uploaded',
+      target: result.package.name,
+      detail: {
+        version: result.package.version,
+        sizeBytes: result.package.sizeBytes,
+        replaced: result.package.replaced,
+        externalDependencies: result.package.externalDependencies.length,
+        ...result.plugin.note !== null && { note: result.plugin.note.slice(0, 200) },
+      },
+    })
+    sendJson(ctx.res, 200, result)
   })
   router.post('/admin/api/market/sources', async (ctx) => {
     const me = await admin(ctx)

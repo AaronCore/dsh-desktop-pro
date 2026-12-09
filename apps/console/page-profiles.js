@@ -795,12 +795,41 @@ function extensionsTab(draft, changed, writable, librarySkills = []) {
         chips(spec.plugins?.blocked ?? [], (name) => { spec.plugins.blocked = spec.plugins.blocked.filter(item => item !== name); redraw() }, writable),
         addRow(t('插件名'), (name) => { spec.plugins ??= {}; spec.plugins.blocked = [...new Set([...(spec.plugins.blocked ?? []), name])]; redraw() }, writable),
         h('div', { class: 'section-title' }, t('npm 源')),
-        h('p', { class: 'section-desc' }, t('留空则使用员工电脑的默认源')),
+        h('p', { class: 'section-desc' }, t('留空则继承「插件市场 → 镜像与源设置」中的组织默认源')),
         h('input', { value: spec.plugins?.registry ?? '', disabled: !writable, placeholder: 'https://npm.example.com/', oninput: (event) => {
           spec.plugins ??= {}
           if (event.target.value === '') delete spec.plugins.registry; else spec.plugins.registry = event.target.value
           changed()
         } }),
+        h('div', { class: 'section-title' }, t('备用镜像源')),
+        h('p', { class: 'section-desc' }, t('主 npm 源不可用时按顺序尝试；如需继承组织设置请保持未覆盖')),
+        h('label', { class: 'check' },
+          h('input', {
+            type: 'checkbox',
+            checked: Array.isArray(spec.plugins?.fallbackRegistries),
+            disabled: !writable,
+            onchange: (event) => {
+              spec.plugins ??= {}
+              if (event.target.checked) spec.plugins.fallbackRegistries ??= []
+              else delete spec.plugins.fallbackRegistries
+              if (Object.keys(spec.plugins).length === 0) delete spec.plugins
+              redraw()
+            },
+          }),
+          t('覆盖组织默认备用镜像（留空列表将严格禁止回退）')),
+        Array.isArray(spec.plugins?.fallbackRegistries)
+          ? [
+              chips(spec.plugins.fallbackRegistries, (url) => {
+                spec.plugins.fallbackRegistries = spec.plugins.fallbackRegistries.filter(item => item !== url)
+                redraw()
+              }, writable),
+              addRow('https://registry.npmmirror.com/', (url) => {
+                spec.plugins ??= {}
+                spec.plugins.fallbackRegistries = [...new Set([...(spec.plugins.fallbackRegistries ?? []), url])]
+                redraw()
+              }, writable, value => (/^https?:\/\/[^\s#]+$/.test(value) ? undefined : t('请填写以 http:// 或 https:// 开头的完整地址'))),
+            ]
+          : h('p', { class: 'faint' }, t('当前继承「插件市场 → 镜像与源设置」中的组织默认备用源')),
       ],
     }),
     // skills
@@ -1016,7 +1045,7 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
 /** The install target the client runs for an approved market version. */
 export function installSpec(plugin) {
   const source = plugin.version.source
-  if (source.type === 'npm') return plugin.name + '@' + plugin.version.version
+  if (source.type === 'npm' || source.type === 'hosted') return plugin.name + '@' + plugin.version.version
   const repository = source.url.replace(/\/+$/, '').replace(/\.git$/i, '')
   return 'git+' + repository + '.git#' + source.commit + (source.path ? '&path:/' + source.path : '')
 }

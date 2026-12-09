@@ -93,6 +93,8 @@ export interface ServerConfig {
   retention: { requestDays: number; auditDays: number }
   directory?: DirectoryConfig
   directorySync: DirectorySyncConfig
+  /** Maximum uploaded `.tgz` plugin package size in bytes. */
+  marketPackageMaxBytes: number
 }
 
 function directoryFrom(env: NodeJS.ProcessEnv): DirectoryConfig | undefined {
@@ -183,6 +185,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       intervalMinutes: Math.max(1, days(env['DSH_DIRECTORY_SYNC_MINUTES'], 15)),
       maxDisablePercent: Math.min(100, days(env['DSH_DIRECTORY_MAX_DISABLE_PERCENT'], 20)),
     },
+    marketPackageMaxBytes: Math.min(100, Math.max(1, days(env['DSH_MARKET_PACKAGE_MAX_MB'], 32) || 32)) * 1024 * 1024,
   }
   const directory = directoryFrom(env)
   if (directory !== undefined) config.directory = directory

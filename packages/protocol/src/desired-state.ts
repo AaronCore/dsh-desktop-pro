@@ -166,8 +166,11 @@ function pluginSpec(name: string, value: unknown, path: string): string {
     return spec
   }
   if (/^git\+https:\/\/[^#\s]+#[0-9a-f]{40}(?:&path:\/[^\s]+)?$/.test(spec)) return spec
-  if (/^https:\/\/\S+\.tgz$/.test(spec)) return spec
-  fail(path, 'must be name@exact-version, git+https://…#<40-hex commit>, or an https .tgz')
+  if (/^https?:\/\//i.test(spec)) {
+    const parsed = new URL(httpUrl(spec, path))
+    if (/\.(?:tgz|tar\.gz)$/i.test(parsed.pathname)) return spec
+  }
+  fail(path, 'must be name@exact-version, git+https://…#<40-hex commit>, or an http(s) .tgz/.tar.gz')
 }
 
 function modelRoute(value: unknown, path: string): ModelRoute {

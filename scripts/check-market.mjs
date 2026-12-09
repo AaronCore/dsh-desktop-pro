@@ -17,6 +17,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import { validateEnrollment } from '@dsh-desktop-pro/protocol'
 import { createApp } from '../apps/server/src/app.ts'
 import { loadConfig } from '../apps/server/src/config.ts'
@@ -247,11 +248,215 @@ try {
 
   console.log('✓ the skill library delivers skills for everyone, and optional ones each person installs')
 
+  // ---- hosted .tgz package uploads, built-in read-only npm registry & org mirror settings ----
+  function makeTgz(entries) {
+    const blocks = []
+    for (const [name, data, typeFlag = '0'] of entries) {
+      const content = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8')
+      const header = Buffer.alloc(512, 0)
+      header.write(name, 0, 100, 'utf8')
+      header.write('0000644\0', 100, 8, 'ascii')
+      header.write('0000000\0', 108, 8, 'ascii')
+      header.write('0000000\0', 116, 8, 'ascii')
+      header.write(content.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii')
+      header.write('00000000000\0', 136, 12, 'ascii')
+      header.fill(32, 148, 156)
+      header.write(typeFlag, 156, 1, 'ascii')
+      header.write('ustar\0', 257, 6, 'ascii')
+      header.write('00', 263, 2, 'ascii')
+      let sum = 0
+      for (let i = 0; i < 512; i += 1) sum += header[i]
+      header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii')
+      blocks.push(header)
+      if (content.length > 0) {
+        blocks.push(content)
+        const rem = content.length % 512
+        if (rem !== 0) blocks.push(Buffer.alloc(512 - rem, 0))
+      }
+    }
+    blocks.push(Buffer.alloc(1024, 0))
+    return gzipSync(Buffer.concat(blocks))
+  }
+  function paxRecord(key, value) {
+    const body = `${key}=${value}\n`
+    let len = Buffer.byteLength(body) + 2
+    while (true) {
+      const line = `${len} ${body}`
+      const actual = Buffer.byteLength(line)
+      if (actual === len) return Buffer.from(line, 'utf8')
+      len = actual
+    }
+  }
+  async function uploadTgz(buf, query = '') {
+    const response = await fetch(base + '/admin/api/market/packages' + (query ? '?' + query : ''), {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/gzip' },
+      body: buf,
+    })
+    return { status: response.status, body: await response.json() }
+  }
+  async function uploadMultipart(buf, metadata) {
+    const form = new FormData()
+    form.set('metadata', JSON.stringify(metadata))
+    form.set('file', new Blob([buf], { type: 'application/gzip' }), 'plugin.tgz')
+    const response = await fetch(base + '/admin/api/market/packages', {
+      method: 'POST',
+      headers: { cookie },
+      body: form,
+    })
+    return { status: response.status, body: await response.json() }
+  }
+
+  // Invalid tarballs (bad gzip, missing dsh.bundle, path traversal, symlinks, non-strict semver, workspace engines, PAX traversal after non-ASCII) are rejected cleanly.
+  assert.equal((await uploadTgz(Buffer.from('not-gzip'))).body.error, 'invalid_package')
+  assert.equal((await uploadTgz(makeTgz([['package/package.json', JSON.stringify({ name: 'plain-lib', version: '1.0.0' })]]))).body.error, 'not_dsh_plugin')
+  assert.equal((await uploadTgz(makeTgz([['../evil/package.json', '{}']]))).body.error, 'invalid_package')
+  assert.equal((await uploadTgz(makeTgz([
+    ['package/package.json', JSON.stringify({ name: 'sym-plugin', version: '1.0.0', dsh: { bundle: {} } })],
+    ['package/link', '', '2'],
+  ]))).body.error, 'invalid_package', 'symlinks are refused')
+  assert.equal((await uploadTgz(makeTgz([
+    ['package/package.json', JSON.stringify({ name: 'bad-ver', version: '1.0.0-01', dsh: { bundle: {} } })],
+  ]))).body.error, 'invalid_package', 'non-strict semver 2.0.0 is refused')
+  assert.equal((await uploadTgz(makeTgz([
+    ['package/package.json', JSON.stringify({ name: 'bad-eng', version: '1.0.0', engines: { dsh: 'workspace:*' }, dsh: { bundle: {} } })],
+  ]))).body.error, 'invalid_package', 'workspace: engines.dsh is refused')
+  const paxEvilData = Buffer.concat([paxRecord('comment', '中文注释说明'), paxRecord('path', '../../evil/package.json')])
+  assert.equal((await uploadTgz(makeTgz([
+    ['PaxHeader/item', paxEvilData, 'x'],
+    ['package/harmless.txt', 'ok'],
+  ]))).body.error, 'invalid_package', 'byte-accurate PAX catches traversal after multibyte UTF-8 record')
+
+  // Upload a scoped DSH plugin with non-ASCII PAX file, SVG icon missing xmlns, locale, and an external dependency.
+  const paxZhData = paxRecord('path', 'package/docs/中文说明.md')
+  const scopedTgz = makeTgz([
+    ['package/package.json', JSON.stringify({
+      name: '@acme/helper',
+      version: '1.4.2',
+      description: 'Internal helper',
+      author: { name: 'Acme Dev' },
+      icon: './assets/logo.svg',
+      engines: { dsh: '>=0.2.0' },
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+      dependencies: { '@deepseek-ai/cordis': '^1.0.0', lodash: '^4.17.21' },
+    })],
+    ['package/locale/zh.json', JSON.stringify({ meta: { title: '内部助手', description: '用于测试托管源' } })],
+    ['package/locale/en.json', JSON.stringify({ meta: { title: 'Acme Helper', description: 'Hosted test helper' } })],
+    ['package/assets/logo.svg', '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>'],
+    ['PaxHeader/zh', paxZhData, 'x'],
+    ['package/docs/zh.md', '# 中文文档\n'],
+  ])
+  const longNote = '审核备注：' + '安全审查通过。'.repeat(80)
+  const uploaded = await uploadMultipart(scopedTgz, { featured: true, note: longNote })
+  assert.equal(uploaded.status, 200)
+  assert.equal(uploaded.body.package.name, '@acme/helper')
+  assert.deepEqual(uploaded.body.package.externalDependencies, ['lodash'])
+  assert.equal(uploaded.body.plugin.featured, true)
+  assert.equal(uploaded.body.plugin.note, longNote)
+  assert.deepEqual(uploaded.body.plugin.title, { en: 'Acme Helper', zh: '内部助手' })
+  assert.ok(uploaded.body.plugin.icon.startsWith('data:image/svg+xml;base64,'))
+  const decodedIconSvg = Buffer.from(uploaded.body.plugin.icon.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8')
+  assert.match(decodedIconSvg, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/, 'SVG icon gets xmlns injected')
+
+  // Updating version without overriding title/description preserves multilingual metadata, and note="" clears the note.
+  const scopedTgzV2 = makeTgz([
+    ['package/package.json', JSON.stringify({
+      name: '@acme/helper',
+      version: '1.4.3',
+      description: 'Internal helper v2',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+    })],
+    ['package/locale/zh.json', JSON.stringify({ meta: { title: '内部助手 v2', description: '第二版' } })],
+    ['package/locale/en.json', JSON.stringify({ meta: { title: 'Acme Helper v2', description: 'Second release' } })],
+  ])
+  const updatedPkg = await uploadMultipart(scopedTgzV2, { expectedName: '@acme/helper', note: '', featured: true })
+  assert.equal(updatedPkg.status, 200)
+  assert.deepEqual(updatedPkg.body.plugin.title, { en: 'Acme Helper v2', zh: '内部助手 v2' }, 'multilingual title updated from package instead of overwritten')
+  assert.equal(updatedPkg.body.plugin.note, null, 'explicit empty note clears previous note')
+
+  // Without org mirror and without required hosted plugin, desired state leaves registry & fallbackRegistries unset (does not break public plugins).
+  state = await session.fetchDesiredState()
+  assert.equal(state.plugins.registry, undefined, 'no org mirror + optional hosted package does not hijack global registry')
+  assert.equal(state.plugins.fallbackRegistries, undefined)
+
+  const hostedIndexUrl = state.plugins.indexes[0]
+  const hostedIndex = await (await fetch(hostedIndexUrl)).json()
+  const parsedHosted = parseMarketIndex(hostedIndex, hostedIndexUrl)
+  const hostedEntry = parsedHosted.plugins.find(p => p.name === '@acme/helper')
+  assert.ok(hostedEntry, 'uploaded package appears in format-1 index')
+  assert.equal(hostedEntry.versions[0].source.type, 'npm')
+  assert.match(hostedEntry.versions[0].source.registry, new RegExp('^' + base.replace(/[.]/g, '\\.') + '/v1/market/[^/]+/registry/$'))
+
+  // Built-in npm registry serves packuments (both %2F and unencoded @scope/name) and tarballs with ETag/304/HEAD.
+  const regBase = hostedEntry.versions[0].source.registry
+  for (const pkgPath of ['@acme%2Fhelper', '@acme/helper']) {
+    const packRes = await fetch(regBase + pkgPath)
+    assert.equal(packRes.status, 200, 'packument served for ' + pkgPath)
+    const packument = await packRes.json()
+    assert.equal(packument['dist-tags'].latest, '1.4.3')
+    assert.equal(packument.versions['1.4.3'].dist.integrity, updatedPkg.body.package.integrity)
+    assert.ok(packument.versions['1.4.3'].dsh?.bundle, 'packument preserves dsh.bundle')
+    const tarballUrl = packument.versions['1.4.3'].dist.tarball
+    const dl = await fetch(tarballUrl)
+    assert.equal(dl.status, 200)
+    assert.doesNotMatch(dl.headers.get('cache-control') ?? '', /\bimmutable\b/)
+    const downloaded = Buffer.from(await dl.arrayBuffer())
+    assert.equal(downloaded.equals(scopedTgzV2), true, 'downloaded tarball matches uploaded bytes')
+    const etag = dl.headers.get('etag')
+    assert.ok(etag)
+    assert.equal((await fetch(tarballUrl, { headers: { 'if-none-match': etag } })).status, 304)
+    assert.equal((await fetch(tarballUrl, { method: 'HEAD' })).status, 200)
+  }
+
+  // Requiring a hosted plugin without org mirror appends it to fallbackRegistries (preserving public fallbacks) without overwriting global registry.
+  const reqProfile = (await admin('POST', '/admin/api/profiles', {
+    name: 'HostedRequired',
+    spec: { plugins: { required: [{ name: '@acme/helper', spec: '@acme/helper@1.4.3' }] } },
+  })).body
+  const reqBinding = (await admin('POST', '/admin/api/bindings', { profileId: reqProfile.id, targetType: 'tenant' })).body
+  state = await session.fetchDesiredState()
+  assert.equal(state.plugins.registry, undefined)
+  assert.equal(state.plugins.fallbackRegistries[0], regBase)
+  assert.ok(state.plugins.fallbackRegistries.includes('https://registry.npmmirror.com/'))
+
+  // Unknown package returns 404 before org mirror is set, then 302 redirect once org mirror is configured (never for invalid names like ..).
+  assert.equal((await fetch(regBase + 'lodash', { redirect: 'manual' })).status, 404)
+  const settingsRes = await admin('PATCH', '/admin/api/market/settings', {
+    registry: 'https://npm.internal.example',
+    fallbackRegistries: [],
+  })
+  assert.equal(settingsRes.status, 200)
+  assert.equal(settingsRes.body.registry, 'https://npm.internal.example/')
+  assert.deepEqual(settingsRes.body.fallbackRegistries, [])
+  const redirectRes = await fetch(regBase + 'lodash', { redirect: 'manual' })
+  assert.equal(redirectRes.status, 302)
+  assert.equal(redirectRes.headers.get('location'), 'https://npm.internal.example/lodash')
+  assert.equal((await fetch(regBase + '%2e%2e', { redirect: 'manual' })).status, 404, 'path traversal package name is rejected before redirect')
+
+  // With org mirror + required hosted plugin, hosted registry takes primary so uploaded package wins over mirror, with org mirror as fallback.
+  state = await session.fetchDesiredState()
+  assert.equal(state.plugins.registry, regBase)
+  assert.deepEqual(state.plugins.fallbackRegistries, ['https://npm.internal.example/'])
+
+  // Blocking a hosted plugin immediately denies packument & tarball downloads with 403 (never 302 to upstream mirror).
+  await admin('POST', '/admin/api/market/blocked', { name: '@acme/helper', note: 'Deprecated' })
+  assert.equal((await fetch(regBase + '@acme/helper', { redirect: 'manual' })).status, 403)
+  assert.equal((await fetch(regBase + '@acme/helper/-/helper-1.4.3.tgz')).status, 403)
+
+  // Switching a previously hosted plugin to an external npm source via approve() purges stale hosted blobs.
+  await admin('POST', '/admin/api/market/plugins', { name: '@acme/helper', version: '2.0.0', source: { type: 'npm' } })
+  const switchedRes = await fetch(regBase + '@acme/helper', { redirect: 'manual' })
+  assert.equal(switchedRes.status, 302, 'switched plugin redirects upstream instead of serving stale hosted packument')
+  await admin('DELETE', '/admin/api/bindings/' + reqBinding.id)
+  await admin('DELETE', '/admin/api/market/plugins/@acme%2Fhelper')
+  console.log('✓ uploaded .tgz packages serve via built-in read-only npm registry, respect org mirrors and blocks')
+
   // ---- people leaving, and the audit trail ----
   await admin('PATCH', '/admin/api/users/' + alice.id, { status: 'disabled' })
   assert.equal((await fetch(indexUrl)).status, 404, 'a disabled person\'s index address stops working')
+  assert.equal((await fetch(regBase + '@acme/helper')).status, 404, 'a disabled person\'s registry address stops working')
   const actions = new Set((await admin('GET', '/admin/api/audit?limit=200')).body.map(event => event.action))
-  for (const action of ['market.source.added', 'market.plugin.approved', 'market.plugin.blocked', 'market.plugin.unblocked', 'skill.created', 'skill.updated', 'skill.installed', 'skill.deleted']) {
+  for (const action of ['market.source.added', 'market.plugin.approved', 'market.plugin.blocked', 'market.plugin.unblocked', 'market.package.uploaded', 'market.settings.updated', 'skill.created', 'skill.updated', 'skill.installed', 'skill.deleted']) {
     assert.ok(actions.has(action), action + ' is audited')
   }
   assert.equal((await admin('GET', '/admin/api/audit/verify')).body.ok, true)

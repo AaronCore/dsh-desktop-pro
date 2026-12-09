@@ -149,6 +149,65 @@ export async function readText(req: IncomingMessage, limit = 5_000_000): Promise
   return readBody(req, limit)
 }
 
+export async function readBuffer(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buf.length
+    if (size > limit) throw new HttpError(413, 'body_too_large')
+    chunks.push(buf)
+  }
+  return Buffer.concat(chunks, size)
+}
+
+export interface MultipartData {
+  fields: Record<string, string>
+  files: Record<string, { filename: string; data: Buffer }>
+}
+
+export async function readMultipart(req: IncomingMessage, limit: number): Promise<MultipartData> {
+  const contentType = req.headers['content-type'] ?? ''
+  const boundaryMatch = /\bboundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType)
+  const boundary = boundaryMatch?.[1] ?? boundaryMatch?.[2]
+  if (boundary === undefined || boundary === '') throw new HttpError(400, 'invalid_multipart')
+  const raw = await readBuffer(req, limit)
+  const delimiter = Buffer.from('--' + boundary)
+  const fields: Record<string, string> = {}
+  const files: Record<string, { filename: string; data: Buffer }> = {}
+  let pos = raw.indexOf(delimiter)
+  if (pos < 0) throw new HttpError(400, 'invalid_multipart')
+  while (pos >= 0) {
+    pos += delimiter.length
+    if (raw.subarray(pos, pos + 2).equals(Buffer.from('--'))) break
+    if (raw.subarray(pos, pos + 2).equals(Buffer.from('\r\n'))) pos += 2
+    else if (raw[pos] === 0x0a) pos += 1
+    const next = raw.indexOf(delimiter, pos)
+    if (next < 0) throw new HttpError(400, 'invalid_multipart')
+    const partEnd = raw.subarray(next - 2, next).equals(Buffer.from('\r\n'))
+      ? next - 2
+      : raw[next - 1] === 0x0a
+        ? next - 1
+        : next
+    const headerSep = raw.indexOf('\r\n\r\n', pos)
+    if (headerSep < 0 || headerSep > partEnd) throw new HttpError(400, 'invalid_multipart')
+    const headerText = raw.subarray(pos, headerSep).toString('utf8')
+    const body = raw.subarray(headerSep + 4, partEnd)
+    const dispMatch = /content-disposition:\s*form-data\b[^\r\n]*;\s*name="([^"]+)"/i.exec(headerText)
+    if (dispMatch?.[1] !== undefined) {
+      const name = dispMatch[1]
+      const fileMatch = /;\s*filename="([^"]*)"/i.exec(headerText)
+      if (fileMatch !== null) {
+        files[name] = { filename: fileMatch[1] ?? '', data: Buffer.from(body) }
+      } else {
+        fields[name] = body.toString('utf8')
+      }
+    }
+    pos = next
+  }
+  return { fields, files }
+}
+
 export function cookies(req: IncomingMessage): Record<string, string> {
   const out: Record<string, string> = {}
   for (const part of (req.headers.cookie ?? '').split(';')) {

@@ -124,7 +124,7 @@ docker compose -f deploy/docker-compose.yml exec server node src/main.ts recover
 
 For a source deployment, run `npm run server -- recover-admin <member-id>` from the repository root with the server's database and tenant configuration. Recovery requires zero active administrators and writes an audit event. The new administrator signs in with their organisation account.
 
-**Plugin market.** Add public plugin indexes as sources (the format the DSH Discover page reads, such as the DSH community picks at `https://bruc3van.com/dsh-plugins/index.json`); the server reads them and you search and pick in the console. Each approved plugin is pinned to one version, with a review note and an optional recommendation; later changes at the source do not reach it until you change the version. Internal plugins (an intranet npm registry or a Git repository pinned to a commit) can be added by hand. Once something is approved, everyone's Discover page lists "<organisation> plugins" first. People decide what to install; to install a plugin for a group, use *Choose from the plugin market* under a profile's required plugins. Blocked plugins join everyone's blocked list, so they are removed and never installed. Each person has their own address for the list, which stops working when they are disabled. The list itself is not signed and only recommends; required and blocked plugins come from the signed configuration.
+**Plugin market.** Add public plugin indexes as sources (the format the DSH Discover page reads, such as the DSH community picks at `https://bruc3van.com/dsh-plugins/index.json`); the server reads them and you search and pick in the console. Each approved plugin is pinned to one version, with a review note and an optional recommendation; later changes at the source do not reach it until you change the version. Admins can also upload `.tgz` plugin packages directly in the console (packed with `npm pack` / `pnpm pack`, max 32 MB by default via `DSH_MARKET_PACKAGE_MAX_MB`) — the management server hosts them through a built-in read-only npm registry without requiring external Internet, Git, or a separate registry server. Organisation-wide default npm mirrors and fallback registries (kept empty for air-gapped intranets) are configured under *Plugin market → Mirrors & registries*, and profile-level registry settings override them. Internal plugins (an intranet npm registry or a Git repository pinned to a commit) can also be added by hand. Once something is approved, everyone's Discover page lists "<organisation> plugins" first. People decide what to install; to install a plugin for a group, use *Choose from the plugin market* under a profile's required plugins. Blocked plugins join everyone's blocked list, so they are removed, never installed, and blocked from the built-in registry. Each person has their own rotating 24-hour token for the market index and built-in registry, which stops working when they are disabled. The list itself is not signed and only recommends; required and blocked plugins come from the signed configuration.
 
 **Skill library.** Edit `SKILL.md` and its reference files in the console. On a fresh deployment the library can enable the built-in safe office core in one click: Anthropic's official Word, Excel, PowerPoint and PDF skills, snapshotted at a pinned upstream commit and shipped with the server. Seeding creates only missing entries and never overwrites same-name skills; a later server upgrade does not silently rewrite installed content. Scripts inside these skills are delivered as text, and whether they can run remains governed by profile tool permissions. A skill for *Everyone* is installed on every computer and cannot be removed there; an optional skill is installed or removed by each person under *Settings → Company skills* in the client, within seconds, and the console shows who has it. Changing the files raises the version. A profile skill with the same name wins. Approvals, withdrawals, blocks, skill changes and people installing or removing skills are all audited.
 
@@ -138,7 +138,7 @@ Profiles apply everyone → departments (top down) → person. Settings follow t
 | `credentials` | Credential values written to DSH's credential file; profiles name them, never contain them |
 | `plugins.indexes` | Plugin index sources on the Discover page |
 | `plugins.registry` / `fallbackRegistries` | npm registry for plugin installation (intranet mirrors) |
-| `plugins.required` / `blocked` | Plugins installed at an exact version or commit / removed and never installed |
+| `plugins.required` / `blocked` | Plugins installed at an exact version, Git commit, or http(s) `.tgz` URL / removed and never installed |
 | `skills` | Skills written to `<data home>/skills` |
 | `tools.deny` / `message` | Tools refused before they run, and the reason the model sees |
 | `updates.feedUrl` / `autoCheck` | Intranet update feed, or no automatic checks |
@@ -154,12 +154,11 @@ Denied tools are taken out of the model's tool list. A call that still arrives (
 - Per-request usage records are kept 400 days by default (`DSH_REQUEST_RETENTION_DAYS`, 0 keeps them).
 - A device proof is accepted once per server instance; with several instances, body binding and the 5-minute window still hold.
 - Cost is an estimate from catalog prices; the provider's bill is authoritative.
-- Required plugins from the market install at their exact version from the profile's npm registry; a registry set on an approved plugin is used only when people install it from Discover.
 - The Discover page caches the plugin list for about 10 minutes, so approvals and withdrawals can take a while to show; blocks and required plugins arrive with the configuration within seconds.
 - Sign-in supports OpenID Connect and Feishu, DingTalk and WeCom with directory sync. Directory change events are not connected yet, so a departure takes effect within one sync interval (15 minutes by default).
 - A person in several departments gets their primary department.
 - The Feishu, DingTalk and WeCom connectors are checked against the documented endpoints and shapes; only a real organisation's app confirms the platforms still answer that way, so preview the first sync in the console.
-- Staged rollout and offline install bundles are planned.
+- Staged rollout is planned.
 
 ## Troubleshooting
 

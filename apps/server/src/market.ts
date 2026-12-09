@@ -22,9 +22,10 @@ import { validateProfileSpec, type ManagedMcpServer, type ManagedSkill } from '@
 import { parseStoredIdentityHeaders, validateIdentityHeaders, type McpIdentityHeader } from './attributes.ts'
 import type { ServerConfig } from './config.ts'
 import { newId, safeEqual, type Sealer } from './crypto.ts'
-import type { Db } from './db.ts'
+import { retryTransaction, type Db } from './db.ts'
 import { HttpError } from './http.ts'
 import type { User } from './store.ts'
+import { parsePluginTarball } from './tarball.ts'
 
 export const SKILL_DISTRIBUTIONS = ['everyone', 'optional', 'profile'] as const
 export type SkillDistribution = typeof SKILL_DISTRIBUTIONS[number]
@@ -36,7 +37,10 @@ export type LocalizedText = string | Record<string, string>
 
 /** Placeholder used by the console for MCP env and header values. */
 
-export type MarketSource = { type: 'npm'; registry?: string } | { type: 'git'; url: string; commit: string; path?: string }
+export type MarketSource =
+  | { type: 'npm'; registry?: string }
+  | { type: 'git'; url: string; commit: string; path?: string }
+  | { type: 'hosted'; sha256: string; integrity: string; sizeBytes: number; externalDependencies: string[] }
 
 export interface MarketVersion {
   version: string
@@ -106,6 +110,10 @@ export interface LibraryMcp {
 }
 
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+
+export function isValidPackageName(name: string): boolean {
+  return PACKAGE_NAME.test(name) && name.length <= 214
+}
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\w.-]+))?(?:\+[\w.-]+)?$/
 const COMMIT = /^[0-9a-f]{40}$/
 const DIRECTORY = /^[\w.@+-]+(?:\/[\w.@+-]+)*$/
@@ -441,12 +449,16 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
   }
 
   async function write(name: string, values: { status: 'approved' | 'blocked'; entry: PluginEntry; version: MarketVersion | null; sourceId: string | null; featured: boolean; note: string | null; actor: string }): Promise<CompanyPlugin> {
-    await db.transaction(async (tx) => {
+    await retryTransaction(db, async (tx) => {
       await tx.run('DELETE FROM market_plugins WHERE tenant_id = $1 AND name = $2', [tenantId, name])
       await tx.run('INSERT INTO market_plugins (tenant_id, name, status, entry, version, version_entry, source_id, featured, note, reviewed_by, reviewed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)', [
         tenantId, name, values.status, JSON.stringify(values.entry), values.version?.version ?? null, values.version === null ? null : JSON.stringify(values.version),
         values.sourceId, values.featured ? 1 : 0, values.note, values.actor, Date.now(),
       ])
+      if (values.status === 'approved' && values.version?.source.type !== 'hosted') {
+        await tx.run('DELETE FROM market_package_blobs WHERE tenant_id = $1 AND name = $2', [tenantId, name])
+        await tx.run('DELETE FROM market_packages WHERE tenant_id = $1 AND name = $2', [tenantId, name])
+      }
     })
     const saved = await plugin(name)
     if (saved === undefined) throw new Error('plugin vanished after saving')
@@ -506,8 +518,107 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
   }
 
   async function remove(name: string): Promise<void> {
-    const removed = await db.run('DELETE FROM market_plugins WHERE tenant_id = $1 AND name = $2', [tenantId, name])
+    const removed = await retryTransaction(db, async (tx) => {
+      const count = await tx.run('DELETE FROM market_plugins WHERE tenant_id = $1 AND name = $2', [tenantId, name])
+      await tx.run('DELETE FROM market_package_blobs WHERE tenant_id = $1 AND name = $2', [tenantId, name])
+      await tx.run('DELETE FROM market_packages WHERE tenant_id = $1 AND name = $2', [tenantId, name])
+      return count
+    })
     if (removed === 0) throw new HttpError(404, 'plugin_not_found')
+  }
+
+  /** Inspect and store an uploaded `.tgz` plugin package, then publish it in the organisation market. */
+  async function uploadPackage(
+    raw: Buffer,
+    input: { title?: unknown; description?: unknown; note?: unknown; featured?: unknown; expectedName?: string },
+    actor: string,
+  ): Promise<{
+    plugin: CompanyPlugin
+    package: { name: string; version: string; filename: string; sizeBytes: number; sha256: string; integrity: string; externalDependencies: string[]; replaced: boolean }
+  }> {
+    const maxDecompressedBytes = Math.max(128 * 1024 * 1024, config.marketPackageMaxBytes * 4)
+    const parsedPkg = await parsePluginTarball(raw, maxDecompressedBytes)
+    if (input.expectedName !== undefined && input.expectedName !== parsedPkg.name) {
+      throw new HttpError(400, 'package_name_mismatch')
+    }
+    const previous = await plugin(parsedPkg.name)
+    const previousEntry: PluginEntry = previous === undefined
+      ? {}
+      : (({ name: _n, status: _s, version: _v, sourceId: _i, featured: _f, note: _o, reviewedBy: _b, reviewedAt: _a, ...rest }) => rest)(previous)
+    const entry: PluginEntry = { ...previousEntry }
+    if (parsedPkg.title !== undefined) entry.title = parsedPkg.title
+    if (parsedPkg.description !== undefined) entry.description = parsedPkg.description
+    if (parsedPkg.icon !== undefined) entry.icon = parsedPkg.icon
+    if (parsedPkg.author !== undefined) entry.author = parsedPkg.author
+    if (parsedPkg.homepage !== undefined) entry.homepage = parsedPkg.homepage
+    if (parsedPkg.repository !== undefined) entry.repository = parsedPkg.repository
+    if (parsedPkg.keywords !== undefined) entry.keywords = parsedPkg.keywords
+    const titleOverride = optionalText(input.title, 'title', 200)
+    const descriptionOverride = optionalText(input.description, 'description', 2000)
+    if (titleOverride !== null) entry.title = titleOverride
+    if (descriptionOverride !== null) entry.description = descriptionOverride
+
+    const note = input.note === undefined ? (previous?.note ?? null) : optionalText(input.note, 'note', 1000)
+    const featured = typeof input.featured === 'boolean' ? input.featured : previous?.featured ?? false
+    const now = Date.now()
+    const version: MarketVersion = {
+      version: parsedPkg.version,
+      publishTimestamp: Math.floor(now / 1000),
+      source: {
+        type: 'hosted',
+        sha256: parsedPkg.sha256,
+        integrity: parsedPkg.integrity,
+        sizeBytes: parsedPkg.sizeBytes,
+        externalDependencies: parsedPkg.externalDependencies,
+      },
+      engines: parsedPkg.engines,
+    }
+    const tarballB64 = raw.toString('base64')
+    const manifestJson = JSON.stringify(parsedPkg.manifest)
+    const externalDepsJson = JSON.stringify(parsedPkg.externalDependencies)
+
+    const replaced = await retryTransaction(db, async (tx) => {
+      const existing = await tx.get<{ version: string }>(
+        'SELECT version FROM market_packages WHERE tenant_id = $1 AND name = $2 AND version = $3',
+        [tenantId, parsedPkg.name, parsedPkg.version],
+      )
+      await tx.run('DELETE FROM market_package_blobs WHERE tenant_id = $1 AND name = $2 AND version = $3', [tenantId, parsedPkg.name, parsedPkg.version])
+      await tx.run('DELETE FROM market_packages WHERE tenant_id = $1 AND name = $2 AND version = $3', [tenantId, parsedPkg.name, parsedPkg.version])
+      await tx.run(
+        `INSERT INTO market_packages (tenant_id, name, version, filename, size_bytes, sha1, sha256, integrity, manifest, external_deps, uploaded_by, uploaded_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [
+          tenantId, parsedPkg.name, parsedPkg.version, parsedPkg.filename, parsedPkg.sizeBytes,
+          parsedPkg.sha1, parsedPkg.sha256, parsedPkg.integrity, manifestJson, externalDepsJson, actor, now,
+        ],
+      )
+      await tx.run(
+        'INSERT INTO market_package_blobs (tenant_id, name, version, tarball_b64) VALUES ($1, $2, $3, $4)',
+        [tenantId, parsedPkg.name, parsedPkg.version, tarballB64],
+      )
+      await tx.run('DELETE FROM market_plugins WHERE tenant_id = $1 AND name = $2', [tenantId, parsedPkg.name])
+      await tx.run(
+        'INSERT INTO market_plugins (tenant_id, name, status, entry, version, version_entry, source_id, featured, note, reviewed_by, reviewed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+        [tenantId, parsedPkg.name, 'approved', JSON.stringify(entry), version.version, JSON.stringify(version), null, featured ? 1 : 0, note, actor, now],
+      )
+      return existing !== undefined
+    })
+
+    const saved = await plugin(parsedPkg.name)
+    if (saved === undefined) throw new Error('plugin vanished after uploading')
+    return {
+      plugin: saved,
+      package: {
+        name: parsedPkg.name,
+        version: parsedPkg.version,
+        filename: parsedPkg.filename,
+        sizeBytes: parsedPkg.sizeBytes,
+        sha256: parsedPkg.sha256,
+        integrity: parsedPkg.integrity,
+        externalDependencies: parsedPkg.externalDependencies,
+        replaced,
+      },
+    }
   }
 
   // ---------- the organisation's index ----------
@@ -547,12 +658,103 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     return config.publicUrl.replace(/\/$/, '') + '/v1/market/' + token(userId) + '/index.json'
   }
 
+  function registryUrl(userId: string): string {
+    return config.publicUrl.replace(/\/$/, '') + '/v1/market/' + token(userId) + '/registry/'
+  }
+
+  async function packument(name: string, registryBaseUrl: string): Promise<
+    | { status: 'ok'; document: Record<string, unknown> }
+    | { status: 'blocked' }
+    | { status: 'not_found' }
+  > {
+    if (!isValidPackageName(name)) return { status: 'not_found' }
+    const listed = await plugin(name)
+    if (listed?.status === 'blocked') return { status: 'blocked' }
+    if (listed?.status !== 'approved' || listed.version?.source.type !== 'hosted') return { status: 'not_found' }
+    const rows = await db.all<{
+      version: string; filename: string; sha1: string; integrity: string; manifest: string; uploaded_at: number
+    }>(
+      'SELECT version, filename, sha1, integrity, manifest, uploaded_at FROM market_packages WHERE tenant_id = $1 AND name = $2 ORDER BY uploaded_at ASC',
+      [tenantId, name],
+    )
+    if (rows.length === 0) return { status: 'not_found' }
+    const sorted = [...rows].sort((a, b) => compareSemver(b.version, a.version))
+    const approvedHostedVersion = rows.find(row => row.version === listed.version?.version)?.version
+    const latest = approvedHostedVersion ?? sorted[0]?.version ?? ''
+    const base = registryBaseUrl.endsWith('/') ? registryBaseUrl : registryBaseUrl + '/'
+    const versions: Record<string, Record<string, unknown>> = {}
+    const time: Record<string, string> = {}
+    let modified = 0
+    for (const row of rows) {
+      const manifest = JSON.parse(row.manifest) as Record<string, unknown>
+      versions[row.version] = {
+        ...manifest,
+        dist: {
+          integrity: row.integrity,
+          shasum: row.sha1,
+          tarball: base + name + '/-/' + row.filename,
+        },
+      }
+      time[row.version] = new Date(row.uploaded_at).toISOString()
+      if (row.uploaded_at > modified) modified = row.uploaded_at
+    }
+    time['modified'] = new Date(modified).toISOString()
+    return {
+      status: 'ok',
+      document: {
+        name,
+        'dist-tags': { latest },
+        modified: time['modified'],
+        time,
+        versions,
+      },
+    }
+  }
+
+  async function tarballMeta(name: string, filename: string): Promise<
+    | { status: 'ok'; version: string; sha256: string; sizeBytes: number; filename: string }
+    | { status: 'blocked' }
+    | { status: 'not_found' }
+  > {
+    if (!isValidPackageName(name)) return { status: 'not_found' }
+    const listed = await plugin(name)
+    if (listed?.status === 'blocked') return { status: 'blocked' }
+    if (listed?.status !== 'approved' || listed.version?.source.type !== 'hosted') return { status: 'not_found' }
+    const meta = await db.get<{ version: string; filename: string; sha256: string; size_bytes: number }>(
+      'SELECT version, filename, sha256, size_bytes FROM market_packages WHERE tenant_id = $1 AND name = $2 AND filename = $3',
+      [tenantId, name, filename],
+    )
+    if (meta === undefined) return { status: 'not_found' }
+    return {
+      status: 'ok',
+      version: meta.version,
+      sha256: meta.sha256,
+      sizeBytes: Number(meta.size_bytes),
+      filename: meta.filename,
+    }
+  }
+
+  async function tarballBlob(name: string, version: string): Promise<Buffer | undefined> {
+    const blob = await db.get<{ tarball_b64: string }>(
+      'SELECT tarball_b64 FROM market_package_blobs WHERE tenant_id = $1 AND name = $2 AND version = $3',
+      [tenantId, name, version],
+    )
+    return blob === undefined ? undefined : Buffer.from(blob.tarball_b64, 'base64')
+  }
+
   /** A format 1 plugin index of the approved plugins, recommended ones first. */
-  async function index(organization: string): Promise<Record<string, unknown>> {
+  async function index(organization: string, hostedRegistryUrl?: string): Promise<Record<string, unknown>> {
     const approved = (await plugins()).filter(item => item.status === 'approved' && item.version !== undefined)
     approved.sort((a, b) => Number(b.featured) - Number(a.featured) || b.reviewedAt - a.reviewedAt)
     const categories: Record<string, { title: LocalizedText }> = {}
     for (const item of approved) if (item.category !== undefined) categories[item.category.id] = { title: item.category.title }
+    const serializeVersion = (version: MarketVersion): MarketVersion => {
+      if (version.source.type !== 'hosted') return version
+      return {
+        ...version,
+        source: { type: 'npm', ...hostedRegistryUrl !== undefined && { registry: hostedRegistryUrl } },
+      }
+    }
     return {
       format: 1,
       title: { en: organization + ' plugins', zh: organization + ' 精选插件' },
@@ -576,7 +778,7 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
           labels: item.featured ? [COMPANY_LABEL] : [],
           sortKeys: {},
         },
-        versions: [item.version],
+        versions: item.version === undefined ? [] : [serializeVersion(item.version)],
       })),
     }
   }
@@ -823,8 +1025,21 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
     const [snapshot, mine, mineMcp] = await Promise.all([librarySnapshot(cacheKey), subscribed(person.id), subscribedMcps(person.id)])
     const { all, allSkills, mcpLibrary } = snapshot
     const library = allSkills.filter(item => item.distribution === 'everyone' || (item.distribution === 'optional' && mine.has(item.id)))
+    const hostedNames = new Set<string>()
+    const approvedRegistries = new Map<string, string>()
+    for (const item of all) {
+      if (item.status === 'approved' && item.version?.source.type === 'hosted') {
+        hostedNames.add(item.name)
+      }
+      if (item.status === 'approved' && item.version?.source.type === 'npm' && item.version.source.registry !== undefined) {
+        approvedRegistries.set(item.name, item.version.source.registry)
+      }
+    }
     return {
       ...all.some(item => item.status === 'approved') && { indexUrl: indexUrl(person.id) },
+      ...hostedNames.size > 0 && { registryUrl: registryUrl(person.id) },
+      hostedNames,
+      approvedRegistries,
       blocked: all.filter(item => item.status === 'blocked').map(item => item.name),
       skills: library.map(item => ({ name: item.id, files: item.files })),
       skillsById: new Map<string, ManagedSkill>(allSkills.map(item => [item.id, { name: item.id, files: item.files }])),
@@ -836,8 +1051,8 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
 
   return {
     sources, addSource, refreshSource, deleteSource, browse,
-    plugins, plugin, approve, update, block, remove,
-    tokenBucket, tokenUser, indexUrl, index,
+    plugins, plugin, approve, update, block, remove, uploadPackage, packument, tarballMeta, tarballBlob,
+    tokenBucket, tokenUser, indexUrl, registryUrl, index,
     skills, skill, createSkill, saveSkill, deleteSkill, skillsForClient, subscribe, subscribers,
     mcps, mcp, saveMcp, deleteMcp, mcpsForClient, subscribeMcp, mcpSubscribers, isSubscribedMcp, sealMcpConfigsAtRest,
     forPerson,

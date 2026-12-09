@@ -161,9 +161,9 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
   }
   const indexes = state.plugins?.indexes ?? []
   if (indexes.length > 0) entries.push({ id: 'plugin-market', config: { indexes } })
-  if (state.plugins?.registry !== undefined) {
+  if (state.plugins?.registry !== undefined || state.plugins?.fallbackRegistries !== undefined) {
     entries.push({ id: 'plugin-manager', config: {
-      registry: state.plugins.registry,
+      ...state.plugins.registry !== undefined && { registry: state.plugins.registry },
       fallbackRegistries: state.plugins.fallbackRegistries ?? [],
     } })
   }

@@ -59,7 +59,7 @@ const ROUTES = [
   [/^#\/usage\/mcp$/, usage.renderMcp],
   [/^#\/quotas$/, quotas.render],
   [/^#\/market$/, (ctx) => market.render(ctx, 'approved')],
-  [/^#\/market\/(blocked|sources)$/, market.render],
+  [/^#\/market\/(blocked|sources|settings)$/, market.render],
   [/^#\/skills$/, skills.renderList],
   [/^#\/skills\/([^/]+)$/, skills.renderDetail],
   [/^#\/mcps$/, mcps.render],

@@ -53,6 +53,43 @@ export interface TenantRecord {
   brand_name: string | null
   workbench_title: string | null
   brand_logo_svg: string | null
+  plugin_registry: string | null
+  plugin_fallback_registries: string | null
+}
+
+function normalizeRegistryUrl(value: unknown, code: string): string {
+  if (typeof value !== 'string') throw new HttpError(400, code)
+  const trimmed = value.trim()
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new HttpError(400, code)
+  }
+  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') {
+    throw new HttpError(400, code)
+  }
+  if (!parsed.pathname.endsWith('/')) parsed.pathname += '/'
+  return parsed.href
+}
+
+export function tenantPluginRegistry(row: Pick<TenantRecord, 'plugin_registry' | 'plugin_fallback_registries'>): {
+  registry?: string
+  fallbackRegistries?: string[]
+} {
+  const out: { registry?: string; fallbackRegistries?: string[] } = {}
+  if (typeof row.plugin_registry === 'string' && row.plugin_registry.trim() !== '') {
+    out.registry = row.plugin_registry.trim()
+  }
+  if (typeof row.plugin_fallback_registries === 'string') {
+    try {
+      const parsed = JSON.parse(row.plugin_fallback_registries) as unknown
+      if (Array.isArray(parsed)) {
+        out.fallbackRegistries = parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+      }
+    } catch { /* ignore malformed historical rows */ }
+  }
+  return out
 }
 
 export function tenantBranding(row: Pick<TenantRecord, 'brand_name' | 'workbench_title' | 'brand_logo_svg'>): EnterpriseBranding | undefined {
@@ -101,6 +138,8 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     name?: unknown
     allowPersonal?: unknown
     branding?: { appName?: unknown; workbenchTitle?: unknown; logoSvg?: unknown }
+    pluginRegistry?: unknown
+    pluginFallbackRegistries?: unknown
   }): Promise<TenantRecord> {
     const updates: string[] = []
     const params: Param[] = []
@@ -143,6 +182,30 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
         updates.push('brand_logo_svg = $' + String(params.length))
       }
     }
+    if (patch.pluginRegistry !== undefined) {
+      if (patch.pluginRegistry === null || (typeof patch.pluginRegistry === 'string' && patch.pluginRegistry.trim() === '')) {
+        params.push(null)
+      } else {
+        params.push(normalizeRegistryUrl(patch.pluginRegistry, 'invalid_registry'))
+      }
+      updates.push('plugin_registry = $' + String(params.length))
+    }
+    if (patch.pluginFallbackRegistries !== undefined) {
+      if (patch.pluginFallbackRegistries === null) {
+        params.push(null)
+      } else {
+        if (!Array.isArray(patch.pluginFallbackRegistries) || patch.pluginFallbackRegistries.length > 10) {
+          throw new HttpError(400, 'invalid_fallback_registries')
+        }
+        const normalized: string[] = []
+        for (const item of patch.pluginFallbackRegistries) {
+          const url = normalizeRegistryUrl(item, 'invalid_fallback_registries')
+          if (!normalized.includes(url)) normalized.push(url)
+        }
+        params.push(JSON.stringify(normalized))
+      }
+      updates.push('plugin_fallback_registries = $' + String(params.length))
+    }
     if (updates.length > 0) {
       params.push(tenantId)
       await db.run('UPDATE tenants SET ' + updates.join(', ') + ', config_revision = config_revision + 1 WHERE id = $' + String(params.length), params)
@@ -157,7 +220,7 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   async function tenant(): Promise<TenantRecord> {
     const row = await db.get<TenantRecord>(
-      'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg FROM tenants WHERE id = $1',
+      'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg, plugin_registry, plugin_fallback_registries FROM tenants WHERE id = $1',
       [tenantId],
     )
     if (row === undefined) throw new Error('tenant missing')
@@ -167,6 +230,8 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
       brand_name: row.brand_name ?? null,
       workbench_title: row.workbench_title ?? null,
       brand_logo_svg: row.brand_logo_svg ?? null,
+      plugin_registry: row.plugin_registry ?? null,
+      plugin_fallback_registries: row.plugin_fallback_registries ?? null,
     }
   }
 

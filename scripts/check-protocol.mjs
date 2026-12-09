@@ -135,4 +135,15 @@ for (const attack of [
 ]) {
   assert.throws(() => validateSafeLogoSvg(attack), 'must reject unsafe SVG vector: ' + attack)
 }
+for (const spec of ['http://npm.internal/a.tgz', 'https://cdn.example/a.tar.gz']) {
+  assert.equal(validateDesiredState({ ...base, plugins: { required: [{ name: 'a', spec }] } }).ok, true, 'tarball spec accepted: ' + spec)
+}
+for (const [label, spec] of [
+  ['tarball with credentials', 'http://u:p@host/a.tgz'],
+  ['non-tarball URL', 'http://host/a.zip'],
+]) {
+  const res = validateDesiredState({ ...base, plugins: { required: [{ name: 'a', spec }] } })
+  assert.equal(res.ok, false, label)
+  assert.equal(res.path, '$.plugins.required[0].spec')
+}
 console.log('✓ enterprise branding validates inline SVG / safe PNG data URLs and rejects unsafe payloads')

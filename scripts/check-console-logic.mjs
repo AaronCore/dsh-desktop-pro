@@ -81,6 +81,7 @@ for (const url of ['https://git.example.com/team/plugin', 'https://git.example.c
   )
 }
 assert.equal(installSpec({ name: 'plugin', version: { version: '1.2.3', source: { type: 'npm' } } }), 'plugin@1.2.3')
+assert.equal(installSpec({ name: '@acme/helper', version: { version: '1.4.2', source: { type: 'hosted', sha256: 'x', integrity: 'y', sizeBytes: 10, externalDependencies: [] } } }), '@acme/helper@1.4.2')
 console.log('✓ localized text and plugin install specs are canonical')
 
 assert.equal(sameDirtyScope('#/profiles/prg_1', '#/profiles/prg_1'), true)

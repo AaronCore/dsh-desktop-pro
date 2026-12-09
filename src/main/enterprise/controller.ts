@@ -22,7 +22,7 @@ import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffli
 import type { ClientSettings } from '../client-settings.ts'
 import { MANAGED_STATE_VARIABLE, type ManagedBootRequest } from './managed-boot.ts'
 import { ENROLLMENT_FILE, loadManagedSource, type ManagedSource } from './managed-source.ts'
-import { planPluginSync, runPluginSync, type PluginCommandRunner } from './plugin-sync.ts'
+import { planPluginSync, pluginRegistries, redactMarketTokens, runPluginSync, type PluginCommandRunner } from './plugin-sync.ts'
 import { WEB_PROFILE } from '../web-profile.ts'
 import { applyDesiredState, DENIAL_LOG_FILE, removeManagedConfiguration } from './reconcile.ts'
 import { discoverServer, ServerSession, SessionError, type SecretCodec } from './server-session.ts'
@@ -64,6 +64,7 @@ export interface EnterpriseOptions {
   pollIntervalMs?: number
   offlineRetryBaseMs?: number
   offlineRetryMaxMs?: number
+  pluginRetryBaseMs?: number
   /** Notifies the host shell when organisation status, policy, or branding changes. */
   onStatusChanged?: () => void
   log(line: string): void
@@ -186,6 +187,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   let problems: string[] = []
   /** The newest revision whose local application finished, and whether it finished cleanly. */
   let lastApplication: { revision: number; applied: boolean } | undefined
+  let pluginSyncFailures = 0
+  let nextPluginRetryAt = 0
   const zh = (chinese: string, english: string): string => (options.chinese() ? chinese : english)
 
   function errorDetail(error: unknown): string {
@@ -258,7 +261,10 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       clearTimeout(offlineRetryTimer)
       offlineRetryTimer = undefined
     }
-    if (wasOffline) options.onStatusChanged?.()
+    if (wasOffline) {
+      nextPluginRetryAt = 0
+      options.onStatusChanged?.()
+    }
   }
   /** The problems to show and report, led by the outage when there is one. */
   function knownProblems(): string[] {
@@ -321,7 +327,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       options.log('[enterprise] ignored revision ' + String(state.revision) + ' older than ' + String(cached.state.revision))
       return false
     }
-    const changed = cached === undefined || JSON.stringify(cached.state) !== JSON.stringify(state)
+    const stripIssuedAt = (doc: DesiredState): string => JSON.stringify({ ...doc, issuedAt: '' })
+    const changed = cached === undefined || stripIssuedAt(cached.state) !== stripIssuedAt(state)
     writeCache(state, from)
     if (state.allowPersonal === false) rmSync(personalChoicePath, { force: true })
     return changed
@@ -470,7 +477,18 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   async function applyLive(state: DesiredState): Promise<'applied' | 'partial'> {
     const policyPluginPath = options.policyPluginPath()
     const result = applyDesiredState(state, { dshHome: dshHome(), ...policyPluginPath !== undefined && { policyPluginPath }, chinese: options.chinese })
-    const pluginProblems = await runPluginSync(planPluginSync(state, dshHome()), options.runPluginCommand, { chinese: options.chinese })
+    const pluginProblems = await runPluginSync(planPluginSync(state, dshHome()), options.runPluginCommand, {
+      chinese: options.chinese,
+      registries: pluginRegistries(state),
+    })
+    if (pluginProblems.length > 0 && result.problems.length === 0) {
+      pluginSyncFailures += 1
+      const base = options.pluginRetryBaseMs ?? 5 * 60_000
+      nextPluginRetryAt = Date.now() + Math.min(30 * 60_000, base * 2 ** (pluginSyncFailures - 1))
+    } else if (pluginProblems.length === 0) {
+      pluginSyncFailures = 0
+      nextPluginRetryAt = 0
+    }
     problems = [...result.problems, ...pluginProblems]
     lastApplication = { revision: state.revision, applied: problems.length === 0 }
     for (const problem of problems) options.log('[enterprise] ' + problem)
@@ -530,7 +548,10 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     const plan = planPluginSync(cached.state, dshHome())
     if (plan.install.length === 0 && plan.remove.length === 0) return
     onProgress(zh('正在安装组织要求的插件…', 'Installing plugins your organisation requires…'))
-    const pluginProblems = await runPluginSync(plan, options.runPluginCommand, { chinese: options.chinese })
+    const pluginProblems = await runPluginSync(plan, options.runPluginCommand, {
+      chinese: options.chinese,
+      registries: pluginRegistries(cached.state),
+    })
     for (const problem of pluginProblems) options.log('[enterprise] ' + problem)
   }
 
@@ -559,9 +580,15 @@ export function createEnterpriseController(options: EnterpriseOptions) {
           return 'applied'
         }
         const changed = accept(state, 'server')
+        if (changed || (lastApplication !== undefined && lastApplication.revision !== state.revision)) {
+          pluginSyncFailures = 0
+          nextPluginRetryAt = 0
+        }
         // A partial application is retried even when the revision is unchanged:
         // otherwise one unavailable registry or locked file would wait for the next organisational edit.
-        if (changed || !lastApplication || lastApplication.revision !== state.revision || !lastApplication.applied) return await applyLive(state)
+        if (changed || !lastApplication || lastApplication.revision !== state.revision || (!lastApplication.applied && Date.now() >= nextPluginRetryAt)) {
+          return await applyLive(state)
+        }
         return 'unchanged'
       } catch (error) {
         if (error instanceof SessionError && error.kind === 'device-revoked') {
@@ -627,6 +654,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
 
   /** Resume from sleep (and tests): run the poll now rather than within 5 minutes. */
   function checkNow(): Promise<SyncOutcome> {
+    nextPluginRetryAt = 0
     return pollTick?.() ?? Promise.resolve('unavailable')
   }
 
@@ -694,8 +722,10 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   function diagnostics(): Record<string, unknown> {
     const cached = readCache()
     const state = cached?.state
+    const currentStatus = status()
     return {
-      ...status(),
+      ...currentStatus,
+      problems: currentStatus.problems.map(redactMarketTokens),
       managedDir: options.managedDir,
       dshHome: active() ? dshHome() : undefined,
       server: source.kind === 'server' ? source.enrollment.server : undefined,
@@ -706,7 +736,9 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         source: state.source,
         modelRoutes: Object.keys(state.models?.providers ?? {}),
         credentialNames: Object.keys(state.credentials ?? {}),
-        pluginIndexes: state.plugins?.indexes?.map(url => url.replace(/(\/v1\/market\/)[^/]+(\/index\.json)/, '$1<redacted>$2')),
+        pluginIndexes: state.plugins?.indexes?.map(redactMarketTokens),
+        pluginRegistry: state.plugins?.registry === undefined ? undefined : redactMarketTokens(state.plugins.registry),
+        pluginFallbackRegistries: state.plugins?.fallbackRegistries?.map(redactMarketTokens),
         requiredPlugins: state.plugins?.required?.map(plugin => plugin.spec),
         blockedPlugins: state.plugins?.blocked,
         skills: state.skills?.map(skill => skill.name),

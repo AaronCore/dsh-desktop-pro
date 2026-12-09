@@ -277,6 +277,23 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       "ALTER TABLE market_mcps ADD COLUMN identity_headers TEXT NOT NULL DEFAULT '[]'",
     ],
   },
+  {
+    id: 16,
+    statements: [
+      // Organisation-level default npm mirror and fallback registries.
+      'ALTER TABLE tenants ADD COLUMN plugin_registry TEXT',
+      'ALTER TABLE tenants ADD COLUMN plugin_fallback_registries TEXT',
+      // Admin-uploaded `.tgz` plugin packages and their base64 tarball payloads (portable across SQLite & PostgreSQL).
+      `CREATE TABLE IF NOT EXISTS market_packages (
+        tenant_id TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL, filename TEXT NOT NULL,
+        size_bytes BIGINT NOT NULL, sha1 TEXT NOT NULL, sha256 TEXT NOT NULL, integrity TEXT NOT NULL,
+        manifest TEXT NOT NULL, external_deps TEXT NOT NULL DEFAULT '[]', uploaded_by TEXT, uploaded_at BIGINT NOT NULL,
+        PRIMARY KEY (tenant_id, name, version))`,
+      `CREATE TABLE IF NOT EXISTS market_package_blobs (
+        tenant_id TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL, tarball_b64 TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, name, version))`,
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

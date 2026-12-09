@@ -16,7 +16,7 @@ import { applyDesiredState, LEDGER_FILE, MANAGED_BLOCK_END, MANAGED_BLOCK_START,
 import { createEnterpriseController } from '../src/main/enterprise/controller.ts'
 import { PLAIN_CODEC } from '../src/main/enterprise/server-session.ts'
 import { loadManagedSource } from '../src/main/enterprise/managed-source.ts'
-import { planPluginSync } from '../src/main/enterprise/plugin-sync.ts'
+import { planPluginSync, pluginRegistries, runPluginSync } from '../src/main/enterprise/plugin-sync.ts'
 import { createGuard, DEFAULT_MESSAGE, maskableNames } from '../src/main/enterprise/policy-plugin.ts'
 import { createPluginPolicyReader } from '../src/main/enterprise/plugin-policy-cache.ts'
 
@@ -215,6 +215,28 @@ try {
     assert.deepEqual(plan, { install: [{ name: 'b', spec: 'b@2.0.0' }], remove: ['dsh-purge'] })
     const upgrade = planPluginSync({ ...base, plugins: { required: [{ name: 'a', spec: 'a@1.1.0' }] } }, dir)
     assert.deepEqual(upgrade.install, [{ name: 'a', spec: 'a@1.1.0' }], 'a different pinned version is reinstalled')
+    // Reconcile emits plugin-manager row even when only fallbackRegistries is set (e.g. air-gapped []).
+    const fallbackEntries = managedPatchEntries({ ...base, plugins: { fallbackRegistries: [] } }, policy, dir)
+    assert.deepEqual(fallbackEntries.find(e => e && e.id === 'plugin-manager'), { id: 'plugin-manager', config: { fallbackRegistries: [] } })
+    // pluginRegistries & runPluginSync pass --registry= and --config.registry= in order.
+    const regs = pluginRegistries({ ...base, plugins: { registry: 'https://primary.example/', fallbackRegistries: ['https://fallback.example/', 'https://primary.example/'] } })
+    assert.deepEqual(regs, ['https://primary.example/', 'https://fallback.example/'])
+    const calls = []
+    const problems = await runPluginSync({ install: [{ name: 'pkg', spec: 'pkg@1.0.0' }], remove: ['bad'] }, async (args) => {
+      calls.push(args)
+      if (args[3] === 'add' && args.includes('--registry=https://primary.example/')) return { ok: false, output: 'ERR_PNPM_FETCH_404 not found' }
+      return { ok: true, output: 'ok' }
+    }, { registries: regs, chinese: () => true })
+    assert.deepEqual(problems, [])
+    assert.deepEqual(calls, [
+      ['plugin', '--profile', 'web', 'remove', 'bad', '--config.registry=https://primary.example/'],
+      ['plugin', '--profile', 'web', 'add', 'pkg@1.0.0', '--registry=https://primary.example/'],
+      ['plugin', '--profile', 'web', 'add', 'pkg@1.0.0', '--registry=https://fallback.example/'],
+    ])
+    const gitFail = await runPluginSync({ install: [{ name: 'g', spec: 'git+https://git.internal/a/b.git#' + 'a'.repeat(40) }], remove: [] }, async () => ({
+      ok: false, output: 'fatal: unable to access https://git.internal/a/b.git/: Could not resolve host',
+    }), { chinese: () => true })
+    assert.match(gitFail[0], /Git 插件仓库|内部 npm 镜像|\.tgz/)
     console.log('✓ plugin sync installs missing or mis-versioned required plugins and removes blocked ones')
   }
   {
@@ -380,6 +402,91 @@ try {
     assert.equal(formatDeniedTools(st.policy.deniedTools, false), 'Run Bash command, Terminal sessions, Fetch web pages')
     ctrl.stop()
     console.log('✓ organisation policy summary exposes models, defaultModel, and Chinese/English denied tool labels (FIX-021)')
+  }
+  {
+    // Diagnostics token redaction + plugin sync failure backoff on unchanged revision.
+    const org = generateOrganizationKey()
+    const syncState = {
+      ...base,
+      revision: 7,
+      plugins: {
+        indexes: ['https://dsh.acme.example/v1/market/usr1.bucket.sig/index.json'],
+        registry: 'https://dsh.acme.example/v1/market/usr1.bucket.sig/registry/',
+        fallbackRegistries: ['https://fallback.acme.example/'],
+        required: [{ name: 'missing-plugin', spec: 'missing-plugin@1.0.0' }],
+      },
+    }
+    let desiredCalls = 0
+    const mockServer = createServer((req, res) => {
+      const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+      if (path === '/v1/auth/token') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ access_token: 'at1', token_type: 'Bearer', expires_in: 3600, refresh_token: 'rt2', user: { id: 'u1', email: 'u@example.com', name: 'U' } }))
+        return
+      }
+      if (path === '/v1/desired-state') {
+        desiredCalls += 1
+        const issuedAt = new Date(1_800_000_000_000 + desiredCalls * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(signDocument({ ...syncState, issuedAt }, org.privateKeyPem)))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{}')
+    })
+    await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve))
+    const addr = mockServer.address()
+    const baseUrl = 'http://127.0.0.1:' + String(addr.port)
+    const clientHome = join(work, 'backoff-client')
+    const entRoot = join(clientHome, 'enterprise')
+    const emptyManaged = join(work, 'backoff-managed')
+    mkdirSync(entRoot, { recursive: true })
+    mkdirSync(emptyManaged, { recursive: true })
+    mkdirSync(join(entRoot, 'dsh', 'profiles', 'web'), { recursive: true })
+    writeFileSync(join(entRoot, 'dsh', 'profiles', 'web', 'package.json'), JSON.stringify({ name: 'dsh-profile-web', dependencies: {}, dsh: { profile: { bundles: [] } } }))
+    writeFileSync(join(entRoot, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), TEMPLATE)
+    const kp = generateKeyPairSync('ed25519')
+    writeFileSync(join(emptyManaged, 'enrollment.json'), JSON.stringify({ schema: 'dsh-desktop-pro/enrollment', version: 1, server: baseUrl, organization: { id: 'acme', name: 'Acme' }, keys: [org.record] }))
+    writeFileSync(join(entRoot, 'session.json'), JSON.stringify({ server: baseUrl, user: { id: 'u1', email: 'u@example.com', name: 'U' }, sealed: PLAIN_CODEC.seal('rt1') }))
+    writeFileSync(join(entRoot, 'device.json'), JSON.stringify({
+      server: baseUrl, deviceId: 'dev_1',
+      publicKey: kp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+      privateKey: PLAIN_CODEC.seal(kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()),
+    }))
+    let pluginRuns = 0
+    const ctrl = createEnterpriseController({
+      clientHome, managedDir: emptyManaged, clientVersion: '1.0.0', chinese: () => true,
+      policyPluginPath: () => policy, secrets: () => PLAIN_CODEC, openBrowser: async () => {},
+      runPluginCommand: async () => {
+        pluginRuns += 1
+        return { ok: false, output: 'ERR_PNPM_FETCH_404 GET https://dsh.acme.example/v1/market/usr1.bucket.sig/registry/missing-plugin' }
+      },
+      dshVersion: () => undefined, log: () => {}, pollIntervalMs: 40, pluginRetryBaseMs: 5_000,
+    })
+    try {
+      await ctrl.prepare(false)
+      const diag = ctrl.diagnostics()
+      assert.deepEqual(diag.document.pluginIndexes, ['https://dsh.acme.example/v1/market/<redacted>/index.json'])
+      assert.equal(diag.document.pluginRegistry, 'https://dsh.acme.example/v1/market/<redacted>/registry/')
+      assert.deepEqual(diag.document.pluginFallbackRegistries, ['https://fallback.acme.example/'])
+      ctrl.startPolling(() => {})
+      await ctrl.checkNow()
+      assert.equal(pluginRuns, 2, 'first applyLive tries primary then fallback')
+      const afterDiag = ctrl.diagnostics()
+      assert.doesNotMatch(afterDiag.problems.join('\n'), /usr1\.bucket\.sig/, 'diagnostics problems redact rotating market tokens')
+      assert.match(afterDiag.problems.join('\n'), /\/v1\/market\/<redacted>\//)
+      const callsBefore = desiredCalls
+      await new Promise(resolve => setTimeout(resolve, 160))
+      assert.ok(desiredCalls > callsBefore, 'automatic poll ticks ran with fresh issuedAt')
+      assert.equal(pluginRuns, 2, 'automatic polls skip plugin sync during backoff window even when issuedAt changes')
+      await ctrl.checkNow()
+      assert.equal(pluginRuns, 4, 'explicit checkNow resets backoff and retries immediately')
+      console.log('✓ diagnostics redact rotating market tokens and plugin-sync backoff holds across fresh issuedAt polls')
+    } finally {
+      ctrl.stop()
+      mockServer.closeAllConnections()
+      await new Promise(resolve => mockServer.close(resolve))
+    }
   }
 } finally {
   rmSync(work, { recursive: true, force: true })

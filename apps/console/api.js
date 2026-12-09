@@ -28,12 +28,39 @@ export async function api(method, path, body) {
   return data
 }
 
+export async function apiBinary(method, path, body, contentType = 'application/gzip') {
+  const headers = typeof FormData !== 'undefined' && body instanceof FormData ? {} : { 'content-type': contentType }
+  const response = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    headers,
+    body,
+  })
+  const text = await response.text()
+  let data = null
+  try { data = text === '' ? null : JSON.parse(text) } catch { data = null }
+  if (!response.ok) {
+    if (response.status === 401 && unauthorizedHandler) unauthorizedHandler(path)
+    const known = data?.error ? KNOWN_ERRORS[data.error] : undefined
+    const error = new Error(known ?? (data?.message && data.message !== data.error ? data.message : describeError(data?.error, response.status)))
+    error.status = response.status
+    error.code = data?.error
+    throw error
+  }
+  return data
+}
+
 const KNOWN_ERRORS = {
   invalid_token: t('初始令牌不正确，请核对服务端环境变量 DSH_BOOTSTRAP_TOKEN'),
   skill_id_taken: t('此 Skill ID 已存在，请换一个 ID 或打开已有 Skill 编辑'),
   binding_conflict: t('场景包分配已被其他操作更新，请刷新页面后重试'),
   mcp_credentials_changed_target: t('MCP 的连接目标已修改，请重新填写凭据'),
   bootstrap_closed: t('已有管理员使用企业账号登录，初始令牌已失效，请改用企业账号登录'),
+  invalid_package: t('安装包格式无效，请上传通过 npm pack 或 pnpm pack 打包的 .tgz 文件'),
+  not_dsh_plugin: t('该安装包不是有效的 DSH 插件（package.json 缺少 dsh.bundle 声明）'),
+  package_too_large: t('安装包体积超过服务端允许的上限'),
+  body_too_large: t('上传文件体积超过服务端允许的上限'),
+  package_name_mismatch: t('上传的插件包名与当前更新的插件不一致'),
 }
 
 function describeError(code, status) {
@@ -77,6 +104,13 @@ function describeError(code, status) {
     invalid_plugin_version: t('请填写精确版本号（如 1.2.0）；Git 来源需填写 https 仓库地址与 40 位 Commit 哈希'),
     invalid_homepage: t('主页地址请以 http:// 或 https:// 开头'),
     plugin_not_found: t('未找到该插件'),
+    invalid_package: t('安装包格式无效，请上传通过 npm pack 或 pnpm pack 打包的 .tgz 文件'),
+    not_dsh_plugin: t('该安装包不是有效的 DSH 插件（package.json 缺少 dsh.bundle 声明）'),
+    package_too_large: t('安装包体积超过服务端允许的上限'),
+    body_too_large: t('上传文件体积超过服务端允许的上限'),
+    package_name_mismatch: t('上传的插件包名与当前更新的插件不一致'),
+    invalid_registry: t('npm 镜像地址格式不正确，请以 http:// 或 https:// 开头且不要包含用户名、密码或参数'),
+    invalid_fallback_registries: t('备用 npm 镜像地址列表无效，请填写有效的 http:// 或 https:// 地址'),
     invalid_title: t('请填写名称'),
     invalid_distribution: t('请选择下发方式'),
     invalid_skill: t('Skill 配置有误，请检查后重试'),
@@ -187,6 +221,8 @@ const ACTIONS = {
   'market.plugin.removed': t('下架了插件'),
   'market.plugin.blocked': t('禁用了插件'),
   'market.plugin.unblocked': t('解除了插件禁用'),
+  'market.package.uploaded': t('上传并上架了插件安装包'),
+  'market.settings.updated': t('更新了插件镜像源设置'),
   'skill.created': t('新建了 Skill'),
   'skill.updated': t('编辑了 Skill'),
   'skill.deleted': t('删除了 Skill'),
