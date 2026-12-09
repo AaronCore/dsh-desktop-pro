@@ -145,8 +145,8 @@ docker pull ghcr.io/bruc3van/dsh-desktop-pro-server:latest
 
 ### 独立版本与交付状态
 
-- **管理控制台与服务端（`console-v1.5.0`）**：采用独立版本号（`console-v*`）与容器镜像发布。`console-v1.5.0` 交付 **场景包与 Skill 库单源互通、19 套含飞书/钉钉/企微官方 CLI 套件的场景模板、70 个纯开源预置 Skill 库、内网 npm 镜像与 `.tgz` 插件托管，以及 OIDC 声明与 MCP 代理身份头透传**；`console-v1.4.0` 新增部门预置场景包模板与品牌白标、`console-v1.3.0` 交付内置 Word/Excel/PPT/PDF 核心包、`console-v1.2.0` 交付软归档与乐观锁、`console-v1.1.0` 交付远程 MCP 代理与统一额度。详见[控制台更新日志](apps/console/CHANGELOG.md)。
-- **桌面客户端（`v0.9.0`）**：`v0.8.2` 支持企业文件 / 服务端双模式（协议 v3，含托管 MCP 与公司 Skill 自选安装）、全新对齐官方规范的界面与内置 `DSH Market Pro`；`v0.9.0` 新增原生 **「企业工作台」** 与 **组织品牌白标实时热同步**。详见[客户端更新日志](CHANGELOG.md)。
+- **管理控制台与服务端（`console-v1.5.1`）**：采用独立版本号（`console-v*`）与容器镜像发布。`console-v1.5.1` 将模型目录能力严格对齐 DSH 客户端 `llm-pi-ai` schema（协议 v5：`contextWindow`/`maxTokens`/`input`/`reasoningEfforts`）、支持目录与上游变更实时下发，并修复多场景包 `mcpLibrary` 合并与停用 MCP 同步一致性；`console-v1.5.0` 交付场景包与 Skill 库单源互通、19 套场景模板、70 个预置开源 Skill、内网 npm 镜像与 `.tgz` 插件托管及 OIDC/MCP 身份头透传；`console-v1.4.0` 新增部门预置模板与品牌白标、`console-v1.3.0` 交付内置办公安全核心包、`console-v1.2.0` 交付软归档与乐观锁、`console-v1.1.0` 交付远程 MCP 代理与统一额度。详见[控制台更新日志](apps/console/CHANGELOG.md)。
+- **桌面客户端（`v0.9.1`）**：`v0.9.1` 收紧企业托管模型与插件策略并支持协议 v5 模型能力（`maxTokens`/`input`/`reasoningEfforts`）与组织更名实时同步；`v0.9.0` 新增原生 **「企业工作台」** 与 **组织品牌白标实时热同步**，`v0.8.2` 支持企业文件 / 服务端双模式（托管 MCP 与公司 Skill 自选安装）。详见[客户端更新日志](CHANGELOG.md)。
 - **后续方向**：更细粒度的审计筛选与导出；员工自研 Skill 提交至公司 Skill 库审核上架流程。详见[路线图](docs/roadmap.md)。
 
 ---

@@ -4,10 +4,14 @@ import { api } from './api.js'
 import { contextTokens, price } from './format.js'
 import { effectiveProfilesForUser } from './page-profiles.js'
 import { parsePastedConfig } from './paste.js'
-import { findPresetByUrl, guessModelSpec, PRESET_GROUPS, presetText, PROVIDER_PRESETS } from './presets.js'
+import {
+  addReasoningLevel, findPresetByUrl, guessModelSpec, PRESET_GROUPS, presetText, PROVIDER_PRESETS,
+  REASONING_LEVELS, removeReasoningLevel, renameReasoningLevel, setReasoningWire,
+} from './presets.js'
 import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, pageHead, panel, searchBox, select, setFieldError, table, toast } from './ui.js'
 
-const TAGS = [['reasoning', t('推理')], ['vision', t('看图')], ['code', t('编程')], ['fast', t('快速')], ['long', t('长上下文')]]
+const INPUT_MODALITIES = [['text', t('文本')], ['image', t('图片')]]
+const INITIAL_REASONING_EFFORTS = { off: null, low: 'low', medium: 'medium', high: 'high' }
 const HTTP_URL_RE = /^https?:\/\/[^\s#]+$/i
 const MODEL_ID_RE = /^[A-Za-z0-9._:/@-]+$/
 
@@ -119,7 +123,11 @@ export async function render(ctx) {
       flush: true,
       body: table([
         { label: t('模型'), cell: model => h('div', {},
-          h('div', { class: 'title-line' }, h('span', { class: 'cell-title' }, model.name), model.recommended && badge(t('推荐'), 'plain')),
+          h('div', { class: 'title-line' },
+            h('span', { class: 'cell-title' }, model.name),
+            model.recommended && badge(t('推荐'), 'plain'),
+            (model.input ?? []).includes('image') && badge(t('图片'), 'plain'),
+            model.reasoningEfforts != null && model.reasoningEfforts !== false && badge(t('推理'), 'plain')),
           h('div', { class: 'cell-sub mono' }, model.id, model.upstreamModel !== model.id && ' → ' + model.upstreamModel)) },
         { label: t('场景包'), className: 'wrap', cell: model => {
           const used = referencedBy.get(model.id) ?? []
@@ -130,7 +138,9 @@ export async function render(ctx) {
             ? h('div', { class: 'title-line' }, badge(t('未定价'), 'warn'), button(t('设置单价'), { kind: 'small ghost', onclick: () => modelDialog(ctx, catalog, model) }))
             : badge(t('未定价'), 'warn'))
           : h('div', {}, price(model.prices.input) + ' / ' + price(model.prices.output), model.prices.cacheRead !== null && h('div', { class: 'cell-sub' }, tf('缓存命中 {p}', { p: price(model.prices.cacheRead) }))) },
-        { label: t('上下文'), className: 'num', cell: model => (model.contextWindow ? contextTokens(model.contextWindow) : '—') },
+        { label: t('上下文'), className: 'num', cell: model => h('div', {},
+          model.contextWindow ? contextTokens(model.contextWindow) : '—',
+          model.maxTokens ? h('div', { class: 'cell-sub' }, tf('输出 {n}', { n: contextTokens(model.maxTokens) })) : null) },
         { label: t('状态'), cell: model => badge(model.enabled ? t('已启用') : t('已停用'), model.enabled ? 'ok' : '') },
         { label: '', className: 'right', cell: model => writable && h('div', { class: 'row-actions' },
           button(t('编辑'), { kind: 'small ghost', onclick: () => modelDialog(ctx, catalog, model) }),
@@ -466,11 +476,28 @@ function upstreamModelPicker(initialModels, registered, selected, load) {
 }
 
 function modelDialog(ctx, catalog, model, upstreamId) {
-  const draft = model ? { ...model, prices: { ...model.prices }, tags: [...model.tags] }
-    : { id: '', name: '', upstreamId, upstreamModel: '', prices: { input: null, output: null, cacheRead: null }, contextWindow: null, tags: [], recommended: false, enabled: true }
+  const initialInput = Array.isArray(model?.input) && model.input.length > 0 ? [...model.input] : ['text']
+  const initialReasoning = model?.reasoningEfforts && typeof model.reasoningEfforts === 'object'
+    ? Object.fromEntries(Object.entries(model.reasoningEfforts))
+    : null
+  const draft = model ? {
+    ...model,
+    prices: { ...model.prices },
+    maxTokens: model.maxTokens ?? null,
+    input: initialInput,
+    reasoningEfforts: initialReasoning,
+  } : {
+    id: '', name: '', upstreamId, upstreamModel: '',
+    prices: { input: null, output: null, cacheRead: null },
+    contextWindow: null, maxTokens: null,
+    input: ['text'], reasoningEfforts: null,
+    recommended: false, enabled: true,
+  }
   const idError = h('div', { class: 'error', role: 'alert' })
   const priceError = h('div', { class: 'error', role: 'alert' })
   const ctxError = h('div', { class: 'error', role: 'alert' })
+  const maxTokensError = h('div', { class: 'error', role: 'alert' })
+  const reasoningError = h('div', { class: 'error', role: 'alert' })
   const idInput = h('input', { value: draft.id, class: 'mono', readonly: Boolean(model), oninput: event => { draft.id = event.target.value; setFieldError(idInput, idError, '') } })
   const nameInput = h('input', { value: draft.name, placeholder: t('比如 DeepSeek Chat') })
   const upstreamModelInput = h('input', { value: draft.upstreamModel, class: 'mono', placeholder: t('留空则与模型 ID 相同') })
@@ -478,7 +505,112 @@ function modelDialog(ctx, catalog, model, upstreamId) {
   const outputPriceEl = h('input', { type: 'number', min: '0', step: '0.01', value: draft.prices.output ?? '', placeholder: '—' })
   const cachePriceEl = h('input', { type: 'number', min: '0', step: '0.01', value: draft.prices.cacheRead ?? '', placeholder: '—' })
   const ctxInput = h('input', { type: 'number', min: '1', step: '1', value: draft.contextWindow ?? '', placeholder: t('例如：128000') })
+  const maxTokensInput = h('input', { type: 'number', min: '1', step: '1', value: draft.maxTokens ?? '', placeholder: t('例如：16384') })
   const num = (value) => (value === '' || value === null || value === undefined ? null : Number(value))
+
+  const inputCheckboxes = INPUT_MODALITIES.map(([value]) => h('input', {
+    type: 'checkbox',
+    value,
+    checked: draft.input.includes(value),
+    onchange: (event) => {
+      const next = INPUT_MODALITIES.map(([v]) => v).filter(v => (v === value ? event.target.checked : draft.input.includes(v)))
+      if (next.length === 0) return
+      draft.input = next
+      syncInputCheckboxes()
+    },
+  }))
+  const syncInputCheckboxes = () => {
+    for (const cb of inputCheckboxes) {
+      cb.checked = draft.input.includes(cb.value)
+      cb.disabled = draft.input.length === 1 && cb.checked
+    }
+  }
+  syncInputCheckboxes()
+
+  const reasoningToggle = h('input', {
+    type: 'checkbox',
+    checked: draft.reasoningEfforts !== null,
+    onchange: (event) => {
+      draft.reasoningEfforts = event.target.checked ? { ...INITIAL_REASONING_EFFORTS } : null
+      reasoningError.textContent = ''
+      drawReasoning()
+    },
+  })
+  const reasoningRowsHost = h('div', { class: 'reasoning-editor' })
+  const drawReasoning = () => {
+    reasoningToggle.checked = draft.reasoningEfforts !== null
+    if (draft.reasoningEfforts === null) {
+      reasoningRowsHost.replaceChildren()
+      return
+    }
+    const entries = Object.entries(draft.reasoningEfforts)
+    const used = entries.map(([level]) => level)
+    const choicesFor = (level) => [
+      ...(REASONING_LEVELS.includes(level) ? [] : [level]),
+      ...REASONING_LEVELS.filter(choice => choice === level || !used.includes(choice)),
+    ]
+    reasoningRowsHost.replaceChildren(...[
+      entries.length > 0 && h('div', { class: 'reasoning-row reasoning-head', 'aria-hidden': 'true' },
+        h('span', { class: 'help' }, t('级别')),
+        h('span', { class: 'help' }, t('发送值'))),
+      ...entries.map(([level, wire], index) => {
+        const levelSelect = select(
+          choicesFor(level).map(choice => [choice, choice]),
+          level,
+          (to) => {
+            draft.reasoningEfforts = renameReasoningLevel(draft.reasoningEfforts, index, to)
+            reasoningError.textContent = ''
+            drawReasoning()
+          },
+          t('推理级别'),
+        )
+        const valueInput = h('input', {
+          type: 'text',
+          class: 'mono',
+          maxlength: 100,
+          value: typeof wire === 'string' ? wire : '',
+          placeholder: level === 'off' ? t('不发送（默认）') : level,
+          disabled: level === 'off',
+          'aria-label': level + ' ' + t('发送值'),
+          oninput: (event) => {
+            const trimmed = event.target.value.trim()
+            const nextWire = level === 'off' ? null : (trimmed === '' ? '' : trimmed)
+            draft.reasoningEfforts = setReasoningWire(draft.reasoningEfforts, index, nextWire)
+            reasoningError.textContent = ''
+          },
+          onblur: (event) => {
+            if (level !== 'off' && event.target.value.trim() === '') {
+              event.target.value = level
+              draft.reasoningEfforts = setReasoningWire(draft.reasoningEfforts, index, level)
+            }
+          },
+        })
+        return h('div', { class: 'reasoning-row' },
+          levelSelect,
+          valueInput,
+          button(t('删除'), {
+            kind: 'small ghost',
+            onclick: () => {
+              draft.reasoningEfforts = removeReasoningLevel(draft.reasoningEfforts, index)
+              reasoningError.textContent = ''
+              drawReasoning()
+            },
+          }))
+      }),
+      h('div', { class: 'reasoning-actions' },
+        button(t('添加级别'), {
+          kind: 'small',
+          iconName: 'plus',
+          disabled: REASONING_LEVELS.every(level => used.includes(level)),
+          onclick: () => {
+            draft.reasoningEfforts = addReasoningLevel(draft.reasoningEfforts)
+            reasoningError.textContent = ''
+            drawReasoning()
+          },
+        })),
+    ].filter(Boolean))
+  }
+  drawReasoning()
 
   let manualPrice = draft.prices.input !== null
   const applyGuessed = (modelId, force = false) => {
@@ -494,9 +626,20 @@ function modelDialog(ctx, catalog, model, upstreamId) {
       draft.contextWindow = spec.contextWindow
       ctxInput.value = String(spec.contextWindow)
     }
-    if ((draft.tags.length === 0 || force) && spec.tags.length > 0) {
-      draft.tags = [...spec.tags]
-      for (const cb of tagCheckboxes) cb.checked = draft.tags.includes(cb.value)
+    if ((draft.maxTokens === null || force) && spec.maxTokens !== null) {
+      draft.maxTokens = spec.maxTokens
+      maxTokensInput.value = String(spec.maxTokens)
+    }
+    if ((draft.input.length === 1 && draft.input[0] === 'text' || force) && Array.isArray(spec.input) && spec.input.length > 0) {
+      draft.input = [...spec.input]
+      syncInputCheckboxes()
+    }
+    if (force) {
+      draft.reasoningEfforts = spec.reasoningEfforts === null ? null : { ...spec.reasoningEfforts }
+      drawReasoning()
+    } else if (draft.reasoningEfforts === null && spec.reasoningEfforts !== null) {
+      draft.reasoningEfforts = { ...spec.reasoningEfforts }
+      drawReasoning()
     }
   }
   const fillReferencePrice = () => {
@@ -515,6 +658,7 @@ function modelDialog(ctx, catalog, model, upstreamId) {
   outputPriceEl.addEventListener('input', (event) => { manualPrice = true; draft.prices.output = num(event.target.value); clearPriceError() })
   cachePriceEl.addEventListener('input', (event) => { manualPrice = true; draft.prices.cacheRead = num(event.target.value); clearPriceError() })
   ctxInput.addEventListener('input', (event) => { draft.contextWindow = num(event.target.value); setFieldError(ctxInput, ctxError, '') })
+  maxTokensInput.addEventListener('input', (event) => { draft.maxTokens = num(event.target.value); setFieldError(maxTokensInput, maxTokensError, '') })
 
   const pickerButton = h('button', {}, h('selectedcontent'))
   const picker = h('select', { 'aria-label': t('从服务商选择'), disabled: true, onchange: (event) => {
@@ -553,7 +697,6 @@ function modelDialog(ctx, catalog, model, upstreamId) {
   }
   if (draft.upstreamId) void loadOffered()
 
-  const tagCheckboxes = TAGS.map(([value]) => h('input', { type: 'checkbox', value, checked: draft.tags.includes(value), onchange: (event) => { draft.tags = event.target.checked ? [...draft.tags, value] : draft.tags.filter(tag => tag !== value) } }))
   const recCheckbox = h('input', { type: 'checkbox', checked: draft.recommended, onchange: (event) => { draft.recommended = event.target.checked } })
   const pristine = JSON.stringify(draft)
 
@@ -581,14 +724,40 @@ function modelDialog(ctx, catalog, model, upstreamId) {
           setFieldError(target, priceError, t('单价必须为 0 或正数'))
           firstInvalid ??= target
         }
-        if (draft.contextWindow !== null && (!Number.isInteger(draft.contextWindow) || draft.contextWindow <= 0)) {
+        if (draft.contextWindow !== null && (!Number.isInteger(draft.contextWindow) || draft.contextWindow <= 0 || draft.contextWindow > 100_000_000)) {
           setFieldError(ctxInput, ctxError, t('上下文长度必须为正整数'))
           firstInvalid ??= ctxInput
         }
+        if (draft.maxTokens !== null && (!Number.isInteger(draft.maxTokens) || draft.maxTokens <= 0 || draft.maxTokens > 100_000_000)) {
+          setFieldError(maxTokensInput, maxTokensError, t('最大输出 Token 数必须为正整数'))
+          firstInvalid ??= maxTokensInput
+        }
+        if (draft.reasoningEfforts !== null) {
+          const entries = Object.entries(draft.reasoningEfforts)
+          if (!entries.some(([level]) => level !== 'off')) {
+            reasoningError.textContent = t('开启推理等级时至少需要保留一个非 off 级别')
+            firstInvalid ??= reasoningToggle
+          } else if (entries.some(([level, wire]) => level !== 'off' && (typeof wire !== 'string' || wire.trim() === ''))) {
+            reasoningError.textContent = t('非 off 推理级别的发送值不能为空')
+            firstInvalid ??= reasoningToggle
+          } else if (entries.some(([level, wire]) => level !== 'off' && wire.trim().length > 100)) {
+            reasoningError.textContent = t('推理级别发送值不能超过 100 个字符')
+            firstInvalid ??= reasoningToggle
+          }
+        }
         if (firstInvalid) { firstInvalid.focus(); return }
         await api('PUT', '/admin/api/catalog/models/' + encodeURIComponent(id), {
-          name: draft.name.trim() || id, upstreamId: draft.upstreamId, upstreamModel: draft.upstreamModel.trim() || id, prices: draft.prices,
-          contextWindow: draft.contextWindow, tags: draft.tags, recommended: draft.recommended, enabled: draft.enabled, ...!model && { createOnly: true },
+          name: draft.name.trim() || id,
+          upstreamId: draft.upstreamId,
+          upstreamModel: draft.upstreamModel.trim() || id,
+          prices: draft.prices,
+          contextWindow: draft.contextWindow,
+          maxTokens: draft.maxTokens,
+          input: draft.input,
+          reasoningEfforts: draft.reasoningEfforts,
+          recommended: draft.recommended,
+          enabled: draft.enabled,
+          ...!model && { createOnly: true },
         })
         toast(t('已保存模型'))
         close(true)
@@ -612,8 +781,14 @@ function modelDialog(ctx, catalog, model, upstreamId) {
           priceError,
           h('p', { class: 'help' }, t('缓存命中留空则按输入单价计算；全部留空将仅统计用量、不计费用')),
           h('div', { class: 'field-row' },
-            field(t('上下文长度（Token）'), ctxInput, null, ctxError),
-            field(t('能力标签'), h('div', { class: 'checks inline' }, TAGS.map(([, label], idx) => h('label', { class: 'check' }, tagCheckboxes[idx], label))))),
+            field(t('上下文窗口（Token）'), ctxInput, null, ctxError),
+            field(t('最大输出 Token 数'), maxTokensInput, null, maxTokensError)),
+          field(t('输入类型'), h('div', { class: 'checks inline' }, INPUT_MODALITIES.map(([, label], idx) => h('label', { class: 'check' }, inputCheckboxes[idx], label)))),
+          field(t('推理等级'), [
+            h('div', { class: 'checks inline' },
+              h('label', { class: 'check' }, reasoningToggle, t('支持推理（向客户端下发推理等级选项）'))),
+            reasoningRowsHost,
+          ], null, reasoningError),
           h('div', { class: 'checks inline' },
             h('label', { class: 'check' }, recCheckbox, t('推荐给员工')),
             h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.enabled, onchange: (event) => { draft.enabled = event.target.checked } }), t('启用'))),

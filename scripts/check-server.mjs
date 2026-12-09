@@ -732,6 +732,22 @@ try {
   assert.ok(Object.values(teamMcp.credentials).includes('weather-secret'))
   assert.equal('mcpLibrary' in teamMcp, false, 'the device document keeps its existing format')
 
+  // Disabling an MCP in the library hides it from both client MCP list and desired-state delivery; re-enabling restores it.
+  assert.equal((await admin('PUT', '/admin/api/mcps/weather', {
+    title: 'Weather', distribution: 'optional',
+    config: { transport: 'stdio', command: 'npx', args: ['-y', 'weather-mcp@1.0.0'], env: { API_KEY: '••••••', REGION: 'cn' }, enabled: false },
+  }, adaCookie)).status, 200)
+  assert.deepEqual(await member.companyMcps(), [], 'disabled MCP is hidden from employee client list')
+  assert.equal((await app.composer.compose(joUser, undefined, { mcp: true })).mcp, undefined, 'disabled MCP is not delivered to device desired-state')
+  await assert.rejects(() => member.setCompanyMcp('weather', true), /mcp_disabled|HTTP 409/, 'subscribing to a disabled MCP returns 409 mcp_disabled')
+  await assert.doesNotReject(() => member.setCompanyMcp('weather', false), 'unsubscribing from a disabled MCP remains allowed')
+  assert.equal((await admin('PUT', '/admin/api/mcps/weather', {
+    title: 'Weather', distribution: 'optional',
+    config: { transport: 'stdio', command: 'npx', args: ['-y', 'weather-mcp@1.0.0'], env: { API_KEY: '••••••', REGION: 'cn' }, enabled: true },
+  }, adaCookie)).status, 200)
+  assert.equal((await member.companyMcps()).length, 1)
+  assert.equal((await app.composer.compose(joUser, undefined, { mcp: true })).mcp?.[0]?.name, 'weather')
+
   assert.equal((await admin('PUT', '/admin/api/profiles/' + profileMcp.body.id, {
     spec: { mcp: [secretMcp.body.config] },
   }, adaCookie)).status, 200)

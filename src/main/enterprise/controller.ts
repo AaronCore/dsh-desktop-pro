@@ -394,7 +394,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     }
     const current = serverSession()
     if (current === undefined) return { kind: 'ready' }
-    const organization = source.enrollment.organization.name
+    const organization = organizationName() ?? source.enrollment.organization.name
     const personalAllowed = isPersonalAllowed()
     const gate = { organization, server: source.enrollment.server, personalAllowed }
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -596,7 +596,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
           onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: error.message })
         } else if (error instanceof SessionError && error.kind === 'sign-in-required') {
           writeRetiredNotice(error.message, 'sign-in-required')
-          onRetired({ kind: 'sign-in', organization: source.enrollment.organization.name, server: source.enrollment.server, personalAllowed: isPersonalAllowed(), reason: error.message, reasonKind: 'sign-in-required' })
+          onRetired({ kind: 'sign-in', organization: organizationName() ?? source.enrollment.organization.name, server: source.enrollment.server, personalAllowed: isPersonalAllowed(), reason: error.message, reasonKind: 'sign-in-required' })
         } else {
           wentOffline(error)
           options.log('[enterprise] refresh failed: ' + (error instanceof Error ? error.message : String(error)))
@@ -689,12 +689,20 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     }
   }
 
+  function organizationName(cached: CachedState | undefined = readCache()): string | undefined {
+    if (source.kind === 'server') {
+      return cached !== undefined && cached.state.organization.id === source.enrollment.organization.id
+        ? cached.state.organization.name
+        : source.enrollment.organization.name
+    }
+    return source.kind === 'file' ? source.state.organization.name : undefined
+  }
+
   function status(): EnterpriseStatus {
     if (personalChosen) return { mode: 'personal', problems: [], ...personalOption() !== undefined && { available: personalOption() }, ...joined && { joined: true } }
     if (source.kind === 'personal') return { mode: 'personal', problems: [], joinable: true }
     const cached = readCache()
-    const organization = source.kind === 'server' ? source.enrollment.organization.name
-      : source.kind === 'file' ? source.state.organization.name : undefined
+    const organization = organizationName(cached)
     const policy = summarizePolicy(cached?.state)
     return {
       mode: source.kind,
@@ -893,7 +901,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   /** The organisation's name when this machine lets the person opt out to personal mode. */
   function personalOption(): string | undefined {
     if (!isPersonalAllowed()) return undefined
-    return source.kind === 'server' ? source.enrollment.organization.name : source.kind === 'file' ? source.state.organization.name : undefined
+    return organizationName()
   }
 
   /**

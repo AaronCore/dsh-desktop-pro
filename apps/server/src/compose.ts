@@ -21,7 +21,7 @@
 
 import {
   canonicalJson, DESIRED_STATE_SCHEMA, DESIRED_STATE_VERSION, mergeProfiles, signDocument, validateDesiredState,
-  type DesiredState, type ManagedMcpServer, type ManagedSkill, type ProfileSpec, type SignedDocument,
+  type DesiredState, type ManagedMcpServer, type ManagedSkill, type ModelEntry, type ProfileSpec, type SignedDocument,
 } from '@dsh-desktop-pro/protocol'
 import type { ServerConfig } from './config.ts'
 import { sha256, type Sealer } from './crypto.ts'
@@ -29,6 +29,7 @@ import type { GatewayAdapter } from './gateway.ts'
 import type { Market } from './market.ts'
 import { hasMaskedMcpSecrets } from './mcp-credentials.ts'
 import { MCP_PROXY_PREFIX } from './mcp-proxy.ts'
+import type { CatalogModel } from './metering.ts'
 import { tenantBranding, tenantPluginRegistry, type Store, type User } from './store.ts'
 
 /** Reissue a gateway key this long before it expires. */
@@ -103,7 +104,12 @@ function credentialiseMcpSecrets(state: DesiredState): void {
 }
 
 /** Optional sections a client can parse. Older clients reject unknown keys wholesale, so newer sections are capability-gated. */
-export interface ComposeCapabilities { mcp?: boolean; branding?: boolean }
+export interface ComposeCapabilities { mcp?: boolean; branding?: boolean; modelCapabilities?: boolean }
+
+export interface CatalogSnapshot {
+  models: CatalogModel[]
+  upstreams: Array<{ id: string; name: string; builtin: boolean }>
+}
 
 export interface Composer {
   /** Without a device this is a preview: nothing is issued, the key is a placeholder. */
@@ -133,7 +139,7 @@ export function createComposer(
   sealer: Sealer,
   gateway: GatewayAdapter | undefined,
   market?: Market,
-  disabledModels?: () => Promise<Set<string>>,
+  catalogSource?: () => Promise<CatalogSnapshot>,
 ): Composer {
   /** One entry per person, valid for one tenant revision and market-token rotation bucket. */
   const cache = new Map<string, { revision: number; marketBucket: number; content: Content }>()
@@ -141,7 +147,7 @@ export function createComposer(
   let cacheScope = ''
 
   /** The person's configuration without credentials. Pure: nothing is issued or written. */
-  async function content(person: User, includeMcp: boolean, includeBranding: boolean): Promise<Content> {
+  async function content(person: User, includeMcp: boolean, includeBranding: boolean, includeModelCapabilities: boolean): Promise<Content> {
     const tenant = await store.tenant()
     const marketBucket = market === undefined ? 0 : market.tokenBucket()
     const scope = String(tenant.config_revision) + '|' + String(marketBucket)
@@ -149,7 +155,7 @@ export function createComposer(
       cache.clear()
       cacheScope = scope
     }
-    const cacheKey = person.id + '|' + (includeMcp ? 'm' : '-') + (includeBranding ? 'b' : '-')
+    const cacheKey = person.id + '|' + (includeMcp ? 'm' : '-') + (includeBranding ? 'b' : '-') + (includeModelCapabilities ? 'c' : '-')
     const cached = cache.get(cacheKey)
     if (cached !== undefined && cached.revision === tenant.config_revision && cached.marketBucket === marketBucket) return cached.content
     const layers = await store.profilesFor(person)
@@ -258,35 +264,62 @@ export function createComposer(
       if (rewritten.length > 0) merged.mcp = rewritten
       else delete merged.mcp
     }
-    if (merged.models !== undefined && disabledModels !== undefined) {
-      const disabled = await disabledModels()
-      if (disabled.size > 0) {
-        const nextProviders: NonNullable<DesiredState['models']>['providers'] = {}
-        for (const [key, route] of Object.entries(merged.models.providers)) {
-          if (route.credential !== config.gateway.credential) {
-            nextProviders[key] = route
-            continue
+    if (merged.models !== undefined) {
+      const snapshot = catalogSource === undefined ? undefined : await catalogSource()
+      const catalogById = snapshot === undefined ? undefined : new Map(snapshot.models.map(model => [model.id, model]))
+      const upstreamNames = snapshot === undefined ? undefined
+        : new Map(snapshot.upstreams.map(upstream => [upstream.id, upstream.builtin ? '默认服务商' : upstream.name]))
+      const stripUnsupported = (entry: ModelEntry): ModelEntry => {
+        if (includeModelCapabilities) return entry
+        const { input: _input, reasoningEfforts: _reasoning, ...legacy } = entry
+        return legacy
+      }
+      const nextProviders: NonNullable<DesiredState['models']>['providers'] = {}
+      for (const [key, route] of Object.entries(merged.models.providers)) {
+        if (config.gateway.kind === 'direct' && snapshot !== undefined && catalogById !== undefined && upstreamNames !== undefined && route.credential === config.gateway.credential) {
+          const activeModels: ModelEntry[] = []
+          for (const entry of route.models) {
+            const cat = catalogById.get(entry.id)
+            if (cat === undefined) {
+              activeModels.push(stripUnsupported(entry))
+              continue
+            }
+            if (!cat.enabled) continue
+            const hasDupName = snapshot.models.some(other => other.name === cat.name && other.upstreamId !== cat.upstreamId)
+            const displayName = hasDupName ? cat.name + ' / ' + (upstreamNames.get(cat.upstreamId) ?? cat.upstreamId) : cat.name
+            const synced: ModelEntry = {
+              id: cat.id,
+              name: displayName,
+              ...cat.contextWindow !== null && { contextWindow: cat.contextWindow },
+              ...cat.maxTokens !== null && { maxTokens: cat.maxTokens },
+              ...includeModelCapabilities && { input: [...cat.input] },
+              ...includeModelCapabilities && cat.reasoningEfforts !== null && {
+                reasoningEfforts: cat.reasoningEfforts === false ? false : { ...cat.reasoningEfforts },
+              },
+            }
+            activeModels.push(synced)
           }
-          const activeModels = route.models.filter(model => !disabled.has(model.id))
           if (activeModels.length > 0) nextProviders[key] = { ...route, models: activeModels }
-        }
-        const providerEntries = Object.entries(nextProviders)
-        if (providerEntries.length === 0) {
-          delete merged.models
         } else {
-          merged.models = { ...merged.models, providers: nextProviders }
-          const def = merged.models.default
-          if (def !== undefined) {
-            const defProvider = nextProviders[def.provider]
-            const defAlive = defProvider?.models.some(model => model.id === def.model) === true
-            if (!defAlive) {
-              const fallbackModel = defProvider?.models[0]?.id ?? providerEntries[0]?.[1].models[0]?.id
-              const fallbackProvider = defProvider !== undefined ? def.provider : providerEntries[0]?.[0]
-              if (fallbackProvider !== undefined && fallbackModel !== undefined) {
-                merged.models.default = { provider: fallbackProvider, model: fallbackModel }
-              } else {
-                delete merged.models.default
-              }
+          nextProviders[key] = { ...route, models: route.models.map(stripUnsupported) }
+        }
+      }
+      const providerEntries = Object.entries(nextProviders)
+      if (providerEntries.length === 0) {
+        delete merged.models
+      } else {
+        merged.models = { ...merged.models, providers: nextProviders }
+        const def = merged.models.default
+        if (def !== undefined) {
+          const defProvider = nextProviders[def.provider]
+          const defAlive = defProvider?.models.some(model => model.id === def.model) === true
+          if (!defAlive) {
+            const fallbackModel = defProvider?.models[0]?.id ?? providerEntries[0]?.[1].models[0]?.id
+            const fallbackProvider = defProvider !== undefined ? def.provider : providerEntries[0]?.[0]
+            if (fallbackProvider !== undefined && fallbackModel !== undefined) {
+              merged.models.default = { provider: fallbackProvider, model: fallbackModel }
+            } else {
+              delete merged.models.default
             }
           }
         }
@@ -355,7 +388,12 @@ export function createComposer(
   }
 
   async function compose(person: User, deviceId?: string, capabilities: ComposeCapabilities = {}): Promise<DesiredState> {
-    const configuration = await content(person, capabilities.mcp !== false, capabilities.branding !== false)
+    const configuration = await content(
+      person,
+      capabilities.mcp !== false,
+      capabilities.branding !== false,
+      capabilities.modelCapabilities !== false,
+    )
     // A fresh object each time: the cached one must not pick up a device's key.
     const state: DesiredState = { ...configuration.state, issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }
     if (configuration.needsGatewayKey) {
@@ -377,9 +415,13 @@ export function createComposer(
     async signedFor(person, deviceId, capabilities) {
       const includeMcp = capabilities?.mcp !== false
       const includeBranding = capabilities?.branding !== false
-      const state = await compose(person, deviceId, { mcp: includeMcp, branding: includeBranding })
+      const includeModelCapabilities = capabilities?.modelCapabilities !== false
+      const state = await compose(person, deviceId, { mcp: includeMcp, branding: includeBranding, modelCapabilities: includeModelCapabilities })
       const key = await store.signingKey()
-      return { signed: signDocument(state, key.privateKeyPem), fingerprint: deviceFingerprint(await content(person, includeMcp, includeBranding), await keyRow(deviceId)) }
+      return {
+        signed: signDocument(state, key.privateKeyPem),
+        fingerprint: deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities), await keyRow(deviceId)),
+      }
     },
     async expected(devices) {
       const out = new Map<string, string>()
@@ -395,7 +437,8 @@ export function createComposer(
           const proto = device.protocol ?? 2
           const includeMcp = proto >= 3
           const includeBranding = proto >= 4
-          out.set(device.id, deviceFingerprint(await content(person, includeMcp, includeBranding), keyOf.get(device.id)))
+          const includeModelCapabilities = proto >= 5
+          out.set(device.id, deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities), keyOf.get(device.id)))
         }
       }
       return out

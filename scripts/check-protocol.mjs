@@ -12,7 +12,7 @@ const base = {
 }
 const full = {
   ...base,
-  models: { providers: { 'acme-gateway': { api: 'openai-completions', baseURL: 'https://llm.acme.example/v1', credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'deepseek-chat', contextWindow: 128000 }] } } },
+  models: { providers: { 'acme-gateway': { api: 'openai-completions', baseURL: 'https://llm.acme.example/v1', credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'deepseek-chat', contextWindow: 128000, maxTokens: 16384, input: ['text', 'image'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } }] } } },
   credentials: { DSH_ORG_GATEWAY_KEY: 'sk-virtual' },
   plugins: { indexes: ['https://market.acme.example/index.json'], registry: 'https://npm.acme.example/', required: [{ name: 'dsh-im', spec: 'dsh-im@1.2.3' }], blocked: ['dsh-purge'] },
   skills: [{ name: 'invoice', files: { 'SKILL.md': '---\nname: invoice\ndescription: x\n---\n' } }],
@@ -30,11 +30,22 @@ for (const [label, doc, path] of [
   ['skill without SKILL.md', { ...base, skills: [{ name: 's', files: { 'a.md': '' } }] }, '$.skills[0].files'],
   ['credential-bearing URL', { ...base, plugins: { indexes: ['https://u:p@x.example/i.json'] } }, '$.plugins.indexes[0]'],
   ['lowercase credential', { ...base, credentials: { key: 'v' } }, '$.credentials.key'],
+  ['empty model input', { ...base, models: { providers: { p: { api: 'openai-completions', baseURL: 'https://x.example/v1', models: [{ id: 'm', input: [] }] } } } }, '$.models.providers.p.models[0].input'],
+  ['unknown model modality', { ...base, models: { providers: { p: { api: 'openai-completions', baseURL: 'https://x.example/v1', models: [{ id: 'm', input: ['text', 'video'] }] } } } }, '$.models.providers.p.models[0].input[1]'],
+  ['empty reasoningEfforts', { ...base, models: { providers: { p: { api: 'openai-completions', baseURL: 'https://x.example/v1', models: [{ id: 'm', reasoningEfforts: {} }] } } } }, '$.models.providers.p.models[0].reasoningEfforts'],
+  ['reasoningEfforts off only', { ...base, models: { providers: { p: { api: 'openai-completions', baseURL: 'https://x.example/v1', models: [{ id: 'm', reasoningEfforts: { off: null } }] } } } }, '$.models.providers.p.models[0].reasoningEfforts'],
+  ['reasoningEfforts null non-off', { ...base, models: { providers: { p: { api: 'openai-completions', baseURL: 'https://x.example/v1', models: [{ id: 'm', reasoningEfforts: { low: null } }] } } } }, '$.models.providers.p.models[0].reasoningEfforts.low'],
+  ['reasoningEfforts empty wire', { ...base, models: { providers: { p: { api: 'openai-completions', baseURL: 'https://x.example/v1', models: [{ id: 'm', reasoningEfforts: { high: '' } }] } } } }, '$.models.providers.p.models[0].reasoningEfforts.high'],
+  ['reasoningEfforts unknown level', { ...base, models: { providers: { p: { api: 'openai-completions', baseURL: 'https://x.example/v1', models: [{ id: 'm', reasoningEfforts: { ultra: 'ultra' } }] } } } }, '$.models.providers.p.models[0].reasoningEfforts.ultra'],
 ]) {
   const result = validateDesiredState(doc)
   assert.equal(result.ok, false, label)
   assert.equal(result.path, path, label + ': ' + JSON.stringify(result))
 }
+assert.equal(validateDesiredState({
+  ...base,
+  models: { providers: { p: { api: 'openai-completions', baseURL: 'https://x.example/v1', models: [{ id: 'm', reasoningEfforts: false, input: ['text', 'text'] }] } } },
+}).ok, true, 'reasoningEfforts: false and deduplicated input modalities are valid')
 console.log('✓ desired-state validation accepts the full shape and names the first violation')
 
 const repeatedArgs = validateDesiredState({
@@ -77,6 +88,8 @@ const combined = mergeProfiles([sharedModels, personalModels])
 assert.equal(combined.models.default, undefined, 'an inherited default cannot point at a replaced model')
 assert.equal(validateProfileSpec(combined).ok, true)
 assert.deepEqual(mergeProfiles([sharedModels, personalModels, { models: { providers: { shared: route('old') } } }]).models.default, sharedModels.models.default)
+const withMcpLibs = mergeProfiles([{ mcpLibrary: ['context7', 'github'] }, { mcpLibrary: ['github', 'fetch'] }])
+assert.deepEqual(withMcpLibs.mcpLibrary, ['context7', 'github', 'fetch'], 'mcpLibrary unions across profile layers in order')
 console.log('✓ profile merge: settings follow the most specific profile, restrictions only accumulate')
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')

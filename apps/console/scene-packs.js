@@ -324,9 +324,17 @@ export function shouldAutoSelectPack(pack, { exists = false, targets = [] } = {}
   return targets.length > 0
 }
 
+/** Whether a catalog model satisfies a template capability tag via real aligned fields (with legacy tag fallback). */
+function modelMatchesTag(model, tag) {
+  if (tag === 'vision') return (model.input ?? []).includes('image') || (model.tags ?? []).includes('vision')
+  if (tag === 'reasoning') return (model.reasoningEfforts != null && model.reasoningEfforts !== false) || (model.tags ?? []).includes('reasoning')
+  if (tag === 'long') return (model.contextWindow ?? 0) >= 200000 || (model.tags ?? []).includes('long')
+  return (model.tags ?? []).includes(tag)
+}
+
 /**
  * Pick the default model for a template from a list of catalog models:
- * the most tags in common wins, recommended models break ties, then catalog order.
+ * the most capabilities in common wins, recommended models break ties, then catalog order.
  */
 export function pickDefaultModel(pack, models) {
   if (models.length === 0) return undefined
@@ -334,8 +342,7 @@ export function pickDefaultModel(pack, models) {
   let best
   let bestScore = -1
   for (const model of models) {
-    const tags = new Set(model.tags ?? [])
-    const score = wanted.reduce((sum, tag, index) => sum + (tags.has(tag) ? (wanted.length - index) * 10 : 0), 0) + (model.recommended ? 1 : 0)
+    const score = wanted.reduce((sum, tag, index) => sum + (modelMatchesTag(model, tag) ? (wanted.length - index) * 10 : 0), 0) + (model.recommended ? 1 : 0)
     if (score > bestScore) { best = model; bestScore = score }
   }
   return best

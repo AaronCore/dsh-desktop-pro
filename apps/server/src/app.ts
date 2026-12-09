@@ -197,8 +197,16 @@ export async function createApp(options: AppOptions): Promise<App> {
   const market = createMarket(db, store.tenantId, config, fetchImpl, sealer)
   await market.sealMcpConfigsAtRest()
   const metering = createMetering(db, store.tenantId, sealer, config)
-  const disabledModels = async (): Promise<Set<string>> => new Set((await metering.models()).filter(model => !model.enabled).map(model => model.id))
-  const composer = createComposer(store, config, sealer, createGateway(config.gateway, fetchImpl, db, store.tenantId), market, disabledModels)
+  const composer = createComposer(
+    store,
+    config,
+    sealer,
+    createGateway(config.gateway, fetchImpl, db, store.tenantId),
+    market,
+    config.gateway.kind === 'direct'
+      ? async () => ({ models: await metering.models(), upstreams: await metering.upstreams() })
+      : undefined,
+  )
   const router = createRouter()
   /** The server's own address, named on browser pages so people can see who serves them. */
   const host = (): string => { try { return new URL(config.publicUrl).host } catch { return '' } }
@@ -269,9 +277,9 @@ export async function createApp(options: AppOptions): Promise<App> {
     return Number.isInteger(version) && version >= 1 && version <= 99 ? version : fallback
   }
 
-  /** MCP arrived in protocol 3; branding arrived in protocol 4. Older clients reject unknown desired-state keys. */
-  function composeCapabilities(protocol: number): { mcp: boolean; branding: boolean } {
-    return { mcp: protocol >= 3, branding: protocol >= 4 }
+  /** MCP arrived in protocol 3; branding in protocol 4; model capabilities in protocol 5. Older clients reject unknown keys. */
+  function composeCapabilities(protocol: number): { mcp: boolean; branding: boolean; modelCapabilities: boolean } {
+    return { mcp: protocol >= 3, branding: protocol >= 4, modelCapabilities: protocol >= 5 }
   }
 
   router.get(API.discovery, async ({ req, res }) => {
@@ -1354,6 +1362,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       if (saved === undefined) throw new HttpError(404, 'upstream_not_found')
       return { saved, added: selected.length === 0 ? [] : await catalog.addUpstreamModels(saved.id, selected) }
     })
+    const bumpedByRename = !builtIn && id !== undefined && typeof body['name'] === 'string'
+    if (added.length > 0 || bumpedByRename) await store.bumpRevision()
     if (!builtIn) {
       await store.audit({ actorType: 'admin', actorId, action: id === undefined ? 'catalog.upstream.created' : 'catalog.upstream.updated', target: saved.id,
         detail: { name: saved.name, baseUrl: saved.baseUrl, ...id !== undefined && { keyChanged: typeof body['apiKey'] === 'string' && body['apiKey'] !== '' } } })

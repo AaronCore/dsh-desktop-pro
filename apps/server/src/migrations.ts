@@ -294,6 +294,17 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
         PRIMARY KEY (tenant_id, name, version))`,
     ],
   },
+  {
+    id: 17,
+    statements: [
+      // Model capabilities aligned with DSH pi-ai: max output tokens, input modalities, and reasoning efforts.
+      'ALTER TABLE catalog_models ADD COLUMN max_tokens BIGINT',
+      'ALTER TABLE catalog_models ADD COLUMN input_modalities TEXT',
+      'ALTER TABLE catalog_models ADD COLUMN reasoning_efforts TEXT',
+      `UPDATE catalog_models SET input_modalities = '["text","image"]' WHERE input_modalities IS NULL AND tags LIKE '%"vision"%'`,
+      `UPDATE catalog_models SET reasoning_efforts = '{"off":null,"low":"low","medium":"medium","high":"high"}' WHERE reasoning_efforts IS NULL AND tags LIKE '%"reasoning"%'`,
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

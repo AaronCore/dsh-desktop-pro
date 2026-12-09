@@ -14,6 +14,7 @@ const { loc } = await import('../apps/console/localized.js')
 const { buildOrgTree } = await import('../apps/console/org-tree.js')
 const { sameDirtyScope } = await import('../apps/console/hash-scope.js')
 const { diffLines } = await import('../apps/console/ui.js')
+const { addReasoningLevel, guessModelSpec, removeReasoningLevel, renameReasoningLevel, setReasoningWire } = await import('../apps/console/presets.js')
 const { installSpec, companyModelRoute } = await import('../apps/console/page-profiles.js')
 const {
   SCENE_CATEGORIES, SCENE_PACKS, SCENE_POLICIES, buildPackSpec, defaultTargets, keywordMatches, matchDepartments, pickDefaultModel, shouldAutoSelectPack,
@@ -123,17 +124,39 @@ const packIds = new Set()
 const packNames = new Set()
 const categoryIds = new Set(SCENE_CATEGORIES.map(c => c.id))
 const mockCatalogModels = [
-  { id: 'deepseek-chat', name: 'DeepSeek Chat', upstreamId: 'up_1', tags: ['code', 'fast'], recommended: true, enabled: true, contextWindow: 128000 },
-  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', upstreamId: 'up_1', tags: ['reasoning', 'code'], recommended: false, enabled: true, contextWindow: 128000 },
-  { id: 'kimi-k2.5', name: 'Kimi K2.5', upstreamId: 'up_2', tags: ['reasoning', 'vision', 'code', 'long'], recommended: true, enabled: true, contextWindow: 256000 },
-  { id: 'disabled-model', name: 'Disabled', upstreamId: 'up_1', tags: ['fast'], recommended: true, enabled: false },
+  { id: 'deepseek-chat', name: 'DeepSeek Chat', upstreamId: 'up_1', input: ['text'], reasoningEfforts: null, recommended: true, enabled: true, contextWindow: 128000, maxTokens: 8192 },
+  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', upstreamId: 'up_1', input: ['text'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' }, recommended: false, enabled: true, contextWindow: 128000, maxTokens: 65536 },
+  { id: 'kimi-k2.5', name: 'Kimi K2.5', upstreamId: 'up_2', input: ['text', 'image'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' }, recommended: true, enabled: true, contextWindow: 256000, maxTokens: 32768 },
+  { id: 'disabled-model', name: 'Disabled', upstreamId: 'up_1', input: ['text'], reasoningEfforts: null, recommended: true, enabled: false },
 ]
 const mockCatalog = { upstreams: [{ id: 'up_1', name: 'DeepSeek' }, { id: 'up_2', name: 'Kimi' }], models: mockCatalogModels }
 const directCtx = { me: { gateway: 'direct', gatewayUrl: 'https://gw.example.com/llm/v1', gatewayCredential: 'DSH_ORG_GATEWAY_KEY' } }
 
+const flashSpec = guessModelSpec('deepseek-flash')
+assert.deepEqual(flashSpec.input, ['text', 'image'])
+assert.equal(flashSpec.maxTokens, 128000)
+assert.deepEqual(flashSpec.reasoningEfforts, { off: null, low: 'low', medium: 'medium', high: 'high' })
+assert.equal(flashSpec.tags, undefined, 'guessModelSpec uses aligned DSH capabilities instead of incompatible tags')
+
+// Regression check for P1 stale-closure bug in reasoning-efforts editor helpers.
+let efforts = { off: null, low: 'low', medium: 'medium', high: 'high' }
+efforts = setReasoningWire(efforts, 1, 'low-v1')
+efforts = setReasoningWire(efforts, 2, 'med-v1')
+assert.deepEqual(efforts, { off: null, low: 'low-v1', medium: 'med-v1', high: 'high' }, 'sequential wire edits preserve prior row edits')
+efforts = addReasoningLevel(efforts)
+assert.deepEqual(efforts, { off: null, low: 'low-v1', medium: 'med-v1', high: 'high', xhigh: 'xhigh' }, 'adding a level keeps edited wire values')
+efforts = renameReasoningLevel(efforts, 1, 'minimal')
+assert.equal(efforts.minimal, 'low-v1', 'renaming a level carries custom wire value')
+efforts = removeReasoningLevel(efforts, 0)
+assert.deepEqual(efforts, { minimal: 'low-v1', medium: 'med-v1', high: 'high', xhigh: 'xhigh' }, 'deleting a row preserves all remaining wire edits')
+assert.equal(renameReasoningLevel(efforts, 0, 'off').off, null, 'renaming to off resets wire value to null')
+
 const createdRoute = companyModelRoute(directCtx, mockCatalog, [])
 assert.ok(createdRoute && createdRoute.key.startsWith('org-gateway-'))
 assert.equal(createdRoute.route.models.length, 3)
+assert.deepEqual(createdRoute.route.models.find(m => m.id === 'kimi-k2.5')?.input, ['text', 'image'])
+assert.equal(createdRoute.route.models.find(m => m.id === 'kimi-k2.5')?.maxTokens, 32768)
+assert.deepEqual(createdRoute.route.models.find(m => m.id === 'kimi-k2.5')?.reasoningEfforts, { off: null, low: 'low', medium: 'medium', high: 'high' })
 assert.equal(companyModelRoute({ me: { gateway: 'litellm' } }, mockCatalog, []), undefined)
 assert.equal(companyModelRoute(directCtx, { upstreams: [{ id: 'up_1', name: 'DeepSeek' }], models: [] }, []), undefined)
 const existingKeyRoute = companyModelRoute(directCtx, mockCatalog, [
@@ -190,10 +213,12 @@ assert.deepEqual(defaultTargets(engPack, deptList), [{ type: 'department', id: '
 const legalPack = SCENE_PACKS.find(p => p.id === 'legal')
 const pickedLegal = pickDefaultModel(legalPack, mockCatalogModels.filter(m => m.enabled))
 assert.equal(pickedLegal.id, 'kimi-k2.5')
-const tiedPack = { modelTags: ['code'] }
+const designPack = SCENE_PACKS.find(p => p.id === 'design')
+assert.equal(pickDefaultModel(designPack, mockCatalogModels.filter(m => m.enabled)).id, 'kimi-k2.5', 'vision picks image-capable model')
+const tiedPack = { modelTags: ['reasoning'] }
 assert.equal(pickDefaultModel(tiedPack, [
-  { id: 'a', tags: ['code'], recommended: false },
-  { id: 'b', tags: ['code'], recommended: true },
+  { id: 'a', input: ['text'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' }, recommended: false },
+  { id: 'b', input: ['text'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' }, recommended: true },
 ]).id, 'b')
 
 for (const policy of Object.values(SCENE_POLICIES)) {

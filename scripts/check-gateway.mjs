@@ -14,11 +14,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { validateEnrollment } from '@dsh-desktop-pro/protocol'
+import { validateDesiredState, validateEnrollment } from '@dsh-desktop-pro/protocol'
 import { createApp } from '../apps/server/src/app.ts'
 import { loadConfig } from '../apps/server/src/config.ts'
 import { openDb } from '../apps/server/src/db.ts'
 import { costOf, periodWindow, tokensFrom } from '../apps/server/src/metering.ts'
+import { migrate } from '../apps/server/src/migrations.ts'
 import { PLAIN_CODEC, ServerSession } from '../src/main/enterprise/server-session.ts'
 
 // Calendar windows follow the organisation's time zone: 2026-11-15 10:00 in Shanghai is a Sunday.
@@ -373,6 +374,126 @@ try {
   const stateAfterEnable = await session.fetchDesiredState()
   assert.ok(Object.values(stateAfterEnable.models?.providers ?? {}).flatMap(route => route.models.map(m => m.id)).includes('company-chat'))
   console.log('✓ disabling a model bumps revision, filters desired state, and returns 400 with Chinese reason (FIX-004)')
+
+  // Editing catalog model capabilities (name, contextWindow, maxTokens, input, reasoningEfforts)
+  // syncs to existing profile assignments without re-saving the profile, while legacy proto<=4 clients strip new keys.
+  {
+    const updatedCatalog = await admin('PUT', '/admin/api/catalog/models/company-chat', {
+      name: 'Company Chat Vision',
+      contextWindow: 256000,
+      maxTokens: 16384,
+      input: ['text', 'image'],
+      reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' },
+    })
+    assert.equal(updatedCatalog.status, 200)
+    assert.deepEqual(updatedCatalog.body.input, ['text', 'image'])
+    assert.equal(updatedCatalog.body.maxTokens, 16384)
+    assert.deepEqual(updatedCatalog.body.reasoningEfforts, { off: null, low: 'low', medium: 'medium', high: 'high' })
+    const syncedState = await session.fetchDesiredState()
+    const syncedModel = Object.values(syncedState.models?.providers ?? {}).flatMap(r => r.models).find(m => m.id === 'company-chat')
+    assert.equal(syncedModel?.name, 'Company Chat Vision')
+    assert.equal(syncedModel?.contextWindow, 256000)
+    assert.equal(syncedModel?.maxTokens, 16384)
+    assert.deepEqual(syncedModel?.input, ['text', 'image'])
+    assert.deepEqual(syncedModel?.reasoningEfforts, { off: null, low: 'low', medium: 'medium', high: 'high' })
+
+    const proto4Doc = await app.composer.signedFor(person, session.deviceId(), { mcp: true, branding: true, modelCapabilities: false })
+    const proto4Model = Object.values(proto4Doc.signed.payload.models?.providers ?? {}).flatMap(r => r.models).find(m => m.id === 'company-chat')
+    assert.equal('input' in proto4Model, false, 'protocol<=4 devices do not receive input field')
+    assert.equal('reasoningEfforts' in proto4Model, false, 'protocol<=4 devices do not receive reasoningEfforts field')
+    assert.equal(validateDesiredState(proto4Doc.signed.payload).ok, true)
+
+    // Invalid capability payloads (including non-numeric types) are refused at saveModel.
+    assert.equal((await admin('PUT', '/admin/api/catalog/models/company-chat', { input: [] })).status, 400)
+    assert.equal((await admin('PUT', '/admin/api/catalog/models/company-chat', { reasoningEfforts: { off: null } })).status, 400)
+    assert.equal((await admin('PUT', '/admin/api/catalog/models/company-chat', { maxTokens: true })).status, 400)
+    assert.equal((await admin('PUT', '/admin/api/catalog/models/company-chat', { contextWindow: [1024] })).status, 400)
+
+    // Legacy tags input remains backward-compatible and clearing optional fields removes them from DesiredState.
+    const legacySaved = await admin('PUT', '/admin/api/catalog/models/legacy-tags-compat', {
+      name: 'Legacy Tags Model', upstreamId: 'default', upstreamModel: 'legacy-tags-compat',
+      tags: ['vision', 'reasoning', 'code'],
+    })
+    assert.equal(legacySaved.status, 200)
+    assert.deepEqual(legacySaved.body.input, ['text', 'image'])
+    assert.deepEqual(legacySaved.body.reasoningEfforts, { off: null, low: 'low', medium: 'medium', high: 'high' })
+
+    assert.equal((await admin('PUT', '/admin/api/catalog/models/company-chat', { reasoningEfforts: false })).status, 200)
+    const falseReasoningState = await session.fetchDesiredState()
+    const falseReasoningModel = Object.values(falseReasoningState.models?.providers ?? {}).flatMap(r => r.models).find(m => m.id === 'company-chat')
+    assert.equal(falseReasoningModel?.reasoningEfforts, false)
+
+    assert.equal((await admin('PUT', '/admin/api/catalog/models/company-chat', { reasoningEfforts: null, maxTokens: null })).status, 200)
+    const clearedState = await session.fetchDesiredState()
+    const clearedModel = Object.values(clearedState.models?.providers ?? {}).flatMap(r => r.models).find(m => m.id === 'company-chat')
+    assert.equal('reasoningEfforts' in clearedModel, false)
+    assert.equal('maxTokens' in clearedModel, false)
+
+    // Adding a duplicate-named model via saveProvider & renaming an upstream both bump revision and update displayName.
+    const revBeforeUpstream = (await admin('GET', '/admin/api/me')).body.organization.revision
+    const dupUpstream = await admin('POST', '/admin/api/catalog/upstreams', {
+      name: 'Mirror Vendor', baseUrl: vendorUrl, models: [{ upstreamModel: 'dup-vendor-model', name: 'Company Chat Vision' }],
+    })
+    assert.equal(dupUpstream.status, 200)
+    const revAfterDupAdd = (await admin('GET', '/admin/api/me')).body.organization.revision
+    assert.ok(revAfterDupAdd > revBeforeUpstream, 'adding upstream models bumps revision')
+    const disambigState = await session.fetchDesiredState()
+    const disambigModel = Object.values(disambigState.models?.providers ?? {}).flatMap(r => r.models).find(m => m.id === 'company-chat')
+    assert.equal(disambigModel?.name, 'Company Chat Vision / Vendor')
+
+    await admin('PATCH', '/admin/api/catalog/upstreams/' + added.id, { name: 'Vendor Renamed' })
+    const revAfterRename = (await admin('GET', '/admin/api/me')).body.organization.revision
+    assert.ok(revAfterRename > revAfterDupAdd, 'renaming upstream bumps revision')
+    const renamedState = await session.fetchDesiredState()
+    const renamedModel = Object.values(renamedState.models?.providers ?? {}).flatMap(r => r.models).find(m => m.id === 'company-chat')
+    assert.equal(renamedModel?.name, 'Company Chat Vision / Vendor Renamed')
+
+    // Non-gateway custom routes also strip input/reasoningEfforts for protocol<=4 clients.
+    await admin('PUT', '/admin/api/profiles/' + profile.id, {
+      spec: {
+        models: {
+          providers: {
+            company: { api: 'openai-completions', baseURL: me.gatewayUrl, credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }, { id: 'company-chat' }] },
+            custom: { api: 'openai-completions', baseURL: vendorUrl, models: [{ id: 'custom-vision', name: 'Custom Vision', input: ['text', 'image'], reasoningEfforts: { off: null, low: 'low' } }] },
+          },
+        },
+      },
+    })
+    const customP4 = await app.composer.signedFor(person, session.deviceId(), { mcp: true, branding: true, modelCapabilities: false })
+    const customRouteP4 = customP4.signed.payload.models?.providers?.custom?.models?.[0]
+    assert.equal(customRouteP4?.id, 'custom-vision')
+    assert.equal('input' in customRouteP4, false, 'non-gateway custom route strips input on protocol<=4')
+    assert.equal('reasoningEfforts' in customRouteP4, false, 'non-gateway custom route strips reasoningEfforts on protocol<=4')
+
+    // Clean up temporary test models/upstreams and restore profile.
+    await admin('DELETE', '/admin/api/catalog/models/legacy-tags-compat')
+    await admin('DELETE', '/admin/api/catalog/models/dup-vendor-model')
+    await admin('DELETE', '/admin/api/catalog/upstreams/' + dupUpstream.body.id)
+    await admin('PATCH', '/admin/api/catalog/upstreams/' + added.id, { name: 'Vendor' })
+    await admin('PUT', '/admin/api/profiles/' + profile.id, {
+      spec: { models: { providers: { company: { api: 'openai-completions', baseURL: me.gatewayUrl, credential: 'DSH_ORG_GATEWAY_KEY', models: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }, { id: 'company-chat' }] } } } },
+    })
+
+    // Migration 17 backfills input_modalities and reasoning_efforts from legacy tags.
+    const migDb = await openDb('sqlite:' + join(work, 'mig17.sqlite'))
+    try {
+      await migDb.run('CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, applied_at BIGINT NOT NULL)')
+      await migDb.run(`CREATE TABLE IF NOT EXISTS catalog_models (
+        tenant_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, upstream_id TEXT NOT NULL, upstream_model TEXT NOT NULL,
+        input_price BIGINT, output_price BIGINT, cache_read_price BIGINT, context_window BIGINT, tags TEXT NOT NULL,
+        recommended INTEGER NOT NULL, enabled INTEGER NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
+        PRIMARY KEY (tenant_id, id))`)
+      for (let id = 1; id <= 16; id += 1) await migDb.run('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, 0)', [id])
+      await migDb.run(`INSERT INTO catalog_models VALUES ('acme', 'legacy-vl', 'Legacy VL', 'default', 'legacy-vl', NULL, NULL, NULL, 128000, '["vision","reasoning","code"]', 1, 1, 0, 0)`)
+      await migrate(migDb)
+      const migratedRow = await migDb.get('SELECT input_modalities, reasoning_efforts FROM catalog_models WHERE id = $1', ['legacy-vl'])
+      assert.deepEqual(JSON.parse(migratedRow.input_modalities), ['text', 'image'])
+      assert.deepEqual(JSON.parse(migratedRow.reasoning_efforts), { off: null, low: 'low', medium: 'medium', high: 'high' })
+    } finally {
+      await migDb.close()
+    }
+    console.log('✓ catalog model capabilities sync live to desired-state, gate by protocol, and backfill via migration 17')
+  }
 
   // Each device has its own key: revoking one leaves the person's others working.
   const laptop = new ServerSession({ enrollment, home: join(work, 'alice-laptop'), secrets: PLAIN_CODEC, openBrowser: browserFor('alice@acme.example'), clientVersion: '1.0.0', signInTimeoutMs: 3000 })

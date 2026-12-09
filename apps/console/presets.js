@@ -316,39 +316,41 @@ export function findPresetByUrl(url) {
 
 /**
  * Reference model catalog metadata & CNY pricing (yuan / 1M tokens) for instant auto-fill.
- * Users can adjust any field after auto-fill; values serve as sensible defaults.
+ * Capability fields match DSH pi-ai (`contextWindow`, `maxTokens`, `input`, `reasoningEfforts`).
  */
+const DEFAULT_REASONING = { off: null, low: 'low', medium: 'medium', high: 'high' }
+
 const MODEL_SPECS = [
-  { match: /^deepseek-chat$/i, name: 'DeepSeek Chat', input: 2, output: 3, cacheRead: 0.2, contextWindow: 128000, tags: ['code', 'fast'], recommended: true },
-  { match: /^deepseek-reasoner$/i, name: 'DeepSeek Reasoner', input: 2, output: 3, cacheRead: 0.2, contextWindow: 128000, tags: ['reasoning', 'code'], recommended: true },
-  { match: /deepseek[-_]?r1/i, name: 'DeepSeek R1', input: 4, output: 16, cacheRead: 1, contextWindow: 128000, tags: ['reasoning', 'code'] },
-  { match: /deepseek[-_]?v3/i, name: 'DeepSeek V3', input: 2, output: 8, cacheRead: 0.5, contextWindow: 128000, tags: ['code', 'fast'] },
-  { match: /deepseek(?:[-_]?v4(?:\.\d)?)?[-_]?flash/i, name: 'DeepSeek Flash', input: 2.16, output: 8.64, cacheRead: 0.0432, contextWindow: 1000000, tags: ['reasoning', 'vision', 'fast', 'long'], recommended: true },
-  { match: /deepseek[-_]?v4.*pro/i, name: 'DeepSeek V4 Pro', input: 4, output: 12, cacheRead: 0.4, contextWindow: 128000, tags: ['reasoning', 'code'], recommended: true },
-  { match: /deepseek[-_]?v4/i, name: 'DeepSeek V4', input: 2, output: 6, cacheRead: 0.2, contextWindow: 128000, tags: ['code', 'fast'], recommended: true },
-  { match: /qwen.*coder/i, name: 'Qwen Coder', input: 4, output: 16, cacheRead: 0.8, contextWindow: 128000, tags: ['code'], recommended: true },
-  { match: /qwen.*max/i, name: 'Qwen Max', input: 2.4, output: 9.6, cacheRead: 0.48, contextWindow: 128000, tags: ['reasoning', 'code'], recommended: true },
-  { match: /qwen.*plus/i, name: 'Qwen Plus', input: 0.8, output: 2, cacheRead: 0.16, contextWindow: 128000, tags: ['fast', 'long'] },
-  { match: /qwen.*(turbo|flash)/i, name: 'Qwen Flash', input: 0.3, output: 0.6, cacheRead: 0.06, contextWindow: 128000, tags: ['fast'] },
-  { match: /qwq/i, name: 'QwQ', input: 1.6, output: 4, cacheRead: 0.4, contextWindow: 128000, tags: ['reasoning'] },
-  { match: /kimi[-_]?k2\.5/i, name: 'Kimi K2.5', input: 4, output: 21, cacheRead: 0.7, contextWindow: 256000, tags: ['reasoning', 'vision', 'code', 'long'], recommended: true },
-  { match: /kimi[-_]?k2/i, name: 'Kimi K2', input: 4, output: 16, cacheRead: 1, contextWindow: 128000, tags: ['code', 'long'], recommended: true },
-  { match: /kimi[-_]?k3/i, name: 'Kimi K3', input: 4, output: 21, cacheRead: 0.7, contextWindow: 256000, tags: ['reasoning', 'vision', 'code', 'long'], recommended: true },
-  { match: /glm[-_]?4\.7|glm[-_]?5/i, name: 'GLM Flagship', input: 4, output: 16, cacheRead: 0.8, contextWindow: 128000, tags: ['reasoning', 'code'], recommended: true },
-  { match: /glm[-_]?4.*air|glm.*flash/i, name: 'GLM Air', input: 0.5, output: 2, cacheRead: 0.1, contextWindow: 128000, tags: ['fast'] },
-  { match: /glm[-_]?4/i, name: 'GLM-4', input: 5, output: 5, cacheRead: 1, contextWindow: 128000, tags: ['code'] },
-  { match: /doubao.*pro|ark-code/i, name: 'Doubao Pro', input: 3.2, output: 16, cacheRead: 0.64, contextWindow: 256000, tags: ['reasoning', 'vision', 'code', 'long'], recommended: true },
-  { match: /doubao.*(lite|mini|flash)/i, name: 'Doubao Lite', input: 0.6, output: 2, cacheRead: 0.12, contextWindow: 128000, tags: ['fast'] },
-  { match: /minimax/i, name: 'MiniMax', input: 2, output: 8, cacheRead: 0.4, contextWindow: 200000, tags: ['long', 'code'] },
-  { match: /claude.*opus/i, name: 'Claude Opus', input: 108, output: 540, cacheRead: 10.8, contextWindow: 200000, tags: ['reasoning', 'vision', 'code', 'long'] },
-  { match: /claude.*sonnet/i, name: 'Claude Sonnet', input: 21.6, output: 108, cacheRead: 2.16, contextWindow: 200000, tags: ['reasoning', 'vision', 'code', 'long'], recommended: true },
-  { match: /claude.*haiku/i, name: 'Claude Haiku', input: 5.8, output: 29, cacheRead: 0.58, contextWindow: 200000, tags: ['vision', 'fast'] },
-  { match: /gpt[-_]?4\.1[-_]?mini|gpt[-_]?4o[-_]?mini/i, name: 'GPT Mini', input: 2.9, output: 11.5, cacheRead: 0.72, contextWindow: 128000, tags: ['vision', 'fast'] },
-  { match: /gpt[-_]?4\.1|gpt[-_]?4o|gpt[-_]?5/i, name: 'GPT', input: 14.4, output: 57.6, cacheRead: 3.6, contextWindow: 128000, tags: ['vision', 'code'], recommended: true },
-  { match: /^o[134](-|$)/i, name: 'OpenAI Reasoning', input: 8, output: 32, cacheRead: 2, contextWindow: 200000, tags: ['reasoning', 'code'] },
-  { match: /gemini.*pro/i, name: 'Gemini Pro', input: 9, output: 72, cacheRead: 2.25, contextWindow: 1000000, tags: ['reasoning', 'vision', 'long'], recommended: true },
-  { match: /gemini.*flash/i, name: 'Gemini Flash', input: 1.1, output: 4.3, cacheRead: 0.27, contextWindow: 1000000, tags: ['vision', 'fast', 'long'] },
-  { match: /grok/i, name: 'Grok', input: 21.6, output: 108, cacheRead: 5.4, contextWindow: 131072, tags: ['reasoning', 'code'] },
+  { match: /^deepseek-chat$/i, name: 'DeepSeek Chat', input: 2, output: 3, cacheRead: 0.2, contextWindow: 128000, maxTokens: 8192, modalities: ['text'], reasoningEfforts: null, recommended: true },
+  { match: /^deepseek-reasoner$/i, name: 'DeepSeek Reasoner', input: 2, output: 3, cacheRead: 0.2, contextWindow: 128000, maxTokens: 65536, modalities: ['text'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /deepseek[-_]?r1/i, name: 'DeepSeek R1', input: 4, output: 16, cacheRead: 1, contextWindow: 128000, maxTokens: 32768, modalities: ['text'], reasoningEfforts: DEFAULT_REASONING },
+  { match: /deepseek[-_]?v3/i, name: 'DeepSeek V3', input: 2, output: 8, cacheRead: 0.5, contextWindow: 128000, maxTokens: 8192, modalities: ['text'], reasoningEfforts: null },
+  { match: /deepseek(?:[-_]?v4(?:\.\d)?)?[-_]?flash/i, name: 'DeepSeek Flash', input: 2.16, output: 8.64, cacheRead: 0.0432, contextWindow: 1000000, maxTokens: 128000, modalities: ['text', 'image'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /deepseek[-_]?v4.*pro/i, name: 'DeepSeek V4 Pro', input: 4, output: 12, cacheRead: 0.4, contextWindow: 128000, maxTokens: 65536, modalities: ['text'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /deepseek[-_]?v4/i, name: 'DeepSeek V4', input: 2, output: 6, cacheRead: 0.2, contextWindow: 128000, maxTokens: 16384, modalities: ['text'], reasoningEfforts: null, recommended: true },
+  { match: /qwen.*coder/i, name: 'Qwen Coder', input: 4, output: 16, cacheRead: 0.8, contextWindow: 128000, maxTokens: 16384, modalities: ['text'], reasoningEfforts: null, recommended: true },
+  { match: /qwen.*max/i, name: 'Qwen Max', input: 2.4, output: 9.6, cacheRead: 0.48, contextWindow: 128000, maxTokens: 16384, modalities: ['text'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /qwen.*plus/i, name: 'Qwen Plus', input: 0.8, output: 2, cacheRead: 0.16, contextWindow: 128000, maxTokens: 16384, modalities: ['text'], reasoningEfforts: null },
+  { match: /qwen.*(turbo|flash)/i, name: 'Qwen Flash', input: 0.3, output: 0.6, cacheRead: 0.06, contextWindow: 128000, maxTokens: 8192, modalities: ['text'], reasoningEfforts: null },
+  { match: /qwq/i, name: 'QwQ', input: 1.6, output: 4, cacheRead: 0.4, contextWindow: 128000, maxTokens: 32768, modalities: ['text'], reasoningEfforts: DEFAULT_REASONING },
+  { match: /kimi[-_]?k2\.5/i, name: 'Kimi K2.5', input: 4, output: 21, cacheRead: 0.7, contextWindow: 256000, maxTokens: 32768, modalities: ['text', 'image'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /kimi[-_]?k2/i, name: 'Kimi K2', input: 4, output: 16, cacheRead: 1, contextWindow: 128000, maxTokens: 16384, modalities: ['text'], reasoningEfforts: null, recommended: true },
+  { match: /kimi[-_]?k3/i, name: 'Kimi K3', input: 4, output: 21, cacheRead: 0.7, contextWindow: 256000, maxTokens: 32768, modalities: ['text', 'image'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /glm[-_]?4\.7|glm[-_]?5/i, name: 'GLM Flagship', input: 4, output: 16, cacheRead: 0.8, contextWindow: 128000, maxTokens: 16384, modalities: ['text'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /glm[-_]?4.*air|glm.*flash/i, name: 'GLM Air', input: 0.5, output: 2, cacheRead: 0.1, contextWindow: 128000, maxTokens: 8192, modalities: ['text'], reasoningEfforts: null },
+  { match: /glm[-_]?4/i, name: 'GLM-4', input: 5, output: 5, cacheRead: 1, contextWindow: 128000, maxTokens: 8192, modalities: ['text'], reasoningEfforts: null },
+  { match: /doubao.*pro|ark-code/i, name: 'Doubao Pro', input: 3.2, output: 16, cacheRead: 0.64, contextWindow: 256000, maxTokens: 32768, modalities: ['text', 'image'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /doubao.*(lite|mini|flash)/i, name: 'Doubao Lite', input: 0.6, output: 2, cacheRead: 0.12, contextWindow: 128000, maxTokens: 8192, modalities: ['text'], reasoningEfforts: null },
+  { match: /minimax/i, name: 'MiniMax', input: 2, output: 8, cacheRead: 0.4, contextWindow: 200000, maxTokens: 16384, modalities: ['text'], reasoningEfforts: null },
+  { match: /claude.*opus/i, name: 'Claude Opus', input: 108, output: 540, cacheRead: 10.8, contextWindow: 200000, maxTokens: 32768, modalities: ['text', 'image'], reasoningEfforts: DEFAULT_REASONING },
+  { match: /claude.*sonnet/i, name: 'Claude Sonnet', input: 21.6, output: 108, cacheRead: 2.16, contextWindow: 200000, maxTokens: 32768, modalities: ['text', 'image'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /claude.*haiku/i, name: 'Claude Haiku', input: 5.8, output: 29, cacheRead: 0.58, contextWindow: 200000, maxTokens: 16384, modalities: ['text', 'image'], reasoningEfforts: null },
+  { match: /gpt[-_]?4\.1[-_]?mini|gpt[-_]?4o[-_]?mini/i, name: 'GPT Mini', input: 2.9, output: 11.5, cacheRead: 0.72, contextWindow: 128000, maxTokens: 16384, modalities: ['text', 'image'], reasoningEfforts: null },
+  { match: /gpt[-_]?4\.1|gpt[-_]?4o|gpt[-_]?5/i, name: 'GPT', input: 14.4, output: 57.6, cacheRead: 3.6, contextWindow: 128000, maxTokens: 32768, modalities: ['text', 'image'], reasoningEfforts: null, recommended: true },
+  { match: /^o[134](-|$)/i, name: 'OpenAI Reasoning', input: 8, output: 32, cacheRead: 2, contextWindow: 200000, maxTokens: 100000, modalities: ['text'], reasoningEfforts: DEFAULT_REASONING },
+  { match: /gemini.*pro/i, name: 'Gemini Pro', input: 9, output: 72, cacheRead: 2.25, contextWindow: 1000000, maxTokens: 65536, modalities: ['text', 'image'], reasoningEfforts: DEFAULT_REASONING, recommended: true },
+  { match: /gemini.*flash/i, name: 'Gemini Flash', input: 1.1, output: 4.3, cacheRead: 0.27, contextWindow: 1000000, maxTokens: 65536, modalities: ['text', 'image'], reasoningEfforts: null },
+  { match: /grok/i, name: 'Grok', input: 21.6, output: 108, cacheRead: 5.4, contextWindow: 131072, maxTokens: 32768, modalities: ['text'], reasoningEfforts: DEFAULT_REASONING },
 ]
 
 /** Pretty display name fallback from a raw model ID (e.g. "deepseek-ai/DeepSeek-V3" -> "DeepSeek V3"). */
@@ -371,14 +373,57 @@ export function guessModelSpec(modelId) {
   const bare = String(modelId ?? '').trim().split('/').pop() ?? ''
   const hit = MODEL_SPECS.find(spec => spec.match.test(bare) || spec.match.test(String(modelId ?? '')))
   if (!hit) {
-    return { name: prettyModelName(modelId), prices: { input: null, output: null, cacheRead: null }, contextWindow: null, tags: [], recommended: false, matched: false }
+    return {
+      name: prettyModelName(modelId),
+      prices: { input: null, output: null, cacheRead: null },
+      contextWindow: null,
+      maxTokens: null,
+      input: ['text'],
+      reasoningEfforts: null,
+      recommended: false,
+      matched: false,
+    }
   }
   return {
     name: prettyModelName(modelId) || hit.name,
     prices: { input: hit.input, output: hit.output, cacheRead: hit.cacheRead },
     contextWindow: hit.contextWindow,
-    tags: [...hit.tags],
+    maxTokens: hit.maxTokens,
+    input: [...hit.modalities],
+    reasoningEfforts: hit.reasoningEfforts ? { ...hit.reasoningEfforts } : null,
     recommended: Boolean(hit.recommended),
     matched: true,
   }
+}
+
+export const REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+/** Immutable state transitions for the reasoning-efforts editor (always reads latest object entries). */
+export function setReasoningWire(efforts, index, wire) {
+  const entries = Object.entries(efforts ?? {})
+  return Object.fromEntries(entries.map(([level, current], at) => (at === index ? [level, wire] : [level, current])))
+}
+
+export function renameReasoningLevel(efforts, index, toLevel) {
+  const entries = Object.entries(efforts ?? {})
+  const target = entries[index]
+  if (!target) return Object.fromEntries(entries)
+  const [fromLevel, liveWire] = target
+  const carried = typeof liveWire === 'string' && liveWire.length > 0 && liveWire !== fromLevel && fromLevel !== 'off' && toLevel !== 'off'
+  const nextWire = toLevel === 'off' ? null : (carried ? liveWire : toLevel)
+  return Object.fromEntries(entries.map((entry, at) => (at === index ? [toLevel, nextWire] : entry)))
+}
+
+export function removeReasoningLevel(efforts, index) {
+  return Object.fromEntries(Object.entries(efforts ?? {}).filter((_, at) => at !== index))
+}
+
+export function addReasoningLevel(efforts) {
+  const entries = Object.entries(efforts ?? {})
+  const used = entries.map(([level]) => level)
+  const highest = Math.max(-1, ...used.map(level => REASONING_LEVELS.indexOf(level)))
+  const level = REASONING_LEVELS.find((candidate, index) => index > highest && !used.includes(candidate))
+    ?? REASONING_LEVELS.find(candidate => !used.includes(candidate))
+  if (!level) return Object.fromEntries(entries)
+  return Object.fromEntries([...entries, [level, level === 'off' ? null : level]])
 }

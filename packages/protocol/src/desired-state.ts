@@ -29,11 +29,28 @@ export const DESIRED_STATE_VERSION = 1
 export const MODEL_APIS = ['openai-completions', 'openai-responses', 'anthropic-messages'] as const
 export type ModelApi = typeof MODEL_APIS[number]
 
+export const MODEL_INPUT_MODALITIES = ['text', 'image'] as const
+export type ModelInputModality = typeof MODEL_INPUT_MODALITIES[number]
+
+export const MODEL_REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export type ModelReasoningLevel = typeof MODEL_REASONING_LEVELS[number]
+
+export type ModelReasoningEfforts = Partial<Record<ModelReasoningLevel, string | null>>
+
+export const DEFAULT_REASONING_EFFORTS: Readonly<ModelReasoningEfforts> = {
+  off: null,
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+}
+
 export interface ModelEntry {
   id: string
   name?: string
   contextWindow?: number
   maxTokens?: number
+  input?: ModelInputModality[]
+  reasoningEfforts?: false | ModelReasoningEfforts
 }
 
 /** One gateway route in the DSH model picker. */
@@ -173,6 +190,44 @@ function pluginSpec(name: string, value: unknown, path: string): string {
   fail(path, 'must be name@exact-version, git+https://…#<40-hex commit>, or an http(s) .tgz/.tar.gz')
 }
 
+export function parseModelInput(value: unknown, path: string): ModelInputModality[] {
+  const raw = array(value, path, 16)
+  if (raw.length === 0) fail(path, 'must name at least one modality')
+  const out: ModelInputModality[] = []
+  raw.forEach((item, index) => {
+    const at = path + '[' + String(index) + ']'
+    const modality = string(item, at)
+    if (!(MODEL_INPUT_MODALITIES as readonly string[]).includes(modality)) {
+      fail(at, 'must be one of ' + MODEL_INPUT_MODALITIES.join(', '))
+    }
+    if (!out.includes(modality as ModelInputModality)) out.push(modality as ModelInputModality)
+  })
+  return out
+}
+
+export function parseModelReasoningEfforts(value: unknown, path: string): false | ModelReasoningEfforts {
+  if (value === false) return false
+  const obj = record(value, path)
+  const keys = Object.keys(obj)
+  if (keys.length === 0) fail(path, 'must not be empty')
+  const out: ModelReasoningEfforts = {}
+  for (const level of keys) {
+    const at = path + '.' + level
+    if (!(MODEL_REASONING_LEVELS as readonly string[]).includes(level)) {
+      fail(at, 'must be one of ' + MODEL_REASONING_LEVELS.join(', '))
+    }
+    const wire = obj[level]
+    if (wire === null) {
+      if (level !== 'off') fail(at, 'must be a non-empty string')
+      out[level as ModelReasoningLevel] = null
+    } else {
+      out[level as ModelReasoningLevel] = string(wire, at, { max: 100 })
+    }
+  }
+  if (!keys.some(level => level !== 'off')) fail(path, 'must include at least one level other than off')
+  return out
+}
+
 function modelRoute(value: unknown, path: string): ModelRoute {
   const route = record(value, path)
   onlyKeys(route, path, ['displayName', 'api', 'baseURL', 'credential', 'models'])
@@ -184,12 +239,14 @@ function modelRoute(value: unknown, path: string): ModelRoute {
   const models = array(route['models'], path + '.models', 200).map((item, index) => {
     const at = path + '.models[' + String(index) + ']'
     const model = record(item, at)
-    onlyKeys(model, at, ['id', 'name', 'contextWindow', 'maxTokens'])
+    onlyKeys(model, at, ['id', 'name', 'contextWindow', 'maxTokens', 'input', 'reasoningEfforts'])
     const entry: ModelEntry = { id: string(model['id'], at + '.id', { pattern: MODEL_ID }) }
     const name = optionalString(model['name'], at + '.name', { max: 200 })
     if (name !== undefined) entry.name = name
     if (model['contextWindow'] !== undefined) entry.contextWindow = integer(model['contextWindow'], at + '.contextWindow', 1, 100_000_000)
     if (model['maxTokens'] !== undefined) entry.maxTokens = integer(model['maxTokens'], at + '.maxTokens', 1, 100_000_000)
+    if (model['input'] !== undefined) entry.input = parseModelInput(model['input'], at + '.input')
+    if (model['reasoningEfforts'] !== undefined) entry.reasoningEfforts = parseModelReasoningEfforts(model['reasoningEfforts'], at + '.reasoningEfforts')
     return entry
   })
   if (models.length === 0) fail(path + '.models', 'must list at least one model')

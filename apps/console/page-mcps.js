@@ -125,6 +125,7 @@ export async function render(ctx) {
         title: item.title,
         titleExtras: [
           badge(TRANSPORT_LABEL[item.config.transport] ?? item.config.transport, 'plain'),
+          item.config.enabled === false && badge(t('已停用'), 'warn'),
           item.proxy && badge(t('服务端代理'), 'ok'),
         ].filter(Boolean),
         subtitle: h('span', { class: 'mono' }, item.id),

@@ -7,10 +7,12 @@
  */
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { load as parseYaml } from 'js-yaml'
 import { generateOrganizationKey, signDocument } from '@dsh-desktop-pro/protocol'
 import { applyDesiredState, LEDGER_FILE, MANAGED_BLOCK_END, MANAGED_BLOCK_START, managedPatchEntries, patchWithManagedBlock, removeManagedConfiguration } from '../src/main/enterprise/reconcile.ts'
 import { createEnterpriseController } from '../src/main/enterprise/controller.ts'
@@ -487,6 +489,105 @@ try {
       mockServer.closeAllConnections()
       await new Promise(resolve => mockServer.close(resolve))
     }
+  }
+  {
+    // Aligned model capabilities (maxTokens, input, reasoningEfforts) reconcile into cordis.patch.yml
+    // and pass @deepseek-ai/dsh-llm-pi-ai runtime validation; org rename updates controller status.
+    const dir = home()
+    const capState = {
+      ...base,
+      revision: 3,
+      allowPersonal: true,
+      organization: { id: 'acme', name: 'Acme Renamed' },
+      models: {
+        providers: {
+          gw: {
+            api: 'openai-completions',
+            baseURL: 'https://gw.acme.example/v1',
+            credential: 'DSH_ORG_KEY',
+            models: [
+              {
+                id: 'deepseek-flash',
+                name: 'DeepSeek Flash',
+                contextWindow: 1_000_000,
+                maxTokens: 128_000,
+                input: ['text', 'image'],
+                reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' },
+              },
+              {
+                id: 'deepseek-no-reasoning',
+                name: 'DeepSeek Plain',
+                contextWindow: 64_000,
+                input: ['text'],
+                reasoningEfforts: false,
+              },
+            ],
+          },
+        },
+        default: { provider: 'gw', model: 'deepseek-flash' },
+      },
+      credentials: { DSH_ORG_KEY: 'sk-cap' },
+    }
+    assert.deepEqual(applyDesiredState(capState, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: true })
+    const homePatch = parseYaml(read(dir, 'cordis.patch.yml'))
+    const piAiRow = homePatch.find(row => row?.id === 'llm-pi-ai')
+    assert.ok(piAiRow && piAiRow.disabled === false)
+    const modelRow = piAiRow.config.providers.gw.models[0]
+    assert.deepEqual(modelRow.input, ['text', 'image'])
+    assert.equal(modelRow.maxTokens, 128_000)
+    assert.deepEqual(modelRow.reasoningEfforts, { off: null, low: 'low', medium: 'medium', high: 'high' })
+    const noReasoningRow = piAiRow.config.providers.gw.models[1]
+    assert.equal(noReasoningRow.reasoningEfforts, false)
+
+    const piAiPkgDir = readdirSync('node_modules/.pnpm').find(d => d.startsWith('@deepseek-ai+dsh-llm-pi-ai@'))
+    assert.ok(piAiPkgDir, 'dsh-llm-pi-ai package present in workspace')
+    const { Config: PiAiConfig, apply: applyPiAi } = await import(
+      pathToFileURL(join(process.cwd(), 'node_modules/.pnpm', piAiPkgDir, 'node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js')).href,
+    )
+    let adapter
+    const fakeCtx = {
+      fiber: {},
+      llm: {
+        registerAdapter(_providers, a) { adapter = a; return () => {} },
+        registerConfigurableProviders() { return { update() {}, dispose() {} } },
+        registerModelDiscovery() { return () => {} },
+      },
+      credentials: { get: () => undefined, has: () => false },
+      logger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
+      on() {},
+      effect(fn) { fn() },
+      inject() {},
+    }
+    applyPiAi(fakeCtx, PiAiConfig(piAiRow.config))
+    assert.ok(adapter, 'dsh-llm-pi-ai registers PiAiAdapter')
+    const info = await adapter.resolveModel('gw', 'deepseek-flash')
+    assert.deepEqual(info.inputModalities, ['text', 'image'], 'dsh-llm-pi-ai materializes image input modality')
+    assert.equal(info.context?.contextWindow, 1_000_000, 'dsh-llm-pi-ai materializes contextWindow')
+    assert.equal(info.defaultMaxTokens, 128_000, 'dsh-llm-pi-ai materializes maxTokens')
+    assert.deepEqual(
+      info.reasoning?.efforts?.map(e => e.id),
+      ['off', 'low', 'medium', 'high'],
+      'dsh-llm-pi-ai materializes reasoning efforts',
+    )
+    const plainInfo = await adapter.resolveModel('gw', 'deepseek-no-reasoning')
+    assert.equal(plainInfo.reasoning, undefined, 'dsh-llm-pi-ai disables reasoning when reasoningEfforts is false')
+
+    const renameClient = join(work, 'rename-client')
+    const renameEnt = join(renameClient, 'enterprise')
+    const renameManaged = join(work, 'rename-managed')
+    mkdirSync(renameEnt, { recursive: true })
+    mkdirSync(renameManaged, { recursive: true })
+    writeFileSync(join(renameManaged, 'enrollment.json'), JSON.stringify({ schema: 'dsh-desktop-pro/enrollment', version: 1, server: 'https://dsh.acme.example', organization: { id: 'acme', name: 'Old Org' }, keys: [generateOrganizationKey().record] }))
+    writeFileSync(join(renameEnt, 'state.json'), JSON.stringify({ receivedAt: Date.now(), source: 'server', state: capState }))
+    const renameCtrl = createEnterpriseController({
+      clientHome: renameClient, managedDir: renameManaged, clientVersion: '1.0.0', chinese: () => true,
+      policyPluginPath: () => policy, secrets: () => PLAIN_CODEC, openBrowser: async () => {},
+      runPluginCommand: async () => ({ ok: true, output: '' }), dshVersion: () => undefined, log: () => {},
+    })
+    assert.equal(renameCtrl.status().organization, 'Acme Renamed', 'status() reads latest organization name from cached DesiredState')
+    assert.equal(renameCtrl.personalOption(), 'Acme Renamed', 'personalOption() reads latest organization name from cached DesiredState')
+    renameCtrl.stop()
+    console.log('✓ aligned model capabilities reconcile into dsh-llm-pi-ai and org rename syncs in status()')
   }
 } finally {
   rmSync(work, { recursive: true, force: true })

@@ -982,18 +982,22 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
 
   async function mcpsForClient(userId: string) {
     const mine = await subscribedMcps(userId)
-    return (await mcps()).map(item => ({
-      id: item.id, title: item.title, ...item.description !== null && { description: item.description },
-      transport: item.config.transport, distribution: item.distribution, version: item.version,
-      updatedAt: new Date(item.updatedAt).toISOString(),
-      installed: item.distribution === 'everyone' || mine.has(item.id),
-    }))
+    return (await mcps())
+      .filter(item => item.config.enabled !== false)
+      .map(item => ({
+        id: item.id, title: item.title, ...item.description !== null && { description: item.description },
+        transport: item.config.transport, distribution: item.distribution, version: item.version,
+        updatedAt: new Date(item.updatedAt).toISOString(),
+        installed: item.distribution === 'everyone' || mine.has(item.id),
+      }))
   }
 
   async function subscribeMcp(userId: string, id: string, on: boolean): Promise<boolean> {
-    const target = await db.get<{ distribution: string }>('SELECT distribution FROM market_mcps WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+    const target = await db.get<{ distribution: string; config: string }>('SELECT distribution, config FROM market_mcps WHERE tenant_id = $1 AND id = $2', [tenantId, id])
     if (target === undefined) throw new HttpError(404, 'mcp_not_found')
     if (target.distribution !== 'optional') throw new HttpError(409, 'mcp_not_optional')
+    const cfg = JSON.parse(openMcpConfig(target.config)) as ManagedMcpServer
+    if (on && cfg.enabled === false) throw new HttpError(409, 'mcp_disabled')
     const has = (await subscribedMcps(userId)).has(id)
     if (has === on) return false
     if (on) await db.run('INSERT INTO mcp_subscriptions (tenant_id, user_id, mcp_id, created_at) VALUES ($1, $2, $3, $4)', [tenantId, userId, id, Date.now()])
@@ -1035,6 +1039,7 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
         approvedRegistries.set(item.name, item.version.source.registry)
       }
     }
+    const enabledMcps = mcpLibrary.filter(item => item.config.enabled !== false)
     return {
       ...all.some(item => item.status === 'approved') && { indexUrl: indexUrl(person.id) },
       ...hostedNames.size > 0 && { registryUrl: registryUrl(person.id) },
@@ -1043,8 +1048,8 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
       blocked: all.filter(item => item.status === 'blocked').map(item => item.name),
       skills: library.map(item => ({ name: item.id, files: item.files })),
       skillsById: new Map<string, ManagedSkill>(allSkills.map(item => [item.id, { name: item.id, files: item.files }])),
-      mcp: mcpLibrary.filter(item => item.distribution === 'everyone' || mineMcp.has(item.id)).map(item => item.config),
-      mcpById: new Map(mcpLibrary.map(item => [item.id, item.config])),
+      mcp: enabledMcps.filter(item => item.distribution === 'everyone' || mineMcp.has(item.id)).map(item => item.config),
+      mcpById: new Map(enabledMcps.map(item => [item.id, item.config])),
       proxiedMcpIds: new Set(mcpLibrary.filter(item => item.proxy && item.config.transport === 'streamable-http').map(item => item.id)),
     }
   }

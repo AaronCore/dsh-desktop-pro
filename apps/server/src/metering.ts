@@ -10,6 +10,10 @@
  * @module @dsh-desktop-pro/server/metering
  */
 
+import {
+  DEFAULT_REASONING_EFFORTS, Invalid, parseModelInput, parseModelReasoningEfforts,
+  type ModelInputModality, type ModelReasoningEfforts,
+} from '@dsh-desktop-pro/protocol'
 import type { ServerConfig } from './config.ts'
 import { newId, sha256, type Sealer } from './crypto.ts'
 import type { Db, Param } from './db.ts'
@@ -129,6 +133,9 @@ export interface CatalogModel {
   /** Yuan per million tokens. */
   prices: { input: number | null; output: number | null; cacheRead: number | null }
   contextWindow: number | null
+  maxTokens: number | null
+  input: ModelInputModality[]
+  reasoningEfforts: false | ModelReasoningEfforts | null
   tags: string[]
   recommended: boolean
   enabled: boolean
@@ -194,7 +201,8 @@ export interface McpUsageFilter { from: string; to: string; userId?: string; dep
 
 interface ModelRow {
   id: string; name: string; upstream_id: string; upstream_model: string; input_price: number | null; output_price: number | null
-  cache_read_price: number | null; context_window: number | null; tags: string; recommended: number; enabled: number; updated_at: number
+  cache_read_price: number | null; context_window: number | null; max_tokens?: number | null
+  input_modalities?: string | null; reasoning_efforts?: string | null; tags: string; recommended: number; enabled: number; updated_at: number
 }
 interface QuotaRow {
   id: string; target_type: QuotaTarget | null; target_id: string | null; scope_type: Scope; scope_id: string | null
@@ -210,13 +218,37 @@ const toMicros = (value: unknown, field: string): number | null => {
   return Math.round(n * MILLION)
 }
 
+function derivedModelTags(input: readonly ModelInputModality[], reasoningEfforts: false | ModelReasoningEfforts | null): string[] {
+  const out: string[] = []
+  if (reasoningEfforts !== null && reasoningEfforts !== false) out.push('reasoning')
+  if (input.includes('image')) out.push('vision')
+  return out
+}
+
 function modelFromRow(row: ModelRow): CatalogModel {
-  let tags: string[] = []
-  try { tags = (JSON.parse(row.tags) as unknown[]).filter((tag): tag is string => typeof tag === 'string') } catch { tags = [] }
+  let legacyTags: string[] = []
+  try { legacyTags = (JSON.parse(row.tags) as unknown[]).filter((tag): tag is string => typeof tag === 'string') } catch { legacyTags = [] }
+  let input: ModelInputModality[] | undefined
+  if (typeof row.input_modalities === 'string' && row.input_modalities !== '') {
+    try { input = parseModelInput(JSON.parse(row.input_modalities), 'input') } catch { input = undefined }
+  }
+  input ??= legacyTags.includes('vision') ? ['text', 'image'] : ['text']
+
+  let reasoningEfforts: false | ModelReasoningEfforts | null = null
+  if (typeof row.reasoning_efforts === 'string' && row.reasoning_efforts !== '') {
+    try { reasoningEfforts = parseModelReasoningEfforts(JSON.parse(row.reasoning_efforts), 'reasoningEfforts') } catch { reasoningEfforts = null }
+  } else if ((row.reasoning_efforts === null || row.reasoning_efforts === undefined) && legacyTags.includes('reasoning')) {
+    reasoningEfforts = { ...DEFAULT_REASONING_EFFORTS }
+  }
+
   return {
     id: row.id, name: row.name, upstreamId: row.upstream_id, upstreamModel: row.upstream_model,
     prices: { input: toYuan(row.input_price), output: toYuan(row.output_price), cacheRead: toYuan(row.cache_read_price) },
-    contextWindow: row.context_window === null ? null : Number(row.context_window), tags,
+    contextWindow: row.context_window === null ? null : Number(row.context_window),
+    maxTokens: row.max_tokens === null || row.max_tokens === undefined ? null : Number(row.max_tokens),
+    input,
+    reasoningEfforts,
+    tags: derivedModelTags(input, reasoningEfforts),
     recommended: Number(row.recommended) === 1, enabled: Number(row.enabled) === 1, updatedAt: Number(row.updated_at),
   }
 }
@@ -310,6 +342,17 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
     return row === undefined ? undefined : modelFromRow(row)
   }
 
+  function parsePositiveTokenLimit(value: unknown, fallback: number | null, errorCode: string): number | null {
+    if (value === undefined) return fallback
+    if (value === null || value === '') return null
+    if (typeof value !== 'number' && typeof value !== 'string') throw new HttpError(400, errorCode)
+    const raw = typeof value === 'string' ? value.trim() : value
+    if (raw === '') return null
+    const n = Number(raw)
+    if (!Number.isInteger(n) || n < 1 || n > 100_000_000) throw new HttpError(400, errorCode)
+    return n
+  }
+
   async function saveModel(id: string, input: Record<string, unknown>, createOnly = false): Promise<CatalogModel> {
     if (!MODEL_ID.test(id)) throw new HttpError(400, 'invalid_model_id')
     const existing = await model(id)
@@ -320,22 +363,58 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
     const prices = (input['prices'] ?? {}) as Record<string, unknown>
     const priceOf = (field: 'input' | 'output' | 'cacheRead'): number | null =>
       field in prices ? toMicros(prices[field], 'price') : existing?.prices[field] === null || existing === undefined ? null : Math.round((existing.prices[field] ?? 0) * MILLION)
-    const contextWindow = input['contextWindow'] === undefined ? existing?.contextWindow ?? null
-      : input['contextWindow'] === null || input['contextWindow'] === '' ? null : Math.max(0, Math.round(Number(input['contextWindow']) || 0)) || null
-    const tags = Array.isArray(input['tags']) ? input['tags'].filter((tag): tag is string => typeof tag === 'string' && tag.length <= 20).slice(0, 8) : existing?.tags ?? []
+    const contextWindow = parsePositiveTokenLimit(input['contextWindow'], existing?.contextWindow ?? null, 'invalid_context_window')
+    const maxTokens = parsePositiveTokenLimit(input['maxTokens'], existing?.maxTokens ?? null, 'invalid_max_tokens')
+    const legacyTags = Array.isArray(input['tags']) ? input['tags'].filter((tag): tag is string => typeof tag === 'string') : undefined
+    let resolvedInput: ModelInputModality[]
+    if (input['input'] !== undefined) {
+      try {
+        resolvedInput = parseModelInput(input['input'], 'input')
+      } catch (error) {
+        throw new HttpError(400, 'invalid_input', error instanceof Invalid ? error.message : 'invalid input modalities')
+      }
+    } else if (legacyTags !== undefined) {
+      resolvedInput = legacyTags.includes('vision') ? ['text', 'image'] : ['text']
+    } else {
+      resolvedInput = existing?.input ?? ['text']
+    }
+
+    let reasoningEfforts: false | ModelReasoningEfforts | null
+    if (input['reasoningEfforts'] !== undefined) {
+      if (input['reasoningEfforts'] === null) {
+        reasoningEfforts = null
+      } else {
+        try {
+          reasoningEfforts = parseModelReasoningEfforts(input['reasoningEfforts'], 'reasoningEfforts')
+        } catch (error) {
+          throw new HttpError(400, 'invalid_reasoning_efforts', error instanceof Invalid ? error.message : 'invalid reasoning efforts')
+        }
+      }
+    } else if (legacyTags !== undefined) {
+      reasoningEfforts = legacyTags.includes('reasoning')
+        ? (existing?.reasoningEfforts ? existing.reasoningEfforts : { ...DEFAULT_REASONING_EFFORTS })
+        : null
+    } else {
+      reasoningEfforts = existing?.reasoningEfforts ?? null
+    }
+
+    const tags = derivedModelTags(resolvedInput, reasoningEfforts)
     const flag = (key: string, fallback: boolean): number => (typeof input[key] === 'boolean' ? (input[key] ? 1 : 0) : fallback ? 1 : 0)
     const now = Date.now()
-    const values: Param[] = [name, upstreamId, upstreamModel, priceOf('input'), priceOf('output'), priceOf('cacheRead'), contextWindow, JSON.stringify(tags),
-      flag('recommended', existing?.recommended ?? false), flag('enabled', existing?.enabled ?? true), now, tenantId, id]
+    const values: Param[] = [
+      name, upstreamId, upstreamModel, priceOf('input'), priceOf('output'), priceOf('cacheRead'),
+      contextWindow, maxTokens, JSON.stringify(resolvedInput), reasoningEfforts === null ? null : JSON.stringify(reasoningEfforts),
+      JSON.stringify(tags), flag('recommended', existing?.recommended ?? false), flag('enabled', existing?.enabled ?? true), now, tenantId, id,
+    ]
     if (existing === undefined || createOnly) {
       if (existing !== undefined) throw new HttpError(409, 'model_id_taken')
-      const written = await db.run('INSERT INTO catalog_models (name, upstream_id, upstream_model, input_price, output_price, cache_read_price, context_window, tags, recommended, enabled, updated_at, tenant_id, id, created_at) '
-        + 'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $11)'
+      const written = await db.run('INSERT INTO catalog_models (name, upstream_id, upstream_model, input_price, output_price, cache_read_price, context_window, max_tokens, input_modalities, reasoning_efforts, tags, recommended, enabled, updated_at, tenant_id, id, created_at) '
+        + 'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $14)'
         + (createOnly ? ' ON CONFLICT (tenant_id, id) DO NOTHING' : ''), values)
       if (written === 0) throw new HttpError(409, 'model_id_taken')
     } else {
       await db.run('UPDATE catalog_models SET name = $1, upstream_id = $2, upstream_model = $3, input_price = $4, output_price = $5, cache_read_price = $6, context_window = $7, '
-        + 'tags = $8, recommended = $9, enabled = $10, updated_at = $11 WHERE tenant_id = $12 AND id = $13', values)
+        + 'max_tokens = $8, input_modalities = $9, reasoning_efforts = $10, tags = $11, recommended = $12, enabled = $13, updated_at = $14 WHERE tenant_id = $15 AND id = $16', values)
     }
     const saved = await model(id)
     if (saved === undefined) throw new HttpError(500, 'model_not_saved')

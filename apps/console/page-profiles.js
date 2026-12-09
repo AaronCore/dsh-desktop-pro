@@ -1,5 +1,6 @@
 import { t, tf } from './i18n.js'
 import { api } from './api.js'
+import { contextTokens } from './format.js'
 import { loc } from './localized.js'
 import { parseMcpJson } from './mcp-json.js'
 import { rolloutPanel } from './rollout.js'
@@ -281,9 +282,6 @@ export async function createProfileDialog(ctx, options = {}) {
           h('div', { class: 'field' }, h('div', { class: 'label' }, t('分配范围')), assignHost),
         ].filter(Boolean),
         actions: [
-          ...!options.initialTarget && !options.applyExtra
-            ? [h('a', { class: 'btn ghost', href: '#/profiles/templates', onclick: () => close() }, icon('layers'), t('使用场景模板')), h('span', { class: 'spacer' })]
-            : [],
           button(t('取消'), { onclick: () => close() }),
           save,
         ],
@@ -681,7 +679,7 @@ function modelsTab(ctx, draft, changed, writable, catalog) {
     const defaultValue = spec.models?.default
     const defaultInput = select(
       [['', t('不指定')], ...rows.map(({ key, route, model, entry }) =>
-        [key + '\u0000' + model.id, (providerNames.get(entry?.upstreamId) ?? route.displayName ?? key) + '：' + (model.name ?? model.id)])],
+        [key + '\u0000' + model.id, (providerNames.get(entry?.upstreamId) ?? route.displayName ?? key) + '：' + (entry?.name ?? model.name ?? model.id)])],
       defaultValue ? defaultValue.provider + '\u0000' + defaultValue.model : '',
       value => {
         if (value === '') delete spec.models.default
@@ -704,10 +702,26 @@ function modelsTab(ctx, draft, changed, writable, catalog) {
           ? h('p', { class: 'muted' }, t('未指定模型。员工需在客户端自行配置模型与 API Key'))
           : [
             table([
-              { label: t('模型'), cell: ({ model }) => h('div', {}, model.name ?? model.id, h('div', { class: 'cell-sub mono' }, model.id)) },
+              { label: t('模型'), cell: ({ model, entry }) => {
+                const effective = entry ?? model
+                const input = effective.input ?? []
+                const hasReasoning = effective.reasoningEfforts != null && effective.reasoningEfforts !== false
+                return h('div', {},
+                  h('div', { class: 'title-line' },
+                    effective.name ?? model.id,
+                    input.includes('image') && badge(t('图片'), 'plain'),
+                    hasReasoning && badge(t('推理'), 'plain')),
+                  h('div', { class: 'cell-sub mono' }, model.id))
+              } },
               { label: t('服务商'), cell: ({ entry, route, key }) => entry
                 ? (providerNames.get(entry.upstreamId) ?? entry.upstreamId)
                 : h('div', {}, route.displayName ?? key, h('div', { class: 'cell-sub' }, t('自定义路由'))) },
+              { label: t('上下文'), className: 'num', cell: ({ model, entry }) => {
+                const effective = entry ?? model
+                return h('div', {},
+                  effective.contextWindow ? contextTokens(effective.contextWindow) : '—',
+                  effective.maxTokens ? h('div', { class: 'cell-sub' }, tf('输出 {n}', { n: contextTokens(effective.maxTokens) })) : null)
+              } },
               { label: '', className: 'right', cell: ({ key, model }) => writable && button(t('移除'), { kind: 'small ghost', onclick: () => {
                 replaceRouteModels(spec, key, spec.models.providers[key].models.filter(item => item.id !== model.id))
                 redraw()
@@ -1037,12 +1051,12 @@ async function pickMcpFromLibrary(spec, redraw) {
         ? empty({ iconName: 'plug', title: t('MCP 库为空'), text: t('请先在 MCP 库中添加服务，或直接粘贴 mcpServers JSON'), action: h('a', { class: 'btn', href: '#/mcps', onclick: () => close() }, t('前往 MCP 库')) })
         : [
           h('p', { class: 'muted' }, t('勾选的 MCP 服务将随此场景包自动同步到对应成员的客户端')),
-          h('div', { class: 'checks' }, list.map(item => h('label', { class: 'check' + (chosen.has(item.id) ? ' on' : '') },
-              h('input', { type: 'checkbox', checked: chosen.has(item.id) || inline.has(item.id), disabled: inline.has(item.id), onchange: (event) => {
+          h('div', { class: 'checks' }, list.map(item => h('label', { class: 'check' + (chosen.has(item.id) || inline.has(item.id) ? ' on' : '') },
+            h('input', { type: 'checkbox', checked: chosen.has(item.id) || inline.has(item.id), disabled: inline.has(item.id), onchange: (event) => {
               if (event.target.checked) chosen.add(item.id); else chosen.delete(item.id)
               event.target.closest('.check').classList.toggle('on', event.target.checked)
             } }),
-            h('div', {}, h('div', { class: 'check-title' }, item.title), h('div', { class: 'check-desc mono' }, item.id + ' / ' + item.config.transport))))),
+            h('div', {}, h('div', { class: 'check-title' }, item.title, item.config.enabled === false && badge(t('已停用'), 'warn')), h('div', { class: 'check-desc mono' }, item.id + ' / ' + item.config.transport))))),
         ],
       actions: list.length === 0 ? [] : [button(t('取消'), { onclick: () => close() }), button(t('确定'), { kind: 'primary', onclick: () => close(true) })],
     }),
@@ -1191,6 +1205,21 @@ function profileCatalogModel(catalog, model) {
   return { ...model, name: model.name + ' / ' + name }
 }
 
+/** Build a DesiredState/ProfileSpec ModelEntry aligned with DSH pi-ai fields from a catalog model. */
+function modelEntryFromCatalog(catalog, item) {
+  const model = profileCatalogModel(catalog, item)
+  const entry = {
+    id: model.id,
+    ...model.name && { name: model.name },
+    ...model.contextWindow && { contextWindow: model.contextWindow },
+    ...model.maxTokens && { maxTokens: model.maxTokens },
+  }
+  if (Array.isArray(model.input) && model.input.length > 0) entry.input = [...model.input]
+  if (model.reasoningEfforts === false) entry.reasoningEfforts = false
+  else if (model.reasoningEfforts && typeof model.reasoningEfforts === 'object') entry.reasoningEfforts = { ...model.reasoningEfforts }
+  return entry
+}
+
 function catalogModelChoices(catalog, selectable, chosen) {
   const upstreamNames = catalogProviderNames(catalog)
   const byUpstream = new Map()
@@ -1237,10 +1266,7 @@ export function companyModelRoute(ctx, catalog, profiles = []) {
     if (hit) { key = hit[0]; break }
   }
   key ??= 'org-gateway-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
-  const models = available.map((item) => {
-    const model = profileCatalogModel(catalog, item)
-    return { id: model.id, name: model.name, ...model.contextWindow && { contextWindow: model.contextWindow } }
-  })
+  const models = available.map(item => modelEntryFromCatalog(catalog, item))
   return {
     key,
     route: { displayName: t('公司模型'), api: 'openai-completions', baseURL: ctx.me.gatewayUrl, credential: gatewayCredential, models },
@@ -1273,11 +1299,13 @@ async function pickFromCatalog(ctx, spec, gatewayCredential, catalog, redraw) {
   })
   if (!picked || sameMembers(chosen, initial)) return
 
-  const models = oldModels.filter(model => !selectableIds.has(model.id) || chosen.has(model.id))
+  const selectableById = new Map(selectable.map(item => [item.id, item]))
+  const models = oldModels
+    .filter(model => !selectableIds.has(model.id) || chosen.has(model.id))
+    .map(model => (selectableById.has(model.id) ? modelEntryFromCatalog(catalog, selectableById.get(model.id)) : model))
   for (const item of selectable) {
     if (!chosen.has(item.id) || initial.has(item.id)) continue
-    const model = profileCatalogModel(catalog, item)
-    models.push({ id: model.id, name: model.name, ...model.contextWindow && { contextWindow: model.contextWindow } })
+    models.push(modelEntryFromCatalog(catalog, item))
   }
   if (existing) replaceRouteModels(spec, existing[0], models)
   else {
@@ -1408,9 +1436,6 @@ function assignDialog(ctx, profile, departments, users, existingBindings = []) {
           picker.element,
         ],
         actions: [
-          ...!options.initialTarget && !options.applyExtra
-            ? [h('a', { class: 'btn ghost', href: '#/profiles/templates', onclick: () => close() }, icon('layers'), t('使用场景模板')), h('span', { class: 'spacer' })]
-            : [],
           button(t('取消'), { onclick: () => close() }),
           save,
         ],

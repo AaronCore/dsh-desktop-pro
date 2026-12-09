@@ -97,6 +97,10 @@ export function mergeProfiles(layers: readonly ProfileSpec[]): ProfileSpec {
       const refs = unionInOrder(merged.skillLibrary, layer.skillLibrary)
       if (refs !== undefined) merged.skillLibrary = refs
     }
+    if (layer.mcpLibrary !== undefined) {
+      const refs = unionInOrder(merged.mcpLibrary, layer.mcpLibrary)
+      if (refs !== undefined) merged.mcpLibrary = refs
+    }
     if (layer.mcp !== undefined) {
       const byName = new Map((merged.mcp ?? []).map(server => [server.name, server]))
       for (const server of layer.mcp) byName.set(server.name, server)
