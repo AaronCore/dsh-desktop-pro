@@ -270,6 +270,13 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'ALTER TABLE tenants ADD COLUMN brand_logo_svg TEXT',
     ],
   },
+  {
+    id: 15,
+    statements: [
+      "ALTER TABLE users ADD COLUMN attributes TEXT NOT NULL DEFAULT '{}'",
+      "ALTER TABLE market_mcps ADD COLUMN identity_headers TEXT NOT NULL DEFAULT '[]'",
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

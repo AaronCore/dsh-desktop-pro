@@ -133,8 +133,9 @@ try {
   assert.equal(loopbackOidc.body.oidc.issuer, 'http://127.0.0.1:9999')
   await admin('DELETE', '/admin/api/identity/oidc')
 
-  const imported = await admin('POST', '/admin/api/users/import', 'name,email,department,role\nAlice,alice@acme.example,Finance/Payables,member\nBob,bob@acme.example,Sales,member\nAudrey,audit@acme.example,,auditor\nBroken,not-an-email,,member\n')
+  const imported = await admin('POST', '/admin/api/users/import', 'name,email,department,role,attr:employee_id\nAlice,alice@acme.example,Finance/Payables,member,E001\nBob,bob@acme.example,Sales,member,E002\nAudrey,audit@acme.example,,auditor,\nBroken,not-an-email,,member,\n')
   assert.deepEqual([imported.body.created, imported.body.updated, imported.body.errors.length], [3, 0, 1])
+  assert.deepEqual((await admin('GET', '/admin/api/attribute-keys')).body, ['employee_id'])
   // Adding one person by hand: the e-mail is how sign-in finds them, so a
   // malformed or already used one is refused with a reason the console can show.
   const refused = async (body) => { const answer = await admin('POST', '/admin/api/users', body); return [answer.status, answer.body.error] }
@@ -143,7 +144,21 @@ try {
   assert.deepEqual(await refused({ name: 'Second Alice', email: 'ALICE@acme.example' }), [409, 'email_taken'])
   const users = (await admin('GET', '/admin/api/users')).body
   assert.equal(users.length, 3, 'refused members are not created')
-  const alice =users.find(user => user.email === 'alice@acme.example')
+  const alice = users.find(user => user.email === 'alice@acme.example')
+  assert.deepEqual(alice.attributes, { employee_id: 'E001' })
+  const patchedAlice = await admin('PATCH', '/admin/api/users/' + alice.id, { attributes: { employee_id: 'E001', cost_center: 'CC10' } })
+  assert.equal(patchedAlice.status, 200)
+  assert.deepEqual(patchedAlice.body.attributes, { employee_id: 'E001', cost_center: 'CC10' })
+  assert.deepEqual((await admin('GET', '/admin/api/attribute-keys')).body, ['cost_center', 'employee_id'])
+  // A CSV row exceeding the 32-attribute cap records a row error without aborting subsequent rows.
+  const fullAttrs = Object.fromEntries(Array.from({ length: 32 }, (_, i) => ['k_' + String(i), 'v_' + String(i)]))
+  await admin('PATCH', '/admin/api/users/' + alice.id, { attributes: fullAttrs })
+  const overflowCsv = await admin('POST', '/admin/api/users/import', 'name,email,department,role,attr:overflow_key\nAlice,alice@acme.example,Finance/Payables,member,val\nBob,bob@acme.example,Sales,member,ok_val\n')
+  assert.equal(overflowCsv.status, 200)
+  assert.equal(overflowCsv.body.errors.length, 1)
+  assert.equal(overflowCsv.body.updated, 1)
+  assert.equal((await admin('GET', '/admin/api/users')).body.find(u => u.email === 'bob@acme.example').attributes.overflow_key, 'ok_val')
+  await admin('PATCH', '/admin/api/users/' + alice.id, { attributes: { employee_id: 'E001', cost_center: 'CC10' } })
   const departments = (await admin('GET', '/admin/api/departments')).body
   const finance = departments.find(dep => dep.name === 'Finance')
   assert.equal(departments.find(dep => dep.name === 'Payables').parent_id, finance.id, 'department paths become a tree')

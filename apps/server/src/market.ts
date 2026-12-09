@@ -19,6 +19,7 @@
 
 import { createHmac } from 'node:crypto'
 import { validateProfileSpec, type ManagedMcpServer, type ManagedSkill } from '@dsh-desktop-pro/protocol'
+import { parseStoredIdentityHeaders, validateIdentityHeaders, type McpIdentityHeader } from './attributes.ts'
 import type { ServerConfig } from './config.ts'
 import { newId, safeEqual, type Sealer } from './crypto.ts'
 import type { Db } from './db.ts'
@@ -97,6 +98,7 @@ export interface LibraryMcp {
   version: number
   config: ManagedMcpServer
   proxy: boolean
+  identityHeaders: McpIdentityHeader[]
   subscribers: number
   createdBy: string | null
   createdAt: number
@@ -269,7 +271,7 @@ interface SkillRow {
 
 interface McpRow {
   id: string; title: string; description: string | null; distribution: string; config: string; version: number
-  proxy: number; created_by: string | null; created_at: number; updated_at: number
+  proxy: number; identity_headers?: string | null; created_by: string | null; created_at: number; updated_at: number
 }
 
 function toPlugin(row: PluginRow): CompanyPlugin {
@@ -689,6 +691,7 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
       id: row.id, title: row.title, description: row.description,
       distribution: row.distribution === 'optional' ? 'optional' : 'everyone',
       version: row.version, config: JSON.parse(openMcpConfig(row.config)) as ManagedMcpServer, proxy: Number(row.proxy) === 1,
+      identityHeaders: parseStoredIdentityHeaders(row.identity_headers),
       subscribers: count, createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
     }
   }
@@ -734,16 +737,25 @@ export function createMarket(db: Db, tenantId: string, config: ServerConfig, fet
         throw new HttpError(400, 'mcp_proxy_requires_direct_gateway', 'Gateway proxy requires the built-in gateway (DSH_GATEWAY=direct)')
       }
     }
+    const existingIdentityHeaders = current === undefined ? [] : parseStoredIdentityHeaders(current.identity_headers)
+    const nextIdentityHeaders = input['identityHeaders'] !== undefined
+      ? validateIdentityHeaders(input['identityHeaders'])
+      : (proxy ? existingIdentityHeaders : [])
+    if (!proxy && input['identityHeaders'] !== undefined && nextIdentityHeaders.length > 0) {
+      throw new HttpError(400, 'mcp_identity_headers_require_proxy', 'Identity header forwarding is only supported when gateway proxy is enabled')
+    }
+    const storedIdentityHeaders = JSON.stringify(proxy ? nextIdentityHeaders : [])
     const serialised = JSON.stringify(serverConfig)
     const storedConfig = sealMcpConfig(serialised)
     const configChanged = current === undefined || openMcpConfig(current.config) !== serialised
     const proxyChanged = current === undefined || (Number(current.proxy) === 1) !== proxy
+    const identityHeadersChanged = current === undefined || JSON.stringify(existingIdentityHeaders) !== storedIdentityHeaders
     if (current === undefined) {
-      await db.run('INSERT INTO market_mcps (tenant_id, id, title, description, distribution, config, proxy, version, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $9)',
-        [tenantId, id, title, description, distribution as string, storedConfig, proxy ? 1 : 0, actor, now])
+      await db.run('INSERT INTO market_mcps (tenant_id, id, title, description, distribution, config, proxy, identity_headers, version, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $10)',
+        [tenantId, id, title, description, distribution as string, storedConfig, proxy ? 1 : 0, storedIdentityHeaders, actor, now])
     } else {
-      await db.run('UPDATE market_mcps SET title = $1, description = $2, distribution = $3, config = $4, proxy = $5, version = $6, updated_at = $7 WHERE tenant_id = $8 AND id = $9',
-        [title, description, distribution as string, storedConfig, proxy ? 1 : 0, current.version + (configChanged || proxyChanged ? 1 : 0), now, tenantId, id])
+      await db.run('UPDATE market_mcps SET title = $1, description = $2, distribution = $3, config = $4, proxy = $5, identity_headers = $6, version = $7, updated_at = $8 WHERE tenant_id = $9 AND id = $10',
+        [title, description, distribution as string, storedConfig, proxy ? 1 : 0, storedIdentityHeaders, current.version + (configChanged || proxyChanged || identityHeadersChanged ? 1 : 0), now, tenantId, id])
     }
     const saved = await mcp(id)
     if (saved === undefined) throw new Error('mcp vanished after saving')

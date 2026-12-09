@@ -13,6 +13,7 @@ import {
   validateProfileSpec, type AuditBatch, type DiscoveryResponse, type ManagedMcpServer, type McpListResponse, type ProfileSpec, type QuotaListResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
 } from '@dsh-desktop-pro/protocol'
 import { appendAuditInTransaction, queryAudit, verifyAudit } from './audit.ts'
+import { ATTRIBUTE_KEY_RE, CLAIM_PATH_RE, normalizeUserAttributes, parseClaimMappings } from './attributes.ts'
 import { createAuth, isLoopbackRedirect, type Auth } from './auth.ts'
 import { messagePage, pageLanguage, signInPage, type MessageAction, type PageLanguage } from './pages.ts'
 import { createComposer, type Composer } from './compose.ts'
@@ -110,6 +111,8 @@ const SIGN_IN_ERRORS_ZH: Record<string, string> = {
   idp_unreachable: '暂时连不上公司的登录服务，请稍后重试。',
   not_in_directory: '你的账号不在这台服务端同步的公司通讯录里。如果刚入职，请等几分钟再试，或联系公司 IT 管理员。',
   wrong_organization: '你登录的不是本公司的账号，请切换到公司账号后重试。',
+  ambiguous_identity: '有多个组织成员匹配到同一身份属性，无法自动登录，请联系公司 IT 管理员核对。',
+  identity_conflict: '匹配到的组织成员已关联其他登录账号，请联系公司 IT 管理员核对。',
 }
 
 const SIGN_IN_ERRORS_CONSOLE_ZH: Record<string, string> = {
@@ -118,6 +121,8 @@ const SIGN_IN_ERRORS_CONSOLE_ZH: Record<string, string> = {
   login_state: '登录步骤不完整，请重新登录控制台。',
   idp_nonce: '登录校验没有通过，请重新登录控制台。',
   idp_refused: '登录被取消或被拒绝，请重新登录控制台。',
+  ambiguous_identity: '有多个组织成员匹配到同一身份属性，请联系公司 IT 管理员核对。',
+  identity_conflict: '匹配到的组织成员已关联其他登录账号，请联系公司 IT 管理员核对。',
 }
 
 const SIGN_IN_ERRORS_CONSOLE_EN: Record<string, string> = {
@@ -126,6 +131,8 @@ const SIGN_IN_ERRORS_CONSOLE_EN: Record<string, string> = {
   login_state: 'The sign-in flow was incomplete. Please try signing in again.',
   idp_nonce: 'Sign-in verification failed. Please try signing in again.',
   idp_refused: 'Sign-in was cancelled or refused. Please try signing in again.',
+  ambiguous_identity: 'Multiple organisation members share the matched sign-in attribute. Ask your IT administrator.',
+  identity_conflict: 'The matched organisation member is already linked to another sign-in account. Ask your IT administrator.',
 }
 
 function requestLang(req: { headers: Record<string, string | string[] | undefined> }, url: URL): PageLanguage {
@@ -665,17 +672,32 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   router.get('/admin/api/users', async (ctx) => { await admin(ctx, false); sendJson(ctx.res, 200, await store.users()) })
 
+  router.get('/admin/api/attribute-keys', async (ctx) => {
+    await admin(ctx, false)
+    const keys = new Set(await store.attributeKeys())
+    for (const key of Object.keys(activeOidcConfig()?.claimMappings ?? {})) keys.add(key)
+    sendJson(ctx.res, 200, [...keys].sort())
+  })
+
   router.post('/admin/api/users', async (ctx) => {
     const me = await admin(ctx)
-    const body = await readJson(ctx.req) as { name?: unknown; email?: unknown; role?: unknown; departmentId?: unknown }
+    const body = await readJson(ctx.req) as { name?: unknown; email?: unknown; role?: unknown; departmentId?: unknown; attributes?: unknown }
     const role = (ROLES as readonly unknown[]).includes(body.role) ? body.role as Role : 'member'
     const name = str(body.name, 'name')
     // The e-mail is how sign-in finds this person: a mistyped one locks them out silently.
     const email = typeof body.email === 'string' && body.email.trim() !== '' ? body.email.trim().toLowerCase() : null
     if (email !== null && (email.length > 254 || !EMAIL.test(email))) throw new HttpError(400, 'invalid_email')
     if (email !== null && await store.userByEmail(email) !== undefined) throw new HttpError(409, 'email_taken')
-    const person = await store.createUser({ name, email, role, departmentId: typeof body.departmentId === 'string' && body.departmentId !== '' ? body.departmentId : null })
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'user.created', target: person.id, detail: { role } })
+    const attributes = body.attributes !== undefined ? normalizeUserAttributes(body.attributes) : undefined
+    const person = await store.createUser({
+      name, email, role,
+      departmentId: typeof body.departmentId === 'string' && body.departmentId !== '' ? body.departmentId : null,
+      ...attributes !== undefined && { attributes },
+    })
+    await store.audit({
+      actorType: 'admin', actorId: me.id, action: 'user.created', target: person.id,
+      detail: { role, ...attributes !== undefined && Object.keys(attributes).length > 0 && { attributeKeys: Object.keys(attributes).sort() } },
+    })
     sendJson(ctx.res, 200, person)
   })
 
@@ -684,7 +706,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const id = ctx.params['id'] ?? ''
     const before = await store.user(id)
     if (before === undefined) throw new HttpError(404, 'user_not_found')
-    const body = await readJson(ctx.req) as { role?: unknown; status?: unknown; departmentId?: unknown; name?: unknown; email?: unknown }
+    const body = await readJson(ctx.req) as { role?: unknown; status?: unknown; departmentId?: unknown; name?: unknown; email?: unknown; attributes?: unknown }
     const patch: Parameters<Store['updateUser']>[1] = {}
     if (body.role !== undefined) { if (!(ROLES as readonly unknown[]).includes(body.role)) throw new HttpError(400, 'invalid_role'); patch.role = body.role as Role }
     if (body.status !== undefined) { if (body.status !== 'active' && body.status !== 'disabled') throw new HttpError(400, 'invalid_status'); patch.status = body.status }
@@ -696,14 +718,20 @@ export async function createApp(options: AppOptions): Promise<App> {
       if (normalized === '' || normalized.length > 254 || !EMAIL.test(normalized)) throw new HttpError(400, 'invalid_email')
       patch.email = normalized
     }
+    if (body.attributes !== undefined) patch.attributes = normalizeUserAttributes(body.attributes)
     await assertAdminChangeAllowed(me.id, before, patch.role ?? before.role, patch.status ?? before.status)
     const person = await store.updateUser(id, patch)
     const emailChanged = patch.email !== undefined && patch.email !== before.email
     if (emailChanged) await auth.revokeUserSessions(person.id)
     if (patch.status === 'disabled') await offboard(person.id)
+    const { attributes: nextAttrs, ...auditPatch } = patch
     await store.audit({
       actorType: 'admin', actorId: me.id, action: 'user.updated', target: person.id,
-      detail: { ...patch, ...emailChanged && before.email !== null && { oldEmail: before.email } },
+      detail: {
+        ...auditPatch,
+        ...nextAttrs !== undefined && { attributeKeys: Object.keys(nextAttrs).sort() },
+        ...emailChanged && before.email !== null && { oldEmail: before.email },
+      },
     })
     sendJson(ctx.res, 200, person)
   })
@@ -719,13 +747,28 @@ export async function createApp(options: AppOptions): Promise<App> {
     await db.run("UPDATE devices SET status = 'revoked' WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'", [store.tenantId, userId])
   }
 
-  /** CSV columns: name,email,department[,role] — department as a path like Finance/Payables. */
+  /** CSV columns: name,email,department[,role][,employee_id][,attr:<key>] — department as a path like Finance/Payables. */
   router.post('/admin/api/users/import', async (ctx) => {
     const me = await admin(ctx)
     const rows = parseCsv(await readText(ctx.req))
-    const header = rows[0]?.map(cell => cell.trim().toLowerCase()) ?? []
+    const rawHeader = rows[0]?.map(cell => cell.trim()) ?? []
+    const header = rawHeader.map(cell => cell.toLowerCase())
     const column = (name: string): number => header.indexOf(name)
     if (column('name') < 0 || column('email') < 0) throw new HttpError(400, 'csv_header', 'The first row must name the columns: name,email,department,role')
+    const attrColumns: Array<{ key: string; index: number }> = []
+    for (let i = 0; i < rawHeader.length; i += 1) {
+      const rawCol = rawHeader[i] ?? ''
+      const lowerCol = header[i] ?? ''
+      if (lowerCol.startsWith('attr:')) {
+        const key = rawCol.slice(5).trim()
+        if (!ATTRIBUTE_KEY_RE.test(key)) throw new HttpError(400, 'invalid_attributes', 'Invalid attribute column: ' + rawCol)
+        attrColumns.push({ key, index: i })
+      }
+    }
+    const employeeCol = column('employee_id')
+    if (employeeCol >= 0 && !attrColumns.some(col => col.key === 'employee_id')) {
+      attrColumns.push({ key: 'employee_id', index: employeeCol })
+    }
     const existingUsers = await store.users()
     const byEmail = new Map<string, User>()
     const activeAdmins = new Set<string>()
@@ -768,6 +811,20 @@ export async function createApp(options: AppOptions): Promise<App> {
         errors.push('row ' + String(index + 2) + ': invalid name, email or role')
         continue
       }
+      const rawAttrs: Record<string, string> = {}
+      for (const col of attrColumns) {
+        const val = row[col.index]?.trim() ?? ''
+        if (val !== '') rawAttrs[col.key] = val
+      }
+      let rowAttrs: Record<string, string> = {}
+      if (Object.keys(rawAttrs).length > 0) {
+        try {
+          rowAttrs = normalizeUserAttributes(rawAttrs)
+        } catch {
+          errors.push('row ' + String(index + 2) + ': invalid attribute value')
+          continue
+        }
+      }
       const existing = await store.userByEmail(email)
       if (existing === undefined) {
         if (name === '') {
@@ -776,17 +833,29 @@ export async function createApp(options: AppOptions): Promise<App> {
         }
         const role: Role = rawRole === '' ? 'member' : rawRole as Role
         const departmentId = rawDept !== '' ? await store.departmentByPath(rawDept) : null
-        await store.createUser({ name, email, role, departmentId })
+        await store.createUser({ name, email, role, departmentId, ...Object.keys(rowAttrs).length > 0 && { attributes: rowAttrs } })
         created += 1
       } else {
         const patch: Parameters<Store['updateUser']>[1] = {}
         if (rawRole !== '' && rawRole !== existing.role) patch.role = rawRole as Role
-        // The directory owns name and department of the people it manages; the CSV can still set the role.
+        // The directory owns name and department of the people it manages; the CSV can still set the role and extended attributes.
         if (existing.source === null) {
           if (name !== '' && name !== existing.name) patch.name = name
           if (rawDept !== '') {
             const departmentId = await store.departmentByPath(rawDept)
             if (departmentId !== existing.department_id) patch.departmentId = departmentId
+          }
+        }
+        if (Object.keys(rowAttrs).length > 0) {
+          let merged: Record<string, string>
+          try {
+            merged = normalizeUserAttributes({ ...existing.attributes, ...rowAttrs })
+          } catch {
+            errors.push('row ' + String(index + 2) + ': invalid or too many attributes')
+            continue
+          }
+          if (Object.entries(rowAttrs).some(([k, v]) => existing.attributes[k] !== v)) {
+            patch.attributes = merged
           }
         }
         if (Object.keys(patch).length > 0) {
@@ -1026,7 +1095,21 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   function safeOidcSummary(cfg: OidcConfig | undefined, fromEnv: boolean) {
     if (cfg === undefined) return null
-    return { issuer: cfg.issuer, clientId: cfg.clientId, label: cfg.label, trustEmail: cfg.trustEmail, hasSecret: Boolean(cfg.clientSecret), fromEnv }
+    return {
+      issuer: cfg.issuer,
+      clientId: cfg.clientId,
+      label: cfg.label,
+      scopes: cfg.scopes,
+      trustEmail: cfg.trustEmail,
+      fetchUserInfo: cfg.fetchUserInfo !== false,
+      nameClaim: cfg.nameClaim ?? '',
+      emailClaim: cfg.emailClaim ?? '',
+      claimMappings: cfg.claimMappings ?? {},
+      captureExtraClaims: cfg.captureExtraClaims === true,
+      matchAttribute: cfg.matchAttribute ?? '',
+      hasSecret: Boolean(cfg.clientSecret),
+      fromEnv,
+    }
   }
 
   router.get('/admin/api/identity', async (ctx) => {
@@ -1139,15 +1222,40 @@ export async function createApp(options: AppOptions): Promise<App> {
     const clientSecretRaw = typeof body['clientSecret'] === 'string' ? body['clientSecret'].trim() : ''
     const clientSecret = clientSecretRaw !== '' ? clientSecretRaw : prev?.clientSecret
     const label = typeof body['label'] === 'string' && body['label'].trim() !== '' ? body['label'].trim().slice(0, 60) : 'Company SSO'
+    const rawScopes = typeof body['scopes'] === 'string' && body['scopes'].trim() !== '' ? body['scopes'].trim() : 'openid profile email'
+    const scopeTokens = rawScopes.split(/\s+/).filter(Boolean)
+    if (!scopeTokens.includes('openid')) scopeTokens.unshift('openid')
+    const scopes = [...new Set(scopeTokens)].join(' ')
+    const fetchUserInfo = body['fetchUserInfo'] === undefined ? true : body['fetchUserInfo'] === true
+    const nameClaim = typeof body['nameClaim'] === 'string' ? body['nameClaim'].trim() : ''
+    if (nameClaim !== '' && !CLAIM_PATH_RE.test(nameClaim)) throw new HttpError(400, 'invalid_oidc_claims', 'Invalid nameClaim')
+    const emailClaim = typeof body['emailClaim'] === 'string' ? body['emailClaim'].trim() : ''
+    if (emailClaim !== '' && !CLAIM_PATH_RE.test(emailClaim)) throw new HttpError(400, 'invalid_oidc_claims', 'Invalid emailClaim')
+    const claimMappings = body['claimMappings'] !== undefined ? parseClaimMappings(body['claimMappings']) : {}
+    const captureExtraClaims = body['captureExtraClaims'] === true
+    const matchAttribute = typeof body['matchAttribute'] === 'string' ? body['matchAttribute'].trim() : ''
+    if (matchAttribute !== '' && !ATTRIBUTE_KEY_RE.test(matchAttribute)) throw new HttpError(400, 'invalid_oidc_claims', 'Invalid matchAttribute')
     const nextOidc: OidcConfig = {
-      issuer, clientId, scopes: 'openid profile email', label, trustEmail: body['trustEmail'] === true,
+      issuer, clientId, scopes, label, trustEmail: body['trustEmail'] === true, fetchUserInfo,
+      ...nameClaim !== '' && { nameClaim },
+      ...emailClaim !== '' && { emailClaim },
+      ...Object.keys(claimMappings).length > 0 && { claimMappings },
+      ...captureExtraClaims && { captureExtraClaims: true },
+      ...matchAttribute !== '' && { matchAttribute },
       ...clientSecret !== undefined && clientSecret !== '' && { clientSecret },
     }
     await mutateIdentity(async () => {
       createIdentitySources({ ...config, directory: activeDirectoryConfig(), oidc: nextOidc }, fetchImpl)
       await commitIdentity({ ...storedIdentity, oidc: nextOidc })
     })
-    await store.audit({ actorType: 'admin', actorId: me.id, action: 'identity.oidc.saved', target: issuer })
+    await store.audit({
+      actorType: 'admin', actorId: me.id, action: 'identity.oidc.saved', target: issuer,
+      detail: {
+        scopes, fetchUserInfo, captureExtraClaims,
+        ...Object.keys(claimMappings).length > 0 && { mappedAttributes: Object.keys(claimMappings).sort() },
+        ...matchAttribute !== '' && { matchAttribute },
+      },
+    })
     sendJson(ctx.res, 200, { ok: true, oidc: safeOidcSummary(nextOidc, false) })
   })
   router.delete('/admin/api/identity/oidc', async (ctx) => {

@@ -12,8 +12,37 @@ import { compact, full, meter, percent, PERIOD_LABEL, quotaAmount, shareBar, shi
 import { quotaDialog, quotaTargetLabel, resetText, scopeName } from './page-quotas.js'
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+const ATTR_KEY_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/
 const roleBadge = (role) => badge(ROLE_LABEL[role] ?? role, 'plain')
 const statusBadge = (status) => (status === 'active' ? badge(t('在职'), 'ok') : badge(t('已停用'), 'bad'))
+
+function userMatchesText(user, q) {
+  if (q === '') return true
+  if (user.name.toLowerCase().includes(q) || (user.email ?? '').toLowerCase().includes(q)) return true
+  for (const [k, v] of Object.entries(user.attributes ?? {})) {
+    if (k.toLowerCase().includes(q) || String(v).toLowerCase().includes(q)) return true
+  }
+  return false
+}
+
+function attrsToText(attrs) {
+  return Object.entries(attrs ?? {}).map(([k, v]) => k + '=' + v).join('\n')
+}
+
+function textToAttrs(text) {
+  const out = {}
+  for (const raw of String(text ?? '').split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const idx = line.indexOf('=')
+    if (idx <= 0) return { error: t('每行格式须为 属性名=属性值，例如 employee_id=E10086') }
+    const key = line.slice(0, idx).trim()
+    const val = line.slice(idx + 1).trim()
+    if (!ATTR_KEY_RE.test(key)) return { error: tf('属性名「{key}」无效，须以字母开头（仅含字母、数字和 . _ -）', { key }) }
+    if (val !== '') out[key] = val
+  }
+  return { value: out }
+}
 
 function departmentPaths(departments) {
   return buildOrgTree(departments, []).deptPath
@@ -128,7 +157,7 @@ export async function renderList(ctx) {
       }
       let userMatch = false
       for (const user of activeTree.directUsersByDept.get(dep.id) ?? []) {
-        if (user.name.toLowerCase().includes(q) || (user.email ?? '').toLowerCase().includes(q)) {
+        if (userMatchesText(user, q)) {
           visibleUsers.add(user.id)
           userMatch = true
         }
@@ -144,7 +173,7 @@ export async function renderList(ctx) {
     for (const rootDep of activeTree.childrenByParent.get('') ?? []) visit(rootDep, [])
     let showUnassigned = false
     for (const user of activeTree.unassignedUsers) {
-      if (user.name.toLowerCase().includes(q) || (user.email ?? '').toLowerCase().includes(q)) {
+      if (userMatchesText(user, q)) {
         visibleUsers.add(user.id)
         showUnassigned = true
         expandForMatch.add(UNASSIGNED_NODE)
@@ -380,7 +409,7 @@ export async function renderList(ctx) {
     const rows = users.filter(user => {
       if (selectedNode.type === 'department' && (!user.department_id || !scopedDepts.has(user.department_id))) return false
       if (selectedNode.type === 'unassigned' && user.department_id && tree.deptById.has(user.department_id)) return false
-      return (text === '' || user.name.toLowerCase().includes(text) || (user.email ?? '').toLowerCase().includes(text))
+      return userMatchesText(user, text)
         && (filters.role === '' || user.role === filters.role)
         && (filters.status === '' || user.status === filters.status)
     })
@@ -423,7 +452,7 @@ export async function renderList(ctx) {
   const mainPane = h('div', { class: 'org-main' },
     contextHost,
     h('div', { class: 'toolbar' },
-      searchBox(t('按姓名或邮箱搜索'), value => { filters.text = value; drawMain() }),
+      searchBox(t('按姓名、邮箱或扩展属性搜索'), value => { filters.text = value; drawMain() }),
       select([['', t('全部角色')], ['member', t('成员')], ['admin', t('管理员')], ['auditor', t('审计员')]], '', value => { filters.role = value; drawMain() }, t('角色')),
       select([['active', t('在职')], ['disabled', t('已停用')], ['', t('全部状态')]], 'active', value => { filters.status = value; drawMain() }, t('状态')),
       h('span', { class: 'spacer' }), result),
@@ -482,9 +511,16 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
     role.disabled = true
     role.title = roleLockReason
   }
+  const initialAttrsText = attrsToText(person?.attributes)
+  const attrsError = h('div', { class: 'error', role: 'alert' })
+  const attrsInput = h('textarea', {
+    rows: 2, class: 'mono', value: initialAttrsText,
+    placeholder: 'employee_id=E10086',
+    oninput: () => setFieldError(attrsInput, attrsError, ''),
+  })
   return openDialog({
     title: person ? tf('编辑 {name}', { name: person.name }) : t('添加成员'),
-    isDirty: () => name.value !== (person?.name ?? '') || email.value !== (person?.email ?? '') || selectedDepartmentId !== initialDept || role.value !== (person?.role ?? 'member'),
+    isDirty: () => name.value !== (person?.name ?? '') || email.value !== (person?.email ?? '') || selectedDepartmentId !== initialDept || role.value !== (person?.role ?? 'member') || attrsInput.value !== initialAttrsText,
     build: (close) => {
       const save = button(person ? t('保存') : t('添加'), { kind: 'primary', onclick: () => busy(save, async () => {
         if (managed === null) {
@@ -493,11 +529,17 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
           if (setFieldError(email, emailError, !EMAIL_RE.test(email.value.trim()) ? t('请填写正确的邮箱地址，例如 name@example.com') : '')) firstInvalid ??= email
           if (firstInvalid) { firstInvalid.focus(); return }
         }
+        const parsedAttrs = textToAttrs(attrsInput.value)
+        if (parsedAttrs.error) {
+          setFieldError(attrsInput, attrsError, parsedAttrs.error)
+          attrsInput.focus()
+          return
+        }
         const trimmedEmail = email.value.trim().toLowerCase()
         const emailChanged = person !== undefined && managed === null && trimmedEmail !== (person.email ?? '').toLowerCase()
         const body = managed !== null
-          ? { role: role.value }
-          : { name: name.value.trim(), role: role.value, departmentId: selectedDepartmentId, ...(emailChanged ? { email: trimmedEmail } : {}) }
+          ? { role: role.value, attributes: parsedAttrs.value }
+          : { name: name.value.trim(), role: role.value, departmentId: selectedDepartmentId, attributes: parsedAttrs.value, ...(emailChanged ? { email: trimmedEmail } : {}) }
         if (person) await api('PATCH', '/admin/api/users/' + person.id, body)
         else await api('POST', '/admin/api/users', { ...body, email: email.value.trim() })
         toast(person ? (emailChanged ? t('已保存，该成员需使用新邮箱重新登录') : t('已保存')) : tf('已添加 {name}', { name: name.value.trim() }))
@@ -506,11 +548,12 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
       }) })
       return {
         body: [
-          managed !== null && callout('info', tf('姓名、邮箱与部门由{source}通讯录同步，此处仅可调整角色', { source: managed })),
+          managed !== null && callout('info', tf('姓名、邮箱与部门由{source}通讯录同步，此处仅可调整角色与扩展属性', { source: managed })),
           field(t('姓名'), name, null, nameError),
           field(t('邮箱'), email, managed !== null ? null : person ? t('修改邮箱后，该成员需使用新邮箱重新登录客户端与控制台') : t('需与企业登录邮箱一致'), emailError),
           field(t('部门'), departmentControl, t('决定适用的部门场景包')),
           field(t('角色'), role, roleLocked ? roleLockReason : t('管理员可编辑配置，审计员仅可查看')),
+          field(t('扩展属性（可选）'), attrsInput, t('每行一条，格式为 属性名=属性值（如 employee_id=E10086），可用于 OIDC 同步展示或 MCP 代理透传'), attrsError),
         ],
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }
@@ -558,6 +601,7 @@ function importDialog(ctx, users = [], deptPath = () => '') {
         role: user.role,
         department: deptPath(user.department_id) || '',
         source: user.source,
+        attributes: { ...(user.attributes ?? {}) },
       })
     }
   }
@@ -594,7 +638,8 @@ function importDialog(ctx, users = [], deptPath = () => '') {
       }
       const check = () => {
         const rows = parseCsv(text.value.replace(/^\uFEFF/, ''))
-        const header = (rows[0] ?? []).map(cell => cell.trim().toLowerCase())
+        const rawHeader = (rows[0] ?? []).map(cell => cell.trim())
+        const header = rawHeader.map(cell => cell.toLowerCase())
         const col = (name) => header.indexOf(name)
         if (rows.length === 0) { preview.replaceChildren(); run.disabled = true; run.textContent = t('导入'); pendingDemotions = []; return }
         if (col('name') < 0 || col('email') < 0) {
@@ -604,12 +649,39 @@ function importDialog(ctx, users = [], deptPath = () => '') {
           pendingDemotions = []
           return
         }
+        const attrCols = []
+        for (let i = 0; i < rawHeader.length; i += 1) {
+          const rawCol = rawHeader[i] ?? ''
+          const lowerCol = header[i] ?? ''
+          if (lowerCol.startsWith('attr:')) {
+            const key = rawCol.slice(5).trim()
+            if (!ATTR_KEY_RE.test(key)) {
+              preview.replaceChildren(callout('bad', tf('属性列名「{col}」无效，须以字母开头（仅含字母、数字和 . _ -）', { col: rawCol })))
+              run.disabled = true
+              run.textContent = t('导入')
+              pendingDemotions = []
+              return
+            }
+            attrCols.push({ key, index: i })
+          }
+        }
+        const empCol = col('employee_id')
+        if (empCol >= 0 && !attrCols.some(item => item.key === 'employee_id')) {
+          attrCols.push({ key: 'employee_id', index: empCol })
+        }
         const body = rows.slice(1)
-        const simulated = new Map(Array.from(existingMap.entries(), ([email, info]) => [email, { ...info }]))
+        const simulated = new Map(Array.from(existingMap.entries(), ([email, info]) => [email, { ...info, attributes: { ...info.attributes } }]))
         const badRows = []
         const addRows = []
         const updateRows = []
         const unchangedRows = []
+        const hasControlChar = (value) => {
+          for (let i = 0; i < value.length; i += 1) {
+            const code = value.charCodeAt(i)
+            if (code < 32 || code === 127) return true
+          }
+          return false
+        }
         for (const [index, row] of body.entries()) {
           const rowNum = index + 2
           const name = (row[col('name')] ?? '').trim()
@@ -617,10 +689,23 @@ function importDialog(ctx, users = [], deptPath = () => '') {
           const email = rawEmail.toLowerCase()
           const rawDept = col('department') >= 0 ? (row[col('department')] ?? '').trim() : ''
           const rawRole = col('role') >= 0 ? (row[col('role')] ?? '').trim().toLowerCase() : ''
+          const rowAttrs = {}
+          let badAttr = ''
+          for (const attrCol of attrCols) {
+            const val = (row[attrCol.index] ?? '').trim()
+            if (val === '') continue
+            if (val.length > 256 || hasControlChar(val)) {
+              badAttr = t('属性值无效')
+              break
+            }
+            rowAttrs[attrCol.key] = val
+          }
           let issue = ''
           if (!EMAIL_RE.test(email)) issue = t('邮箱无效')
           else if (rawRole !== '' && !['member', 'admin', 'auditor'].includes(rawRole)) issue = t('角色无效')
+          else if (badAttr !== '') issue = badAttr
           else if (!simulated.has(email) && name === '') issue = t('缺少姓名')
+          else if (!simulated.has(email) && Object.keys(rowAttrs).length > 32) issue = t('扩展属性超过 32 项上限')
           if (issue !== '') {
             badRows.push({ rowNum, name, email: rawEmail, department: rawDept, role: rawRole, issue })
             continue
@@ -628,8 +713,12 @@ function importDialog(ctx, users = [], deptPath = () => '') {
           const existing = simulated.get(email)
           if (existing === undefined) {
             const role = rawRole || 'member'
-            simulated.set(email, { name, role, department: rawDept, source: null })
+            simulated.set(email, { name, role, department: rawDept, source: null, attributes: { ...rowAttrs } })
             addRows.push({ rowNum, name, email: rawEmail, department: rawDept, role })
+            continue
+          }
+          if (Object.keys(rowAttrs).length > 0 && Object.keys({ ...existing.attributes, ...rowAttrs }).length > 32) {
+            badRows.push({ rowNum, name: name || existing.name, email: rawEmail, department: rawDept, role: rawRole, issue: t('扩展属性超过 32 项上限') })
             continue
           }
           const changes = []
@@ -648,6 +737,12 @@ function importDialog(ctx, users = [], deptPath = () => '') {
             if (existing.role === 'admin' && rawRole !== 'admin') demotesAdmin = true
             changes.push(tf('角色：{from} → {to}', { from: ROLE_LABEL[existing.role] ?? existing.role, to: ROLE_LABEL[rawRole] ?? rawRole }))
             existing.role = rawRole
+          }
+          for (const [k, v] of Object.entries(rowAttrs)) {
+            if (existing.attributes[k] !== v) {
+              changes.push(tf('{key}：{from} → {to}', { key: k, from: existing.attributes[k] || '—', to: v }))
+              existing.attributes[k] = v
+            }
           }
           if (changes.length > 0) {
             updateRows.push({ rowNum, name: existing.name, email: rawEmail, changes, demotesAdmin })
@@ -711,7 +806,7 @@ function importDialog(ctx, users = [], deptPath = () => '') {
       file.addEventListener('change', async () => { text.value = await file.files[0].text(); check() })
       return {
         body: [
-          h('p', { class: 'muted' }, t('首行需为列名（name、email、department、role）。部门支持用「/」表示多级并自动创建；已有成员仅更新非空字段，留空保持不变，新成员默认角色为 member')),
+          h('p', { class: 'muted' }, t('首行需为列名（name、email、department、role，可选 employee_id 或 attr:键名）。部门支持用「/」表示多级并自动创建；已有成员仅更新非空字段，留空保持不变，新成员默认角色为 member')),
           h('div', { class: 'inline-add' },
             button(t('选择 CSV 文件'), { iconName: 'upload', onclick: () => file.click() }),
             button(t('下载 CSV 模板'), { kind: 'ghost', iconName: 'download', onclick: downloadTemplate }),
@@ -790,7 +885,8 @@ export async function renderDetail(ctx, id, tab = 'config') {
               : h('span', { class: 'faint' }, t('未分配部门'))),
           h('span', { class: 'member-hero-meta-item' },
             icon('user'),
-            person.email ? person.email : h('span', { class: 'faint' }, t('未设置邮箱'))))),
+            person.email ? person.email : h('span', { class: 'faint' }, t('未设置邮箱'))),
+          ...Object.entries(person.attributes ?? {}).map(([k, v]) => h('span', { class: 'member-hero-meta-item mono', title: k + '=' + v }, k + ': ' + v)))),
       writable && h('div', { class: 'member-hero-actions' },
         button(t('编辑'), { iconName: 'edit', onclick: () => memberDialog(ctx, departments, path, person, '', { isLastActiveAdmin }) }),
         person.status === 'active'

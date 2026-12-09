@@ -156,8 +156,25 @@ export function createAuth(store: Store, config: ServerConfig, initialConnectors
       await store.audit({ actorType: 'system', action: 'login.email_unverified', detail: { provider, email: identity.email } })
     }
     if (person === undefined && email !== undefined) person = await store.userByEmail(email)
+    if (person === undefined && identity.matchAttribute !== undefined) {
+      const matchValue = identity.attributes?.[identity.matchAttribute]
+      if (matchValue !== undefined && matchValue !== '') {
+        const matched = await store.userByAttribute(identity.matchAttribute, matchValue)
+        if (matched.ambiguous) {
+          await store.audit({ actorType: 'system', action: 'login.refused', detail: { provider, reason: 'ambiguous_attribute', attribute: identity.matchAttribute } })
+          throw new HttpError(403, 'ambiguous_identity', 'Multiple organisation members match this sign-in attribute. Ask your IT administrator.')
+        }
+        if (matched.match !== undefined) {
+          if (await store.hasIdentity(matched.match.id, provider)) {
+            await store.audit({ actorType: 'system', action: 'login.refused', detail: { provider, reason: 'attribute_already_linked', attribute: identity.matchAttribute } })
+            throw new HttpError(403, 'identity_conflict', 'This member is already linked to another sign-in account. Ask your IT administrator.')
+          }
+          person = matched.match
+        }
+      }
+    }
     if (person === undefined && config.autoProvision) {
-      person = await store.createUser({ name, email: email ?? null })
+      person = await store.createUser({ name, email: email ?? null, ...identity.attributes !== undefined && { attributes: identity.attributes } })
       await store.audit({ actorType: 'system', action: 'user.provisioned', target: person.id, detail: { provider } })
     }
     if (person === undefined) {
@@ -166,6 +183,13 @@ export function createAuth(store: Store, config: ServerConfig, initialConnectors
     }
     if (person.status !== 'active') throw new HttpError(403, 'user_disabled', 'Your DSH Desktop Pro access is disabled.')
     await store.linkIdentity(person.id, provider, subject)
+    if (identity.attributes !== undefined || (identity.managedAttributeKeys?.length ?? 0) > 0) {
+      const changedKeys = await store.syncUserAttributes(person.id, identity.attributes ?? {}, identity.managedAttributeKeys)
+      if (changedKeys.length > 0) {
+        await store.audit({ actorType: 'system', action: 'user.attributes_synced', target: person.id, detail: { provider, keys: changedKeys } })
+        person = (await store.user(person.id)) ?? person
+      }
+    }
     return person
   }
 

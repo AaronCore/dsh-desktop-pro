@@ -124,6 +124,7 @@ docker compose up -d
 - **公司 SSO**：任意 OpenID Connect 提供方都可以，比如 Azure AD / Entra ID、Okta、Keycloak、Authing。在 IdP 里登记回调地址 `<DSH_PUBLIC_URL>/v1/auth/oidc/callback`，再填写 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`。
   - Issuer 必须使用 `https://`，且不能带凭据、查询参数或 fragment；`http://` 只允许指向 `localhost`、`127.0.0.0/8` 或 `::1` 的本机开发 IdP。
   - 成员第一次登录时靠邮箱认人，**只认 IdP 标明已验证（`email_verified`）的邮箱**；之后靠 IdP 的用户 ID 认人。有些 IdP（例如部分 Entra ID 配置）不发送 `email_verified`，如果你的 IdP 里邮箱只能由管理员设置，可以设 `OIDC_TRUST_EMAIL=1`；否则任何能在 IdP 注册账号的人都可能冒用成员的邮箱。
+  - **工号与扩展属性采集**：支持自定义 `OIDC_SCOPES`（控制台可配），默认在登录时自动请求 `userinfo_endpoint` 与 `id_token` 合并；可通过 `OIDC_CLAIM_MAPPINGS`（如 `employee_id=employeeNumber`）显式映射，或开启「自动收录所有自定义声明」（`OIDC_CAPTURE_EXTRA_CLAIMS=1`）自动接收所有非保留标量字段。也支持可选的首次登录属性匹配（`OIDC_MATCH_ATTRIBUTE=employee_id`）。采集到的属性可在「MCP 库 → 服务端代理」中配置为请求头（如 `X-Employee-Id: {{user.attr.employee_id}}`），由服务端按当前调用人实时注入并覆盖客户端自带同名头，安全串接企业底层数据底座。
 - **试用**：`DSH_DEV_LOGIN=1` 会提供一个只填邮箱的登录页，**只能在内网试用时开**。
 
 正式使用时请在前面加一层 HTTPS 反向代理。

@@ -4,6 +4,7 @@
  * @module @dsh-desktop-pro/server/config
  */
 
+import { ATTRIBUTE_KEY_RE, CLAIM_PATH_RE, parseClaimMappings } from './attributes.ts'
 import type { DingTalkConfig } from './identity/dingtalk.ts'
 import type { FeishuConfig } from './identity/feishu.ts'
 import type { DirectorySyncConfig } from './identity/sync.ts'
@@ -44,6 +45,18 @@ export interface OidcConfig {
    * administrators set addresses.
    */
   trustEmail: boolean
+  /** Fetch `userinfo_endpoint` (when advertised) and merge claims into ID token claims. Defaults to true. */
+  fetchUserInfo?: boolean
+  /** Custom claim path for display name (defaults to `name`). */
+  nameClaim?: string
+  /** Custom claim path for e-mail address (defaults to `email`). */
+  emailClaim?: string
+  /** Explicit `localAttribute -> oidcClaimPath` mapping (dot paths supported). */
+  claimMappings?: Record<string, string>
+  /** Capture all non-reserved scalar OIDC claims into `user.attributes`. */
+  captureExtraClaims?: boolean
+  /** Optional `user.attributes` key (e.g. `employee_id`) used to match unlinked accounts on first OIDC login. */
+  matchAttribute?: string
 }
 
 /**
@@ -175,12 +188,31 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   if (directory !== undefined) config.directory = directory
   if (env['DSH_BOOTSTRAP_TOKEN'] !== undefined && env['DSH_BOOTSTRAP_TOKEN'] !== '') config.bootstrapToken = env['DSH_BOOTSTRAP_TOKEN']
   if (env['OIDC_ISSUER'] !== undefined && env['OIDC_ISSUER'] !== '') {
+    const rawScopes = env['OIDC_SCOPES']?.trim() || 'openid profile email'
+    const scopeTokens = rawScopes.split(/\s+/).filter(Boolean)
+    if (!scopeTokens.includes('openid')) scopeTokens.unshift('openid')
+    const fetchUserInfoRaw = env['OIDC_FETCH_USERINFO']?.trim().toLowerCase()
+    const fetchUserInfo = fetchUserInfoRaw !== '0' && fetchUserInfoRaw !== 'false' && fetchUserInfoRaw !== 'no'
+    const nameClaim = env['OIDC_NAME_CLAIM']?.trim() || undefined
+    if (nameClaim !== undefined && !CLAIM_PATH_RE.test(nameClaim)) throw new Error('OIDC_NAME_CLAIM is invalid')
+    const emailClaim = env['OIDC_EMAIL_CLAIM']?.trim() || undefined
+    if (emailClaim !== undefined && !CLAIM_PATH_RE.test(emailClaim)) throw new Error('OIDC_EMAIL_CLAIM is invalid')
+    const rawMappings = env['OIDC_CLAIM_MAPPINGS']?.trim()
+    const claimMappings = rawMappings !== undefined && rawMappings !== '' ? parseClaimMappings(rawMappings) : undefined
+    const matchAttribute = env['OIDC_MATCH_ATTRIBUTE']?.trim() || undefined
+    if (matchAttribute !== undefined && !ATTRIBUTE_KEY_RE.test(matchAttribute)) throw new Error('OIDC_MATCH_ATTRIBUTE is invalid')
     config.oidc = {
       issuer: env['OIDC_ISSUER'],
       clientId: required(env, 'OIDC_CLIENT_ID'),
-      scopes: env['OIDC_SCOPES'] ?? 'openid profile email',
+      scopes: [...new Set(scopeTokens)].join(' '),
       label: env['OIDC_LABEL'] ?? 'SSO',
       trustEmail: flag(env['OIDC_TRUST_EMAIL']),
+      fetchUserInfo,
+      ...nameClaim !== undefined && { nameClaim },
+      ...emailClaim !== undefined && { emailClaim },
+      ...claimMappings !== undefined && Object.keys(claimMappings).length > 0 && { claimMappings },
+      ...flag(env['OIDC_CAPTURE_EXTRA_CLAIMS']) && { captureExtraClaims: true },
+      ...matchAttribute !== undefined && { matchAttribute },
       ...env['OIDC_CLIENT_SECRET'] !== undefined && { clientSecret: env['OIDC_CLIENT_SECRET'] },
     }
   }

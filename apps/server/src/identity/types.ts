@@ -20,6 +20,12 @@ export interface SignedInIdentity {
    * is matched by subject alone — never by e-mail, never provisioned.
    */
   directoryBound: boolean
+  /** Extended attributes extracted at sign-in (e.g. `employee_id`). */
+  attributes?: Record<string, string>
+  /** Attribute keys exclusively managed by the sign-in claim mapping (cleared when absent). */
+  managedAttributeKeys?: string[]
+  /** Attribute key to match an unlinked existing member on first sign-in. */
+  matchAttribute?: string
 }
 
 export interface AuthorizeInput {

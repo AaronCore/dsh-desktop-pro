@@ -9,6 +9,7 @@
 
 import { generateOrganizationKey, validateProfileSpec, validateSafeLogoSvg, type EnterpriseBranding, type ProfileSpec, type PublicKeyRecord } from '@dsh-desktop-pro/protocol'
 import { appendAudit, appendAuditInTransaction, type AuditInput } from './audit.ts'
+import { MAX_USER_ATTRIBUTES, normalizeUserAttributes, parseStoredAttributes } from './attributes.ts'
 import { newId, type Sealer } from './crypto.ts'
 import { retryTransaction, type Db, type Param } from './db.ts'
 import { HttpError } from './http.ts'
@@ -28,11 +29,21 @@ export interface User {
   source: string | null
   /** Who disabled this person; only someone the sync disabled comes back with the directory. */
   disabled_by: 'admin' | 'sync' | null
+  /** Extended user attributes (e.g. employee_id from OIDC claims or admin CSV/edit). */
+  attributes: Record<string, string>
+}
+
+interface UserRow extends Omit<User, 'attributes'> {
+  attributes: string | null
+}
+
+function toUser(row: UserRow): User {
+  return { ...row, attributes: parseStoredAttributes(row.attributes) }
 }
 
 export interface Department { id: string; parent_id: string | null; name: string; external_id: string | null; source: string | null }
 
-const USER_COLUMNS = 'id, name, email, role, status, department_id, source, disabled_by'
+const USER_COLUMNS = 'id, name, email, role, status, department_id, source, disabled_by, attributes'
 
 export interface TenantRecord {
   id: string
@@ -175,7 +186,7 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   // ---- people and departments ----
 
   async function users(): Promise<User[]> {
-    return db.all<User>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 ORDER BY name', [tenantId])
+    return (await db.all<UserRow>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 ORDER BY name', [tenantId])).map(toUser)
   }
 
   async function recoverAdmin(id: string): Promise<void> {
@@ -189,16 +200,37 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
   }
 
   async function user(id: string): Promise<User | undefined> {
-    return db.get<User>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+    const row = await db.get<UserRow>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+    return row === undefined ? undefined : toUser(row)
   }
 
   async function userByEmail(email: string): Promise<User | undefined> {
-    return db.get<User>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 AND email = $2', [tenantId, email.toLowerCase()])
+    const row = await db.get<UserRow>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 AND email = $2', [tenantId, email.toLowerCase()])
+    return row === undefined ? undefined : toUser(row)
   }
 
   async function userByIdentity(provider: string, subject: string): Promise<User | undefined> {
     const link = await db.get<{ user_id: string }>('SELECT user_id FROM external_identities WHERE tenant_id = $1 AND provider = $2 AND subject = $3', [tenantId, provider, subject])
     return link === undefined ? undefined : user(link.user_id)
+  }
+
+  async function userByAttribute(key: string, value: string): Promise<{ match?: User; ambiguous: boolean }> {
+    const matches = (await users()).filter(entry => Object.hasOwn(entry.attributes, key) && entry.attributes[key] === value)
+    if (matches.length === 0) return { ambiguous: false }
+    if (matches.length > 1) return { ambiguous: true }
+    return { match: matches[0], ambiguous: false }
+  }
+
+  async function hasIdentity(userId: string, provider: string): Promise<boolean> {
+    return (await db.get('SELECT 1 AS ok FROM external_identities WHERE tenant_id = $1 AND user_id = $2 AND provider = $3 LIMIT 1', [tenantId, userId, provider])) !== undefined
+  }
+
+  async function attributeKeys(): Promise<string[]> {
+    const keys = new Set<string>()
+    for (const entry of await users()) {
+      for (const key of Object.keys(entry.attributes)) keys.add(key)
+    }
+    return [...keys].sort()
   }
 
   async function linkIdentity(userId: string, provider: string, subject: string): Promise<void> {
@@ -208,23 +240,26 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     }
   }
 
-  async function createUser(input: { name: string; email?: string | null; role?: Role; departmentId?: string | null }): Promise<User> {
+  async function createUser(input: { name: string; email?: string | null; role?: Role; departmentId?: string | null; attributes?: Record<string, string> }): Promise<User> {
     const id = newId('usr')
     const now = Date.now()
-    await db.run('INSERT INTO users (id, tenant_id, name, email, role, status, department_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
-      [id, tenantId, input.name, input.email?.toLowerCase() ?? null, input.role ?? 'member', 'active', input.departmentId ?? null, now, now])
+    const attributes = input.attributes === undefined ? {} : normalizeUserAttributes(input.attributes)
+    await db.run('INSERT INTO users (id, tenant_id, name, email, role, status, department_id, attributes, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+      [id, tenantId, input.name, input.email?.toLowerCase() ?? null, input.role ?? 'member', 'active', input.departmentId ?? null, JSON.stringify(attributes), now, now])
     await bumpRevision()
     return (await user(id)) as User
   }
 
   /**
    * An administrator's change. For someone an upstream directory manages, the
-   * directory owns the name, email and department; role and status stay here.
+   * directory owns the name, email and department; role, status and extended
+   * attributes stay editable here.
    */
-  async function updateUser(id: string, patch: { role?: Role; status?: 'active' | 'disabled'; departmentId?: string | null; name?: string; email?: string }): Promise<User> {
+  async function updateUser(id: string, patch: { role?: Role; status?: 'active' | 'disabled'; departmentId?: string | null; name?: string; email?: string; attributes?: Record<string, string> }): Promise<User> {
     await db.transaction(async (tx) => {
-      const current = await tx.get<User>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 AND id = $2', [tenantId, id])
-      if (current === undefined) throw new HttpError(404, 'user_not_found')
+      const row = await tx.get<UserRow>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+      if (row === undefined) throw new HttpError(404, 'user_not_found')
+      const current = toUser(row)
       const nextEmail = patch.email?.trim().toLowerCase()
       if (current.source !== null && (
         (patch.name !== undefined && patch.name !== current.name)
@@ -239,14 +274,58 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
         // Evaluation sign-in binds provider 'dev' using the email address as subject.
         await tx.run("DELETE FROM external_identities WHERE tenant_id = $1 AND user_id = $2 AND provider = 'dev'", [tenantId, id])
       }
+      const nextAttributes = patch.attributes === undefined ? current.attributes : normalizeUserAttributes(patch.attributes)
       const disabledBy: User['disabled_by'] = patch.status === undefined ? current.disabled_by : patch.status === 'disabled' ? 'admin' : null
-      await tx.run('UPDATE users SET name = $1, email = $2, role = $3, status = $4, department_id = $5, disabled_by = $6, updated_at = $7 WHERE tenant_id = $8 AND id = $9', [
+      await tx.run('UPDATE users SET name = $1, email = $2, role = $3, status = $4, department_id = $5, disabled_by = $6, attributes = $7, updated_at = $8 WHERE tenant_id = $9 AND id = $10', [
         patch.name ?? current.name, nextEmail ?? current.email, patch.role ?? current.role, patch.status ?? current.status,
-        patch.departmentId === undefined ? current.department_id : patch.departmentId, disabledBy, Date.now(), tenantId, id,
+        patch.departmentId === undefined ? current.department_id : patch.departmentId, disabledBy, JSON.stringify(nextAttributes), Date.now(), tenantId, id,
       ])
     })
     await bumpRevision()
     return (await user(id)) as User
+  }
+
+  /**
+   * Refresh identity-synced attributes on sign-in without bumping desired-state
+   * revision (attributes are consumed server-side, e.g. by the MCP proxy).
+   */
+  async function syncUserAttributes(userId: string, incoming: Record<string, string>, managedKeys: readonly string[] = []): Promise<string[]> {
+    const normalizedIncoming = normalizeUserAttributes(incoming)
+    let changedKeys: string[] = []
+    await retryTransaction(db, async (tx) => {
+      changedKeys = []
+      const row = await tx.get<{ attributes: string | null }>('SELECT attributes FROM users WHERE tenant_id = $1 AND id = $2', [tenantId, userId])
+      if (row === undefined) return
+      const current = parseStoredAttributes(row.attributes)
+      const managed = new Set(managedKeys)
+      const mergedEntries: Array<[string, string]> = []
+      const seen = new Set<string>()
+      const pushEntry = (key: string, value: string): void => {
+        if (seen.has(key) || mergedEntries.length >= MAX_USER_ATTRIBUTES) return
+        seen.add(key)
+        mergedEntries.push([key, value])
+      }
+      // Priority 1: explicit claim-mapped (managed) keys present in incoming.
+      for (const [key, value] of Object.entries(normalizedIncoming)) {
+        if (managed.has(key)) pushEntry(key, value)
+      }
+      // Priority 2: existing non-managed (e.g. admin-set) attributes, updated if incoming carries them.
+      for (const [key, value] of Object.entries(current)) {
+        if (managed.has(key)) continue
+        pushEntry(key, Object.hasOwn(normalizedIncoming, key) ? (normalizedIncoming[key] as string) : value)
+      }
+      // Priority 3: remaining newly captured incoming keys up to MAX_USER_ATTRIBUTES.
+      for (const [key, value] of Object.entries(normalizedIncoming)) {
+        pushEntry(key, value)
+      }
+      const next = Object.fromEntries(mergedEntries)
+      const allKeys = new Set([...Object.keys(current), ...Object.keys(next)])
+      const diff = [...allKeys].filter(key => current[key] !== next[key]).sort()
+      if (diff.length === 0) return
+      changedKeys = diff
+      await tx.run('UPDATE users SET attributes = $1, updated_at = $2 WHERE tenant_id = $3 AND id = $4', [JSON.stringify(next), Date.now(), tenantId, userId])
+    })
+    return changedKeys
   }
 
   async function departments(): Promise<Department[]> {
@@ -287,6 +366,23 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
       current = all.get(current)?.parent_id ?? null
     }
     return chain
+  }
+
+  /** Human-readable `/` separated department path for `departmentId`, or `null`. */
+  async function departmentPath(departmentId: string | null): Promise<string | null> {
+    if (departmentId === null) return null
+    const all = new Map((await departments()).map(dep => [dep.id, dep]))
+    const names: string[] = []
+    const visited = new Set<string>()
+    let current: string | null = departmentId
+    while (current !== null && !visited.has(current)) {
+      const dep = all.get(current)
+      if (dep === undefined) break
+      visited.add(current)
+      names.unshift(dep.name)
+      current = dep.parent_id
+    }
+    return names.length > 0 ? names.join('/') : null
   }
 
   // ---- profiles ----
@@ -510,8 +606,8 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   return {
     db, tenantId, audit, bumpRevision, ensureTenant, updateTenant, updateTenantName, tenant, signingKey, publicKeys,
-    users, user, userByEmail, userByIdentity, linkIdentity, createUser, updateUser, recoverAdmin,
-    departments, createDepartment, departmentByPath,
+    users, user, userByEmail, userByIdentity, userByAttribute, hasIdentity, attributeKeys, linkIdentity, createUser, updateUser, syncUserAttributes, recoverAdmin,
+    departments, createDepartment, departmentByPath, departmentPath,
     profiles, profile, profileVersions, createProfile, updateProfile, archiveProfile, restoreProfile, bindings, bind, unbind, replaceBindings, profilesFor,
   }
 }

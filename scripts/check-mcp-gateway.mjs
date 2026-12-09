@@ -420,10 +420,66 @@ try {
   assert.equal((await admin('DELETE', '/admin/api/mcps/docs-mcp')).status, 200)
   assert.equal((await admin('GET', '/admin/api/quotas')).body.some(item => item.quota.targetType === 'mcp' && item.quota.targetId === 'docs-mcp'), false)
 
+  // Identity header forwarding on proxied MCPs: server-injected, spoof-proof, non-ASCII safe, and required check.
+  const nonProxiedIdentity = await admin('PUT', '/admin/api/mcps/direct-id-bad', {
+    title: 'Bad Direct', distribution: 'everyone', proxy: false,
+    identityHeaders: [{ header: 'X-Employee-Id', value: '{{user.attr.employee_id}}' }],
+    config: { transport: 'streamable-http', url: upstreamMcpBase + '/direct', enabled: true },
+  })
+  assert.equal(nonProxiedIdentity.status, 400)
+  assert.equal(nonProxiedIdentity.body.error, 'mcp_identity_headers_require_proxy')
+
+  const hrMcp = await admin('PUT', '/admin/api/mcps/hr-data', {
+    title: 'HR Data', distribution: 'everyone', proxy: true,
+    identityHeaders: [
+      { header: 'X-Employee-Id', value: '{{user.attr.employee_id}}', required: true },
+      { header: 'X-User-Email', value: '{{user.email}}' },
+      { header: 'X-User-Name', value: '{{user.name}}' },
+      { header: 'X-Department', value: '{{user.department}}' },
+      { header: 'X-Optional-CostCenter', value: '{{user.attr.cost_center}}' },
+    ],
+    config: {
+      transport: 'streamable-http',
+      url: upstreamMcpBase + '/hr',
+      headers: { Authorization: 'Bearer hr-secret' },
+      enabled: true,
+    },
+  })
+  assert.equal(hrMcp.status, 200)
+  assert.equal(hrMcp.body.config.headers.Authorization, '••••••')
+  assert.equal(hrMcp.body.identityHeaders.length, 5)
+
+  await admin('PATCH', '/admin/api/users/' + alice.id, { name: '张伟', attributes: { employee_id: 'E10086' } })
+  const spoofAttempt = await mcpPost(key, 'hr-data', { jsonrpc: '2.0', id: 50, method: 'tools/list' }, { 'X-Employee-Id': 'E-SPOOFED', 'X-Optional-CostCenter': 'SPOOF' })
+  assert.equal(spoofAttempt.status, 200)
+  const seenPost = mcpSeen.at(-1)
+  assert.equal(seenPost.headers['x-employee-id'], 'E10086', 'server injects real employee_id and overwrites client spoofed header')
+  assert.equal(seenPost.headers['x-user-email'], 'alice@acme.example')
+  assert.equal(seenPost.headers['x-user-name'], encodeURIComponent('张伟'), 'non-ASCII header value is URI-encoded safely')
+  assert.equal(seenPost.headers['x-department'], 'Engineering/Search')
+  assert.equal(seenPost.headers['x-optional-costcenter'], undefined, 'optional missing attribute is omitted and client header is stripped')
+
+  const hrGet = await fetch(base + '/mcp/hr-data', { method: 'GET', headers: { authorization: 'Bearer ' + key, accept: 'text/event-stream', 'X-Employee-Id': 'E-SPOOFED' } })
+  assert.equal(hrGet.status, 200)
+  await hrGet.text()
+  assert.equal(mcpSeen.at(-1).headers['x-employee-id'], 'E10086')
+
+  const hrDel = await fetch(base + '/mcp/hr-data', { method: 'DELETE', headers: { authorization: 'Bearer ' + key, 'X-Employee-Id': 'E-SPOOFED' } })
+  assert.equal(hrDel.status, 204)
+  assert.equal(mcpSeen.at(-1).headers['x-employee-id'], 'E10086')
+
   // Device revocation & user disable immediately reject MCP proxy calls.
   const bobSession = new ServerSession({ enrollment, home: join(work, 'bob'), secrets: PLAIN_CODEC, openBrowser: browserFor('bob@acme.example'), clientVersion: '1.0.0', signInTimeoutMs: 3000 })
   await bobSession.signIn()
   const bobKey = (await bobSession.fetchDesiredState()).credentials.DSH_ORG_GATEWAY_KEY
+
+  const bobMissingAttr = await mcpPost(bobKey, 'hr-data', { jsonrpc: '2.0', id: 51, method: 'tools/call', params: { name: 'web_search', arguments: { q: 'salary' } } })
+  assert.equal(bobMissingAttr.status, 403)
+  assert.equal((await bobMissingAttr.json()).error.data.type, 'identity_attribute_missing')
+  const refusedRow = (await admin('GET', '/admin/api/usage/mcp/requests?limit=10')).body.find(row => row.user_id === bob.id && row.mcp_id === 'hr-data')
+  assert.equal(refusedRow?.status, 'refused')
+  assert.equal(refusedRow?.error, 'identity_attribute_missing')
+  console.log('✓ MCP proxy identity header forwarding injects attributes, blocks spoofing, and enforces required fields')
   assert.equal((await mcpPost(bobKey, 'web-search', { jsonrpc: '2.0', id: 30, method: 'tools/list' })).status, 200)
   await admin('POST', '/admin/api/devices/' + aliceSession.deviceId() + '/revoke')
   assert.equal((await mcpPost(key, 'web-search', { jsonrpc: '2.0', id: 31, method: 'tools/list' })).status, 401)

@@ -83,7 +83,7 @@ docker compose up -d
 
 Set at least `DSH_PUBLIC_URL`, `DSH_SERVER_SECRET` (32+ random characters; it encrypts stored keys — back it up), `POSTGRES_PASSWORD`, and a sign-in method: OpenID Connect (`OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`; register `<DSH_PUBLIC_URL>/v1/auth/oidc/callback`), or `DSH_DEV_LOGIN=1` for an internal trial only. Put an HTTPS reverse proxy in front for real use.
 
-A member is first recognised by e-mail, **only when the provider marks it verified** (`email_verified`), and by the provider's subject after that. For a provider that never sends `email_verified` and lets only its administrators set addresses, set `OIDC_TRUST_EMAIL=1`; otherwise anyone able to register at the provider could claim a member's address.
+A member is first recognised by e-mail, **only when the provider marks it verified** (`email_verified`), and by the provider's subject after that. For a provider that never sends `email_verified` and lets only its administrators set addresses, set `OIDC_TRUST_EMAIL=1`; otherwise anyone able to register at the provider could claim a member's address. To collect employee IDs or other custom claims from `id_token` and `userinfo_endpoint`, configure `OIDC_SCOPES`, `OIDC_CLAIM_MAPPINGS` (e.g. `employee_id=employeeNumber`), `OIDC_CAPTURE_EXTRA_CLAIMS=1`, or optional `OIDC_MATCH_ATTRIBUTE` (either in `.env` or in the console). Proxied Streamable HTTP MCP servers (`proxy: true`) can forward these attributes as server-injected, tamper-proof HTTP headers (such as `X-Employee-Id: {{user.attr.employee_id}}`) to downstream internal systems.
 
 Deployments run on **PostgreSQL**. SQLite is for single-machine trials and demos, with no upgrade or backup promises:
 

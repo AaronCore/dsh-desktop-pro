@@ -308,6 +308,10 @@ export function imConfigDialog(ctx, kind, info) {
   })
 }
 
+function claimMappingsToText(mappings) {
+  return Object.entries(mappings ?? {}).map(([k, v]) => (k === v ? k : k + '=' + v)).join('\n')
+}
+
 export function oidcConfigDialog(ctx, info) {
   const current = info?.configured?.oidc ?? null
   const callbackUrl = info?.callbacks?.oidc ?? (location.origin + '/v1/auth/oidc/callback')
@@ -316,8 +320,23 @@ export function oidcConfigDialog(ctx, info) {
     clientId: current?.clientId ?? '',
     clientSecret: '',
     label: current?.label ?? t('企业 SSO'),
+    scopes: current?.scopes ?? 'openid profile email',
     trustEmail: current?.trustEmail === true,
+    fetchUserInfo: current?.fetchUserInfo !== false,
+    captureExtraClaims: current?.captureExtraClaims === true,
+    claimMappingsText: claimMappingsToText(current?.claimMappings),
+    matchAttribute: current?.matchAttribute ?? '',
+    nameClaim: current?.nameClaim ?? '',
+    emailClaim: current?.emailClaim ?? '',
   }
+  const hasAdvanced = current !== null && (
+    current.captureExtraClaims === true
+    || current.fetchUserInfo === false
+    || Object.keys(current.claimMappings ?? {}).length > 0
+    || Boolean(current.matchAttribute)
+    || Boolean(current.nameClaim)
+    || Boolean(current.emailClaim)
+  )
   const pristine = JSON.stringify(draft)
 
   return openDialog({
@@ -334,11 +353,27 @@ export function oidcConfigDialog(ctx, info) {
         if (setFieldError(issuerInput, issuerError, !/^https?:\/\/[^\s#?]+$/i.test(draft.issuer.trim()) ? t('请填写正确的 Issuer 地址（生产环境须使用 https://）') : '')) firstInvalid ??= issuerInput
         if (setFieldError(clientIdInput, clientIdError, draft.clientId.trim() === '' ? t('请填写 Client ID') : '')) firstInvalid ??= clientIdInput
         if (firstInvalid) { firstInvalid.focus(); return }
-        await api('PUT', '/admin/api/identity/oidc', { ...draft, issuer: draft.issuer.trim(), clientId: draft.clientId.trim() })
+        await api('PUT', '/admin/api/identity/oidc', {
+          issuer: draft.issuer.trim(),
+          clientId: draft.clientId.trim(),
+          clientSecret: draft.clientSecret,
+          label: draft.label,
+          scopes: draft.scopes.trim() || 'openid profile email',
+          trustEmail: draft.trustEmail,
+          fetchUserInfo: draft.fetchUserInfo,
+          captureExtraClaims: draft.captureExtraClaims,
+          claimMappings: draft.claimMappingsText,
+          matchAttribute: draft.matchAttribute.trim(),
+          nameClaim: draft.nameClaim.trim(),
+          emailClaim: draft.emailClaim.trim(),
+        })
         toast(t('已保存 OIDC 登录配置'))
         close(true)
         ctx.refresh()
       }) })
+      const checkBox = (checked, title, desc, onchange) => h('label', { class: 'check' + (checked ? ' on' : '') },
+        h('input', { type: 'checkbox', checked, onchange: (e) => { onchange(e.target.checked); e.target.closest('.check').classList.toggle('on', e.target.checked) } }),
+        h('div', {}, h('div', { class: 'check-title' }, title), h('div', { class: 'check-desc' }, desc)))
       return {
         body: [
           h('div', { class: 'field' },
@@ -350,9 +385,25 @@ export function oidcConfigDialog(ctx, info) {
           h('div', { class: 'field-row' },
             field('Client ID', clientIdInput, null, clientIdError),
             field('Client Secret', h('input', { type: 'password', autocomplete: 'off', placeholder: current?.hasSecret ? t('已加密保存，留空则不修改') : t('可选（公开客户端可留空）'), oninput: (e) => { draft.clientSecret = e.target.value } }))),
-          h('label', { class: 'check' + (draft.trustEmail ? ' on' : '') },
-            h('input', { type: 'checkbox', checked: draft.trustEmail, onchange: (e) => { draft.trustEmail = e.target.checked; e.target.closest('.check').classList.toggle('on', draft.trustEmail) } }),
-            h('div', {}, h('div', { class: 'check-title' }, t('信任未验证邮箱声明（email_verified）')), h('div', { class: 'check-desc' }, t('仅在身份提供方不返回 email_verified 且邮箱由管理员统一维护时开启')))),
+          field('Scopes', h('input', { class: 'mono', value: draft.scopes, placeholder: 'openid profile email', oninput: (e) => { draft.scopes = e.target.value } }), t('空格分隔，默认 openid profile email；如需工号等扩展声明可在此追加自定义 scope')),
+          checkBox(draft.trustEmail, t('信任未验证邮箱声明（email_verified）'), t('仅在身份提供方不返回 email_verified 且邮箱由管理员统一维护时开启'), (v) => { draft.trustEmail = v }),
+          h('details', { class: 'permission-setup', open: hasAdvanced ? true : null },
+            h('summary', {},
+              h('span', { class: 'permission-summary-title' }, t('字段映射与扩展属性（OIDC Claims）')),
+              h('span', { class: 'permission-summary-hint' }, t('接收工号等自定义字段，供成员管理与 MCP 代理透传'))),
+            h('div', { class: 'permission-body' },
+              checkBox(draft.fetchUserInfo, t('拉取 UserInfo 端点（userinfo_endpoint）'), t('部分身份提供方不会把工号等自定义属性放入 ID Token，开启后会自动从 UserInfo 补全'), (v) => { draft.fetchUserInfo = v }),
+              checkBox(draft.captureExtraClaims, t('自动收录所有自定义声明（传什么收什么）'), t('自动保存 OIDC 返回的非保留标量字段；如同时填写下方映射表，以映射表为准'), (v) => { draft.captureExtraClaims = v }),
+              field(t('扩展属性映射'), h('textarea', {
+                rows: 3, class: 'mono', value: draft.claimMappingsText,
+                placeholder: 'employee_id=employeeNumber\ncost_center=ext.costCenter',
+                oninput: (e) => { draft.claimMappingsText = e.target.value },
+              }), t('每行一条，格式为 本地属性名=OIDC声明路径（支持点号嵌套；若同名可只写字段名）')),
+              h('div', { class: 'field-row' },
+                field(t('首次登录属性匹配（可选）'), h('input', { class: 'mono', value: draft.matchAttribute, placeholder: 'employee_id', oninput: (e) => { draft.matchAttribute = e.target.value } }), t('邮箱未匹配时，按该扩展属性匹配预导入成员（值必须唯一）')),
+                field(t('姓名声明（可选）'), h('input', { class: 'mono', value: draft.nameClaim, placeholder: 'name', oninput: (e) => { draft.nameClaim = e.target.value } })),
+                field(t('邮箱声明（可选）'), h('input', { class: 'mono', value: draft.emailClaim, placeholder: 'email', oninput: (e) => { draft.emailClaim = e.target.value } })))),
+          ),
         ],
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }

@@ -17,6 +17,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
+import { renderIdentityHeaderValue } from './attributes.ts'
 import type { ServerConfig } from './config.ts'
 import { readText, type Context, type Router } from './http.ts'
 import type { LibraryMcp, Market } from './market.ts'
@@ -28,6 +29,7 @@ export const MCP_PROXY_PREFIX = '/mcp'
 
 const MAX_BODY_BYTES = 16_000_000
 const UNRECORDED_LIMIT = 3
+const NEEDS_DEPARTMENT_PATH_RE = /\{\{\s*user\.department\s*\}\}/
 
 type RpcId = string | number | null | undefined
 
@@ -171,7 +173,13 @@ function readRpcReply(tail: string, contentType: string, expectedIds: ReadonlyAr
   return { error: rpcError, completed: seenDone || allResponded }
 }
 
-function buildUpstreamHeaders(req: IncomingMessage, item: LibraryMcp, method: string): Headers {
+function buildUpstreamHeaders(
+  req: IncomingMessage,
+  item: LibraryMcp,
+  method: string,
+  person: User,
+  departmentPath: string | null,
+): { headers: Headers } | { missing: { header: string; missingKeys: string[] } } {
   const headers = new Headers()
   const accept = req.headers['accept']
   headers.set('accept', typeof accept === 'string' && accept !== '' ? accept : (method === 'GET' ? 'text/event-stream' : 'application/json, text/event-stream'))
@@ -186,7 +194,15 @@ function buildUpstreamHeaders(req: IncomingMessage, item: LibraryMcp, method: st
   for (const [key, val] of Object.entries(item.config.headers ?? {})) {
     headers.set(key, val)
   }
-  return headers
+  for (const rule of item.identityHeaders) {
+    const rendered = renderIdentityHeaderValue(rule.value, { user: person, departmentPath })
+    if (rendered.value === undefined) {
+      if (rule.required === true) return { missing: { header: rule.header, missingKeys: rendered.missingKeys } }
+      continue
+    }
+    headers.set(rule.header, rendered.value)
+  }
+  return { headers }
 }
 
 async function streamUpstreamResponse(ctx: Context, upstream: Response): Promise<{ tail: string; cut: boolean; type: string }> {
@@ -309,13 +325,25 @@ export function installMcpProxy(router: Router, store: Store, config: ServerConf
       sseInFlight.set(person.id, running + 1)
     }
     try {
+      const needsDept = item.identityHeaders.some(rule => NEEDS_DEPARTMENT_PATH_RE.test(rule.value))
+      const departmentPath = needsDept ? await store.departmentPath(person.department_id) : null
+      const built = buildUpstreamHeaders(ctx.req, item, method, person, departmentPath)
+      if ('missing' in built) {
+        sendJsonError(
+          ctx.res,
+          403,
+          'identity_attribute_missing',
+          'Missing required user identity attribute (' + built.missing.missingKeys.join(', ') + ') for MCP "' + item.id + '" header "' + built.missing.header + '"',
+        )
+        return
+      }
       const abort = new AbortController()
       ctx.res.on('close', () => { if (!ctx.res.writableFinished) abort.abort() })
       let upstream: Response
       try {
         upstream = await fetchImpl(item.config.url as string, {
           method,
-          headers: buildUpstreamHeaders(ctx.req, item, method),
+          headers: built.headers,
           signal: abort.signal,
         })
       } catch (error) {
@@ -388,13 +416,27 @@ export function installMcpProxy(router: Router, store: Store, config: ServerConf
         }
       }
 
+      const needsDept = item.identityHeaders.some(rule => NEEDS_DEPARTMENT_PATH_RE.test(rule.value))
+      const departmentPath = needsDept ? await store.departmentPath(person.department_id) : null
+      const built = buildUpstreamHeaders(ctx.req, item, 'POST', person, departmentPath)
+      if ('missing' in built) {
+        if (parsed.toolCalls.length > 0) await recordCalls('refused', 403, 'identity_attribute_missing')
+        sendJsonError(
+          ctx.res,
+          403,
+          'identity_attribute_missing',
+          'Missing required user identity attribute (' + built.missing.missingKeys.join(', ') + ') for MCP "' + item.id + '" header "' + built.missing.header + '"',
+        )
+        return
+      }
+
       const abort = new AbortController()
       ctx.res.on('close', () => { if (!ctx.res.writableFinished) abort.abort() })
       let upstream: Response
       try {
         upstream = await fetchImpl(item.config.url as string, {
           method: 'POST',
-          headers: buildUpstreamHeaders(ctx.req, item, 'POST'),
+          headers: built.headers,
           body: text,
           signal: abort.signal,
         })
