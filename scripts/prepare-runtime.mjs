@@ -372,3 +372,6 @@ const archive = await packRuntimeArchive(destination)
 const packed = await verifyRuntimeArchive(archive, runtimeModules)
 console.log('[runtime] packed ' + packed.files + ' files (' + (packed.bytes / 1e6).toFixed(0) + ' MB) into '
   + relative(APP_DIR, archive) + ', ' + packed.unpacked + ' of them unpacked beside it')
+
+// Ensure Windows extraResources source exists even when no Agent runtime zip is staged locally.
+await mkdir(join(APP_DIR, '.agent-runtime', 'win-x64'), { recursive: true })

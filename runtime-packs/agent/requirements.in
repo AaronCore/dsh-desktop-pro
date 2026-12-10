@@ -1,0 +1,15 @@
+# Direct Python dependencies for the offline Agent runtime pack (full set with pandas/numpy/matplotlib).
+# Compile with:
+#   uv pip compile runtime-packs/agent/requirements.in --output-file runtime-packs/agent/requirements.lock --generate-hashes --universal --python-version 3.12 --exclude-newer <7-days-ago-UTC>
+defusedxml
+lxml
+python-docx
+openpyxl
+python-pptx
+pypdf
+pdfplumber
+reportlab
+Pillow
+pandas
+numpy
+matplotlib

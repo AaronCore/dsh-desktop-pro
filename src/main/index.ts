@@ -39,6 +39,7 @@ import { createWindowTheme } from './window-theme.ts'
  */
 
 import { createRuntimeEnvironment } from './runtime-environment.ts'
+import { createAgentRuntimeController } from './agent-runtime.ts'
 import { installEmergencyRuntimeDisposal } from './runtime-process.ts'
 
 import { createClientSettingsStore, shouldShowOnboarding, type ClientSettings } from './client-settings.ts'
@@ -64,7 +65,7 @@ import { renderSettingsPageScript } from './pages/settings-script.ts'
 import { renderSettingsPageHtml } from './pages/settings.ts'
 import { parseSettingsIntegrationStatus,type SettingsIntegrationStatus } from './settings-integration.ts'
 
-import { app,BrowserWindow,dialog,ipcMain,Menu,nativeImage,nativeTheme,powerMonitor,safeStorage,screen,session,shell,Tray } from 'electron'
+import { app,BrowserWindow,clipboard,dialog,ipcMain,Menu,nativeImage,nativeTheme,net,powerMonitor,safeStorage,screen,session,shell,Tray } from 'electron'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -130,7 +131,41 @@ const enterprise = createEnterpriseController({
   },
   runPluginCommand: runProfilePluginCommand,
   dshVersion: () => bundledDshVersion() ?? undefined,
-  onStatusChanged: () => { broadcastStatusToWindow() },
+  agentRuntimeReport: () => agentRuntime.toStatusReport(),
+  onStatusChanged: () => {
+    agentRuntime.onEnterprisePolicyChanged()
+    broadcastStatusToWindow()
+  },
+  log: line => { console.log(line) },
+})
+
+const agentRuntime = createAgentRuntimeController({
+  appDir: APP_DIR,
+  clientHome,
+  resourcesPath: process.resourcesPath,
+  isPackaged: app.isPackaged,
+  managedDir: () => devOverride('DSH_DESKTOP_MANAGED_DIR') ?? systemManagedDir(),
+  enterpriseActive: () => enterprise.active(),
+  enterprisePythonMode: () => enterprise.pythonMode(),
+  enterpriseRuntimePolicy: () => enterprise.agentRuntimePolicy(),
+  personalPythonSource: () => loadStoredSettings().agentPythonSource ?? 'auto',
+  setPersonalPythonSource: (source) => { patchSettings({ agentPythonSource: source }) },
+  autoImportDisabled: () => loadStoredSettings().agentRuntimeAutoImportDisabled === true,
+  setAutoImportDisabled: (disabled) => {
+    if (disabled) patchSettings({ agentRuntimeAutoImportDisabled: true })
+    else patchSettings({}, ['agentRuntimeAutoImportDisabled'])
+  },
+  chinese: () => localeChinese(),
+  fetchImpl: (url, init) => net.fetch(url, init),
+  onStatusChanged: () => {
+    enterprise.reportAgentRuntimeChange()
+    broadcastStatusToWindow()
+  },
+  onRuntimeActivated: () => {
+    if (!enterprise.active() && !usesConfiguredServer(loadSettings()) && webUi?.pid() !== undefined) {
+      applySmartLocalRuntimeChange()
+    }
+  },
   log: line => { console.log(line) },
 })
 
@@ -167,14 +202,12 @@ function runProfilePluginCommand(args: string[], target?: { dshHome?: string }):
     const detached = process.platform !== 'win32'
     const child = spawn(command.command, [...command.args, ...args], {
       cwd: home,
-      env: {
-        ...process.env,
+      env: agentEnv({
         DSH_HOME: home,
-        PATH: childPath(),
-        ...command.entry !== undefined && { DSH_DESKTOP_RUNTIME_ENTRY: command.entry },
-        ...pnpm !== undefined && { [PNPM_ENTRY_VARIABLE]: pnpm },
-        ...app.isPackaged && command.command === process.execPath && { ELECTRON_RUN_AS_NODE: '1' },
-      },
+        DSH_DESKTOP_RUNTIME_ENTRY: command.entry,
+        [PNPM_ENTRY_VARIABLE]: pnpm,
+        ELECTRON_RUN_AS_NODE: app.isPackaged && command.command === process.execPath ? '1' : undefined,
+      }),
       stdio: ['ignore', 'pipe', 'pipe'],
       ...SPAWN_NO_WINDOW,
       detached,
@@ -196,10 +229,16 @@ const runtimeSurvivor = createRuntimeSurvivor({
   connection: () => ({ adopted: connection.probeConnected, target: currentTarget() }),
 })
 
-const runtimeEnvironment = createRuntimeEnvironment({ appDir: APP_DIR, clientHome, childHome })
+const runtimeEnvironment = createRuntimeEnvironment({
+  appDir: APP_DIR,
+  clientHome,
+  childHome,
+  agentToolEnv: () => agentRuntime.getToolEnv(),
+  needsMacPythonFallback: () => agentRuntime.needsMacPythonFallback(),
+})
 const runtimeCatalog = createRuntimeCatalog({ environment: runtimeEnvironment, clientHome, enabledSmartRuntimes, bundledDshVersion, localeChinese })
 const { resolveDshCommand, selectedInstalledDsh } = runtimeCatalog
-const { bundledPnpmEntry, childPath, resolveBundledDsh, restoreMacGuiPath } = runtimeEnvironment
+const { agentEnv, bundledPnpmEntry, childPath, resolveBundledDsh, restoreMacGuiPath } = runtimeEnvironment
 const connection = createConnectionController({
   runtime: () => webUi, catalog: runtimeCatalog, probe: webProbe, survivor: runtimeSurvivor,
   childHome, loadSettings, sharedDshDiscoveryEnabled, localeChinese,
@@ -461,6 +500,37 @@ const settingsServer = createSettingsServer({
   requestDshDataModeSave,
   switchConnectionMode,
   settingsPageHtml,
+  setAgentPythonSource: (value) => {
+    if (value !== 'auto' && value !== 'bundled') {
+      return { saved: false, error: localeChinese() ? '无效的 Python 来源' : 'Invalid Python source' }
+    }
+    const result = agentRuntime.setPersonalSource(value)
+    if (!result.ok) return { saved: false, error: result.error }
+    if (!result.needsInstall && !usesConfiguredServer(loadSettings()) && webUi?.pid() !== undefined) {
+      applySmartLocalRuntimeChange()
+    }
+    return { saved: true }
+  },
+  importAgentRuntimeZip: async () => {
+    const chinese = localeChinese()
+    const parent = settingsWindow ?? mainWindow
+    const dialogOptions: Electron.OpenDialogOptions = {
+      title: chinese ? '选择 Agent 运行时包 (.zip)' : 'Select Agent runtime pack (.zip)',
+      properties: ['openFile'],
+      filters: [{ name: 'ZIP Archives', extensions: ['zip'] }],
+    }
+    const picked = parent !== null
+      ? await dialog.showOpenDialog(parent, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions)
+    if (picked.canceled || picked.filePaths[0] === undefined) return { ok: false, cancelled: true }
+    return await agentRuntime.manualImport(picked.filePaths[0])
+  },
+  repairAgentRuntime: () => agentRuntime.repair(),
+  removeAgentRuntime: () => agentRuntime.remove(),
+  copyAgentRuntimeInfo: () => {
+    clipboard.writeText(agentRuntime.formatEnvironmentInfo())
+    return { ok: true }
+  },
 })
 let tray: Tray | null = null
 let desktopUpdater: DesktopUpdater | undefined
@@ -1478,6 +1548,7 @@ function getStatusJson(includeLocalDetail = true): Record<string, unknown> {
     // stays selected, and re-running npx is how the user updates it.
     ...includeLocalDetail && selectedInstalled?.source === 'npx' && runtimeCatalog.npxCacheOutdated
       && { npxCacheOutdated: true },
+    agentRuntime: agentRuntime.getDiagnostics(includeLocalDetail),
   }
 }
 
@@ -2000,17 +2071,15 @@ function boot(): void {
       }
       return {
         args: webSpawnArgs(localWebSpawnPort(), runtimeSupportsNoOpen(version), overlayPatches),
-        env: {
-          ...process.env,
+        env: agentEnv({
           DSH_HOME: childHome(),
           [PRESET_SUBSCRIPTION_VARIABLE]: presetSubscription,
           [MARKET_BOOT_VARIABLE]: marketBoot,
-          ...dsh.entry !== undefined && { [MANAGED_STATE_VARIABLE]: enterprise.launchRequest() },
-          PATH: childPath(),
-          ...dsh.entry !== undefined && { DSH_DESKTOP_RUNTIME_ENTRY: dsh.entry },
-          ...pnpm !== undefined && { [PNPM_ENTRY_VARIABLE]: pnpm },
-          ...app.isPackaged && dsh.command === process.execPath && { ELECTRON_RUN_AS_NODE: '1' },
-        },
+          [MANAGED_STATE_VARIABLE]: dsh.entry !== undefined ? enterprise.launchRequest() : undefined,
+          DSH_DESKTOP_RUNTIME_ENTRY: dsh.entry,
+          [PNPM_ENTRY_VARIABLE]: pnpm,
+          ELECTRON_RUN_AS_NODE: app.isPackaged && dsh.command === process.execPath ? '1' : undefined,
+        }),
       }
     },
     waitForReady: waitForWebUiReady,
@@ -2154,6 +2223,7 @@ async function exportDiagnostics(): Promise<void> {
     electron: process.versions.electron,
     status: getStatusJson(false),
     enterprise: enterprise.diagnostics(),
+    agentRuntime: agentRuntime.getDiagnostics(true),
   }
   writeFileSync(result.filePath, JSON.stringify(report, undefined, 2) + '\n', { mode: 0o600 })
   shell.showItemInFolder(result.filePath)
@@ -2351,6 +2421,7 @@ const pluginRecovery = createPluginRecoveryController({
   bundledPnpmEntry,
   childHome,
   childPath,
+  agentEnv,
   spawnOptions: () => SPAWN_NO_WINDOW,
   dshDataModeSelectable,
   getActiveDshDataMode: () => activeDshDataMode,
@@ -2696,6 +2767,7 @@ if (!gotLock) {
     registerDesktopIpc()
     await guiPathReady
     boot()
+    agentRuntime.startBackgroundMaintenance()
     app.on('activate', showMainWindow)
   }).catch((error: unknown) => {
     dialog.showErrorBox('DSH Desktop Pro', '桌面客户端启动失败。\n' + (error instanceof Error ? error.message : String(error)))

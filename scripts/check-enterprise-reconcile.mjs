@@ -277,6 +277,23 @@ try {
     const broken = dir('broken')
     writeFileSync(join(broken, 'managed.json'), '{ not json')
     assert.equal(loadManagedSource(broken).kind, 'invalid', 'a broken file fails closed')
+
+    const validRuntimeDir = dir('valid-runtime')
+    writeFileSync(join(validRuntimeDir, 'managed.json'), JSON.stringify({
+      ...state,
+      agentRuntime: { python: 'bundled', packages: { 'win-x64': { sha256: 'a'.repeat(64), url: 'http://intranet.acme.example/r.zip' } } },
+    }))
+    assert.equal(loadManagedSource(validRuntimeDir).kind, 'file', 'valid agentRuntime policy loads cleanly')
+
+    for (const [label, badAgentRuntime] of [
+      ['invalid-python-mode', { python: 'evil' }],
+      ['invalid-sha256', { python: 'bundled', packages: { 'win-x64': { sha256: 'not-hex' } } }],
+      ['invalid-url-scheme', { python: 'bundled', packages: { 'mac-arm64': { sha256: 'b'.repeat(64), url: 'ftp://intranet.acme.example/r.zip' } } }],
+    ]) {
+      const badRuntimeDir = dir('bad-runtime-' + label)
+      writeFileSync(join(badRuntimeDir, 'managed.json'), JSON.stringify({ ...state, agentRuntime: badAgentRuntime }))
+      assert.equal(loadManagedSource(badRuntimeDir).kind, 'invalid', `invalid agentRuntime (${label}) must fail closed`)
+    }
     const server = dir('server')
     writeFileSync(join(server, 'enrollment.json'), JSON.stringify({ schema: 'dsh-desktop-pro/enrollment', version: 1, server: 'https://dsh.acme.example', organization: { id: 'acme', name: 'Acme' }, keys: [org.record] }))
     writeFileSync(join(server, 'managed.json'), JSON.stringify(state))

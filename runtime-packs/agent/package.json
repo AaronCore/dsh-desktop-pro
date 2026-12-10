@@ -1,0 +1,15 @@
+{
+  "name": "dsh-agent-runtime-node-libs",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Preinstalled Node.js office libraries exposed to the Agent via NODE_PATH",
+  "dependencies": {
+    "docx": "9.16.2",
+    "pdf-lib": "1.17.1",
+    "pptxgenjs": "4.0.1",
+    "react": "19.1.10",
+    "react-dom": "19.1.10",
+    "react-icons": "5.7.0",
+    "sharp": "0.35.6"
+  }
+}

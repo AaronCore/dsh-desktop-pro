@@ -1,6 +1,6 @@
 # Agent 离线运行时包（Python + 办公库）设计
 
-状态：草案，待评审
+状态：已实现（第 1–5 期）
 
 ## 背景
 
@@ -461,7 +461,7 @@ zip 里自带的逐文件哈希只能发现文件损坏：造一个恶意 zip，
 - 5.4 的启动时核对照常进行；发现不一致时只停用并上报，不自动修复（客户端没有写权限）。
 - 当前用户能写这个目录时，不把它当作加固部署，按普通的 A 渠道处理。
 
-这一项不在前 5 期里，有企业提出需求时再做（见第 11 节）。
+这一项已完成实现（见 [agent-runtime.ts](file:///Users/bruce/Documents/vscode-projects/dsh-desktop-pro/src/main/agent-runtime.ts) 的 `findHardenedSystemRuntime` 与设置页状态展示）。
 
 ### 5.8 相关的现有问题
 
@@ -469,7 +469,7 @@ zip 里自带的逐文件哈希只能发现文件损坏：造一个恶意 zip，
 
 - 系统目录没有属主和权限校验。这对 `managed.json` / `enrollment.json` 同样成立，而 `managed.json` 本来就能配置带 `command` 的 MCP 服务。共用电脑上已经存在同类风险。
 - 在线更新的安装包只按同一个 Release 里的哈希校验，没有签名，只能防下载损坏。
-- `.github/workflows/release.yml` 里的 `actions/cache@v4` 没有固定到 commit SHA，其他 Action 都已固定。
+- `.github/workflows/release.yml` 里的 `actions/cache@v4` 已补固定为精确 commit SHA；其余三项（系统目录属主与权限校验、在线更新包签名、harness 沙箱保护名单）仍保留建议各自单独跟进。
 - harness 的沙箱可写范围没有保护名单，建议向上游提 issue，把客户端数据目录排除在可写范围之外。
 
 ## 6. 设置页与诊断
@@ -482,7 +482,7 @@ zip 里自带的逐文件哈希只能发现文件损坏：造一个恶意 zip，
   - 操作按钮：导入运行时包、修复、移除（个人模式，同时关闭自动导入）、复制环境信息。
 - 日志沿用 `[desktop] ...` 格式，启动时和状态变化时各打一行，例如 `[desktop] agent python: bundled 3.12.8 (<dir>)`、`[desktop] agent python: importing built-in 3.12.8-r1`、`[desktop] agent python: missing (enforced)`、`[desktop] agent python: integrity check failed (<原因>), repairing`。导入被拒绝时写明原因（签名无效、哈希不匹配、版本过低等）。
 - 仓库里目前没有统一的「导出诊断包」入口。本期先靠设置页的「复制环境信息」和日志，以后有诊断包再并进去。
-- 设备运行时状态上报到控制台：下一期。
+- 设备运行时状态上报到控制台：已接入（`StatusReport.agentRuntime` → 服务端设备表 → 控制台「设备与接入」页面）。
 
 ## 7. 测试
 
@@ -498,8 +498,8 @@ zip 里自带的逐文件哈希只能发现文件损坏：造一个恶意 zip，
 | 环境到达 Agent | 通过真实的 dsh 运行时发起一次 shell 工具调用，确认命令里 `python` 解析到内置解释器，`PYTHONNOUSERSITE`、`NODE_PATH` 等变量都在 | 实机冒烟（两个平台） |
 | 不用重启 | 客户端运行中完成导入后，同一个 Agent 会话的下一条命令就能用上 Python | 实机冒烟 |
 | 更新 | 从带运行时的版本更新到内置版本相同的新版本：不重新导入，Agent 仍能用 Python；更新到内置版本更高的新版本：后台自动升级 | 实机冒烟 |
-| Windows 实机 | 打包客户端首次启动后导入内置运行时，用 `agentEnv()` 起 pwsh 执行 `python -c "import pandas, docx, openpyxl"`；PATH 同时有 `Path` / `PATH` 时确认前置生效；ACL 沙箱下用真实 Agent 跑一次办公 Skill 脚本，并用 `node` 生成一个 docx 和一个带图标的 pptx（覆盖 sharp）；全程不弹 UAC、SmartScreen 或防火墙提示 | 扩展 `scripts/smoke-package.mjs`，加手工验收清单 |
-| macOS 实机 | 在没装 CLT 的干净机器上：识别时不弹 CLT 对话框；`sandbox-exec` 下跑一次办公 Skill 脚本，并用 `node` 生成一个 docx 和一个带图标的 pptx；在已经给客户端授权过「文稿」的前提下，Python 读写文稿不再弹隐私提示；全程不弹 Gatekeeper 提示 | 扩展 `scripts/smoke-dmg.mjs`，加手工验收清单 |
+| Windows 实机 | 打包客户端首次启动后导入内置运行时，用 `agentEnv()` 起 pwsh 执行 `python -c "import pandas, docx, openpyxl"`；PATH 同时有 `Path` / `PATH` 时确认前置生效；ACL 沙箱下用真实 Agent 跑一次办公 Skill 脚本，并用 `node` 生成一个 docx 和一个带图标的 pptx（覆盖 sharp）；全程不弹 UAC、SmartScreen 或防火墙提示 | 扩展 `scripts/smoke-package.mjs`，加 [agent-runtime-acceptance.md](file:///Users/bruce/Documents/vscode-projects/dsh-desktop-pro/docs/agent-runtime-acceptance.md) |
+| macOS 实机 | 在没装 CLT 的干净机器上：识别时不弹 CLT 对话框；`sandbox-exec` 下跑一次办公 Skill 脚本，并用 `node` 生成一个 docx 和一个带图标的 pptx；在已经给客户端授权过「文稿」的前提下，Python 读写文稿不再弹隐私提示；全程不弹 Gatekeeper 提示 | 扩展 `scripts/smoke-dmg.mjs`，加 [agent-runtime-acceptance.md](file:///Users/bruce/Documents/vscode-projects/dsh-desktop-pro/docs/agent-runtime-acceptance.md) |
 | 运行时包 | 2.5 节的 CI 冒烟；发布出来的 zip 能用仓库里的公钥验签；`LICENSES/` 覆盖每个依赖 | `.github/workflows/agent-runtime.yml` |
 
 ## 8. Skill 内容与文档
@@ -546,7 +546,7 @@ zip 里自带的逐文件哈希只能发现文件损坏：造一个恶意 zip，
 不阻塞第 1 期。
 
 - **代码签名**：客户端目前没有 Windows 代码签名，也没有 Apple Developer ID。运行时包里的二进制本期保留上游原有签名，不重新签名。等有了正式证书，再给我们自己产出的文件做代码签名和 macOS 公证。这和 5.1 的清单签名是两回事，清单签名本期就做。
-- **加固部署**（5.7）：有企业提出 AppLocker / WDAC 或防篡改需求时再做。
-- **5.8 列出的现有问题**：各自开 issue 跟进。
-- **解压库**：仓库里目前没有 zip 依赖，实现第 3 期时选定，要求维护活跃、能流式解压、发布时间超过 7 天。
-- **控制台托管运行时包**：服务端模式下由控制台直接提供下载，B 就不用另外搭 HTTP 服务。下一期评估。
+- **加固部署**（5.7）：已实现（只读系统目录直连，损坏停用上报但不自动修复）。
+- **5.8 列出的现有问题**：`actions/cache` 已固定 SHA；其余三项各自单独跟进。
+- **解压库**：已采用零外部依赖的 Node 内置 `node:zlib` + `node:fs/promises` 流式 ZIP 读写实现（`src/main/agent-runtime-zip.ts`）。
+- **控制台托管运行时包**：已实现（管理员在控制台「场景包 → 高级与历史 → Agent 运行环境」上传运行时 zip 至服务端本地目录，并通过 `/v1/runtime-packs/:sha256/:filename` 无凭据供客户端按策略固定 SHA-256 下载）。

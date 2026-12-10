@@ -7,7 +7,8 @@
  */
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -138,10 +139,42 @@ async function assertPackagedRuntimeArchive(packagedExecutable) {
     + (result.signed > 0 ? '; ' + result.signed + ' changed only by code signing' : '') + ')')
 }
 
+function assertAgentRuntimeResources(packagedExecutable) {
+  const resources = packagedResourcesDir(packagedExecutable)
+  const runtimeDir = join(resources, 'agent-runtime')
+  const supportsPack = (process.platform === 'win32' && process.arch === 'x64')
+    || (process.platform === 'darwin' && process.arch === 'arm64')
+  const pinPath = join(APP_DIR, 'runtime-packs', 'agent', 'pin.json')
+  const pin = existsSync(pinPath) ? JSON.parse(readFileSync(pinPath, 'utf8')) : undefined
+  const platKey = process.platform === 'win32' ? 'win-x64' : 'mac-arm64'
+  const pinnedSha = supportsPack ? pin?.packages?.[platKey]?.sha256 : undefined
+
+  if (!supportsPack) {
+    if (existsSync(runtimeDir)) {
+      const zips = readdirSync(runtimeDir).filter(f => f.endsWith('.zip'))
+      if (zips.length > 0) throw new Error('unexpected agent-runtime zip on unsupported platform: ' + zips.join(', '))
+    }
+    return { expectImportedRuntime: false }
+  }
+  if (typeof pinnedSha === 'string' && /^[0-9a-f]{64}$/i.test(pinnedSha)) {
+    if (!existsSync(runtimeDir)) throw new Error('packaged resources missing agent-runtime directory: ' + runtimeDir)
+    const zips = readdirSync(runtimeDir).filter(f => f.endsWith('.zip'))
+    if (zips.length !== 1) throw new Error('expected exactly 1 agent-runtime zip, got: ' + zips.join(', '))
+    const actualSha = createHash('sha256').update(readFileSync(join(runtimeDir, zips[0]))).digest('hex')
+    if (actualSha !== pinnedSha.toLowerCase()) {
+      throw new Error(`packaged agent-runtime zip sha256 mismatch: expected ${pinnedSha}, got ${actualSha}`)
+    }
+    console.log('✓ packaged Agent runtime zip matches pin.json SHA-256: ' + zips[0])
+    return { expectImportedRuntime: true }
+  }
+  return { expectImportedRuntime: false }
+}
+
 await assertLocalePacks(executable)
 assertPackagedGateway(executable)
 assertPackagedPnpm(executable)
 await assertPackagedRuntimeArchive(executable)
+const agentRuntimeResources = assertAgentRuntimeResources(executable)
 
 const smokeHome = await mkdtemp(join(tmpdir(), 'dsh-desktop-package-smoke-'))
 const emptyPath = join(smokeHome, 'empty-path')
@@ -255,6 +288,47 @@ try {
   }
   if (process.platform === 'darwin' && !output.includes('[desktop] restored PATH from the macOS login shell')) {
     throw new Error('packaged macOS app did not restore its login-shell PATH')
+  }
+  if (!output.includes('[desktop] agent python:')) {
+    throw new Error('packaged app did not emit [desktop] agent python diagnostic log')
+  }
+  if (agentRuntimeResources.expectImportedRuntime) {
+    const currentRuntime = join(smokeHome, 'desktop', 'runtimes', 'agent', 'current')
+    const pyBinDir = process.platform === 'win32' ? join(currentRuntime, 'python') : join(currentRuntime, 'python', 'bin')
+    const pyExe = process.platform === 'win32' ? join(pyBinDir, 'python.exe') : join(pyBinDir, 'python3')
+    const importDeadline = Date.now() + 60_000
+    while (Date.now() < importDeadline && !existsSync(pyExe)) {
+      await new Promise(resolveWait => setTimeout(resolveWait, 250))
+    }
+    if (!existsSync(pyExe)) {
+      throw new Error('packaged app did not complete importing pinned Agent runtime into ' + currentRuntime)
+    }
+    if (process.platform === 'win32') {
+      // Simulate Windows env having BOTH `Path` and `PATH` keys and verify prepended runtime resolves first.
+      const pwshEnv = {
+        ...childEnv,
+        Path: process.env['Path'] ?? process.env['PATH'] ?? 'C:\\Windows\\System32',
+        PATH: pyBinDir + ';' + (process.env['PATH'] ?? 'C:\\Windows\\System32'),
+      }
+      const pyTest = spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'python -c "import pandas, docx, openpyxl; print(\'OK\')"'], {
+        env: pwshEnv,
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      if (pyTest.status !== 0 || !(pyTest.stdout ?? '').includes('OK')) {
+        throw new Error('packaged Windows pwsh Python smoke failed: ' + (pyTest.stdout ?? '') + (pyTest.stderr ?? ''))
+      }
+    } else {
+      const bashTest = spawnSync('/bin/bash', ['-c', 'python -c "import pandas, docx, openpyxl; print(\'OK\')"'], {
+        env: { ...childEnv, PATH: pyBinDir + ':/usr/bin:/bin' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      if (bashTest.status !== 0 || !(bashTest.stdout ?? '').includes('OK')) {
+        throw new Error('packaged macOS bash Python smoke failed: ' + (bashTest.stdout ?? '') + (bashTest.stderr ?? ''))
+      }
+    }
+    console.log('✓ packaged app imported Agent runtime and verified pandas/docx/openpyxl under shell')
   }
   // This run has no system PATH at all, so the shims are the only `node` /
   // `dsh` / `pnpm` the Agent could find — exactly the position an end user

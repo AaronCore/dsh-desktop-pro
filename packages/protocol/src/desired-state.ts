@@ -103,6 +103,24 @@ export interface EnterpriseBranding {
   logoSvg?: string
 }
 
+export const AGENT_RUNTIME_PYTHON_MODES = ['bundled', 'local-first'] as const
+export type AgentRuntimePythonMode = typeof AGENT_RUNTIME_PYTHON_MODES[number]
+
+export const AGENT_RUNTIME_PLATFORMS = ['win-x64', 'mac-arm64'] as const
+export type AgentRuntimePlatform = typeof AGENT_RUNTIME_PLATFORMS[number]
+
+export interface AgentRuntimePackageSpec {
+  sha256: string
+  url?: string
+}
+
+export interface AgentRuntimePolicy {
+  /** Defaults to `'bundled'` in enterprise mode. */
+  python?: AgentRuntimePythonMode
+  /** Organisation-pinned runtime zip packages per platform, taking precedence over the built-in pack. */
+  packages?: Partial<Record<AgentRuntimePlatform, AgentRuntimePackageSpec>>
+}
+
 export interface DesiredState {
   schema: typeof DESIRED_STATE_SCHEMA
   version: typeof DESIRED_STATE_VERSION
@@ -154,6 +172,8 @@ export interface DesiredState {
   allowPersonal?: boolean
   /** Optional organisation branding (app name, workbench title, sanitized SVG logo). */
   branding?: EnterpriseBranding
+  /** Offline Agent runtime (Python + office libraries) policy and pinned packages. */
+  agentRuntime?: AgentRuntimePolicy
 }
 
 const PROVIDER_KEY = /^[a-z][a-z0-9-]{0,62}$/
@@ -303,10 +323,39 @@ function mcpServer(value: unknown, path: string): ManagedMcpServer {
   return out
 }
 
+function parseAgentRuntime(value: unknown, path: string): AgentRuntimePolicy {
+  const raw = record(value, path)
+  onlyKeys(raw, path, ['python', 'packages'])
+  const out: AgentRuntimePolicy = {}
+  if (raw['python'] !== undefined) {
+    const mode = string(raw['python'], path + '.python')
+    if (!(AGENT_RUNTIME_PYTHON_MODES as readonly string[]).includes(mode)) {
+      fail(path + '.python', 'must be one of ' + AGENT_RUNTIME_PYTHON_MODES.join(', '))
+    }
+    out.python = mode as AgentRuntimePythonMode
+  }
+  if (raw['packages'] !== undefined) {
+    const pkgs = record(raw['packages'], path + '.packages')
+    onlyKeys(pkgs, path + '.packages', AGENT_RUNTIME_PLATFORMS)
+    const parsedPackages: Partial<Record<AgentRuntimePlatform, AgentRuntimePackageSpec>> = {}
+    for (const platform of Object.keys(pkgs) as AgentRuntimePlatform[]) {
+      const at = path + '.packages.' + platform
+      const spec = record(pkgs[platform], at)
+      onlyKeys(spec, at, ['sha256', 'url'])
+      const sha256 = string(spec['sha256'], at + '.sha256', { max: 64, pattern: /^[0-9a-f]{64}$/i }).toLowerCase()
+      const entry: AgentRuntimePackageSpec = { sha256 }
+      if (spec['url'] !== undefined) entry.url = httpUrl(spec['url'], at + '.url')
+      parsedPackages[platform] = entry
+    }
+    if (Object.keys(parsedPackages).length > 0) out.packages = parsedPackages
+  }
+  return out
+}
+
 function parse(value: unknown): DesiredState {
   const doc = record(value, '$')
   onlyKeys(doc, '$', ['schema', 'version', 'revision', 'issuedAt', 'expiresAt', 'organization', 'source', 'models',
-    'credentials', 'plugins', 'skills', 'mcp', 'tools', 'updates', 'offline', 'wipe', 'allowPersonal', 'branding'])
+    'credentials', 'plugins', 'skills', 'mcp', 'tools', 'updates', 'offline', 'wipe', 'allowPersonal', 'branding', 'agentRuntime'])
   if (doc['schema'] !== DESIRED_STATE_SCHEMA) fail('$.schema', 'must be ' + DESIRED_STATE_SCHEMA)
   if (doc['version'] !== DESIRED_STATE_VERSION) fail('$.version', 'unsupported version; update DSH Desktop Pro')
   const organization = record(doc['organization'], '$.organization')
@@ -461,6 +510,9 @@ function parse(value: unknown): DesiredState {
     if (branding.appName !== undefined || branding.workbenchTitle !== undefined || branding.logoSvg !== undefined) {
       state.branding = branding
     }
+  }
+  if (doc['agentRuntime'] !== undefined) {
+    state.agentRuntime = parseAgentRuntime(doc['agentRuntime'], '$.agentRuntime')
   }
   return state
 }

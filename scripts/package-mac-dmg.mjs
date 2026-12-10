@@ -8,11 +8,12 @@
  */
 
 import { execFile as execFileCallback, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { dump as dumpYaml, load as loadYaml } from 'js-yaml'
 
 const execFile = promisify(execFileCallback)
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
@@ -71,30 +72,53 @@ async function cleanupBeforeRetry() {
   }
 }
 
-function runBuilder(builderBin, arch) {
-  return new Promise((resolve) => {
-    const child = spawn(builderBin, ['--mac', 'dmg', `--${arch}`, '--publish', 'never'], {
-      cwd: APP_DIR,
-      env: process.env,
-      stdio: ['inherit', 'pipe', 'pipe'],
+async function runBuilder(builderBin, arch) {
+  const args = ['--mac', 'dmg', `--${arch}`, '--publish', 'never']
+  let tempConfigPath
+  if (arch === 'arm64') {
+    const armRuntimeDir = join(APP_DIR, '.agent-runtime', 'mac-arm64')
+    const hasZip = existsSync(armRuntimeDir) && (await readdir(armRuntimeDir)).some(f => f.endsWith('.zip'))
+    if (hasZip) {
+      const baseConfig = loadYaml(readFileSync(join(APP_DIR, 'electron-builder.yml'), 'utf8'))
+      baseConfig.mac ??= {}
+      baseConfig.mac.extraResources = [
+        ...(baseConfig.mac.extraResources ?? []),
+        { from: '.agent-runtime/mac-arm64', to: 'agent-runtime', filter: ['*.zip'] },
+      ]
+      tempConfigPath = join(APP_DIR, '.agent-runtime', 'electron-builder.mac-arm64.yml')
+      writeFileSync(tempConfigPath, dumpYaml(baseConfig))
+      args.push('--config', tempConfigPath)
+    }
+  }
+  try {
+    return await new Promise((resolve) => {
+      const child = spawn(builderBin, args, {
+        cwd: APP_DIR,
+        env: process.env,
+        stdio: ['inherit', 'pipe', 'pipe'],
+      })
+      let outputTail = ''
+      child.stdout?.on('data', (chunk) => {
+        process.stdout.write(chunk)
+        outputTail = appendTail(outputTail, chunk.toString())
+      })
+      child.stderr?.on('data', (chunk) => {
+        process.stderr.write(chunk)
+        outputTail = appendTail(outputTail, chunk.toString())
+      })
+      child.once('error', (error) => {
+        console.error('[package-mac-dmg] failed to start electron-builder:', error)
+        resolve({ code: 1, outputTail })
+      })
+      child.once('close', (code) => {
+        resolve({ code: code ?? 1, outputTail })
+      })
     })
-    let outputTail = ''
-    child.stdout?.on('data', (chunk) => {
-      process.stdout.write(chunk)
-      outputTail = appendTail(outputTail, chunk.toString())
-    })
-    child.stderr?.on('data', (chunk) => {
-      process.stderr.write(chunk)
-      outputTail = appendTail(outputTail, chunk.toString())
-    })
-    child.once('error', (error) => {
-      console.error('[package-mac-dmg] failed to start electron-builder:', error)
-      resolve({ code: 1, outputTail })
-    })
-    child.once('close', (code) => {
-      resolve({ code: code ?? 1, outputTail })
-    })
-  })
+  } finally {
+    if (tempConfigPath !== undefined) {
+      await rm(tempConfigPath, { force: true }).catch(() => undefined)
+    }
+  }
 }
 
 const arch = parseArch(process.argv.slice(2))

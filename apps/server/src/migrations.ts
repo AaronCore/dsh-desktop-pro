@@ -305,6 +305,18 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       `UPDATE catalog_models SET reasoning_efforts = '{"off":null,"low":"low","medium":"medium","high":"high"}' WHERE reasoning_efforts IS NULL AND tags LIKE '%"reasoning"%'`,
     ],
   },
+  {
+    id: 18,
+    statements: [
+      'ALTER TABLE devices ADD COLUMN agent_runtime TEXT',
+      `CREATE TABLE IF NOT EXISTS agent_runtime_packages (
+        tenant_id TEXT NOT NULL, sha256 TEXT NOT NULL, platform TEXT NOT NULL,
+        runtime_version TEXT NOT NULL, python_version TEXT NOT NULL, filename TEXT NOT NULL,
+        size_bytes BIGINT NOT NULL, signed INTEGER NOT NULL DEFAULT 0,
+        uploaded_by TEXT, uploaded_at BIGINT NOT NULL,
+        PRIMARY KEY (tenant_id, sha256))`,
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

@@ -64,6 +64,7 @@ writeFileSync(join(managedDir, 'managed.json'), JSON.stringify({
   },
   skills: [{ name: 'acme-invoice', files: { 'SKILL.md': '---\nname: acme-invoice\ndescription: Acme invoice helper\n---\nUse the Acme template.\n' } }],
   tools: { deny: ['bash', 'pwsh'], message: 'Disabled by Acme IT' },
+  agentRuntime: { python: 'bundled' },
 }))
 // A personal setting that enterprise mode must not honour.
 mkdirSync(join(home, 'desktop'))
@@ -126,6 +127,8 @@ try {
   assert.equal(status.enterprise.revision, 7)
   assert.equal(status.runtimeSource, 'bundled', 'the personal runtime choice is overridden')
   assert.equal(status.dshDataHome, enterpriseHome)
+  assert.equal(status.enterprise.policy?.agentRuntimePython, 'bundled')
+  assert.equal(status.agentRuntime?.enterpriseEnforced, true)
   const save = await page.evaluate(() => window.desktop.connection.saveServerUrl('http://127.0.0.1:3080'))
   assert.equal(save.saved, false)
   assert.match(save.error, /Acme/)

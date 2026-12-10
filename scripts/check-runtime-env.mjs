@@ -502,6 +502,59 @@ try {
   } else {
     console.log('  (bundled closure absent — run `pnpm run prepare:runtime` to also check its spawn sites)')
   }
+
+  // Verify createRuntimeEnvironment PATH ordering (Python prepended, bin shims appended) and agentEnv().
+  const { build: buildEs } = await import('esbuild')
+  const { delimiter } = await import('node:path')
+  const envOut = join(workDir, 'runtime-env-test.mjs')
+  await buildEs({
+    entryPoints: [join(APP_DIR, 'src', 'main', 'runtime-environment.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    outfile: envOut,
+    plugins: [{
+      name: 'stub-electron',
+      setup(pluginBuild) {
+        pluginBuild.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub-electron' }))
+        pluginBuild.onLoad({ filter: /.*/, namespace: 'stub-electron' }, () => ({
+          contents: 'export const app = { isPackaged: false };',
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  const { createRuntimeEnvironment } = await import(pathToFileURL(envOut).href)
+  const testHome = join(workDir, 'client-home-env')
+  const pyPrependDir = join(testHome, 'runtimes', 'agent', 'current', 'python', 'bin')
+  const prevPath = process.env.PATH
+  try {
+    process.env.PATH = '/usr/bin' + delimiter + '/bin'
+    const rtEnv = createRuntimeEnvironment({
+      appDir: APP_DIR,
+      clientHome: () => testHome,
+      childHome: () => join(testHome, 'dsh'),
+      agentToolEnv: () => ({
+        prepend: [pyPrependDir],
+        env: { PYTHONNOUSERSITE: '1', NODE_PATH: join(testHome, 'runtimes', 'agent', 'current', 'node_modules') },
+        python: { kind: 'bundled', version: '3.12.10', dir: join(testHome, 'runtimes', 'agent', 'current') },
+      }),
+      needsMacPythonFallback: () => process.platform === 'darwin',
+    })
+    const resultingPath = rtEnv.childPath().split(delimiter)
+    check('childPath prepends Agent Python bin directory before system PATH',
+      resultingPath[0] === pyPrependDir, resultingPath.join(delimiter))
+    if (process.platform === 'darwin') {
+      check('macOS local-fallback bin shim directory is appended at the end of PATH',
+        resultingPath.at(-1) === join(testHome, 'bin'), resultingPath.join(delimiter))
+    }
+    const builtEnv = rtEnv.agentEnv({ DSH_HOME: '/tmp/dsh' })
+    check('agentEnv injects PYTHONNOUSERSITE, NODE_PATH, and PATH',
+      builtEnv.PYTHONNOUSERSITE === '1' && typeof builtEnv.NODE_PATH === 'string' && builtEnv.PATH === rtEnv.childPath(),
+      JSON.stringify({ PYTHONNOUSERSITE: builtEnv.PYTHONNOUSERSITE, NODE_PATH: builtEnv.NODE_PATH }))
+  } finally {
+    process.env.PATH = prevPath
+  }
 } finally {
   await rm(workDir, { recursive: true, force: true })
 }

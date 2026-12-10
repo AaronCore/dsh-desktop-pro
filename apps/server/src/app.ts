@@ -3,14 +3,15 @@
  * @module @dsh-desktop-pro/server/app
  */
 
-import { readFileSync } from 'node:fs'
+import { createReadStream, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { extname, join, normalize, sep } from 'node:path'
 import { createPublicKey } from 'node:crypto'
+import { pipeline } from 'node:stream/promises'
 import {
   API, checkDeviceProof, DEVICE_ID_HEADER, DEVICE_PROOF_HEADER, DEVICE_PROOF_WINDOW_MS, ENROLLMENT_SCHEMA, keyFingerprint, PROTOCOL_HEADER, PROTOCOL_VERSION,
-  validateProfileSpec, type AuditBatch, type DiscoveryResponse, type ManagedMcpServer, type McpListResponse, type ProfileSpec, type QuotaListResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
+  validateProfileSpec, type AuditBatch, type DeviceAgentRuntimeReport, type DiscoveryResponse, type ManagedMcpServer, type McpListResponse, type ProfileSpec, type QuotaListResponse, type SkillListResponse, type Enrollment, type EnrollRequest, type StatusReport, type WatchResponse,
 } from '@dsh-desktop-pro/protocol'
 import { appendAuditInTransaction, queryAudit, verifyAudit } from './audit.ts'
 import { ATTRIBUTE_KEY_RE, CLAIM_PATH_RE, normalizeUserAttributes, parseClaimMappings } from './attributes.ts'
@@ -36,6 +37,7 @@ import {
   PRESET_SKILLS, PRESET_SKILLS_BY_ID, PRESET_SKILLS_CATALOG_VERSION, PRESET_SKILLS_SOURCES, presetCatalogEntries,
 } from './preset-skills-catalog.ts'
 import { startRetention } from './retention.ts'
+import { createRuntimePackStore, type RuntimePackStore } from './runtime-packs.ts'
 import { installMcpProxy, MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
 import { createStore, ROLES, tenantBranding, tenantPluginRegistry, type BindingTarget, type Role, type Store, type User } from './store.ts'
@@ -87,6 +89,7 @@ export interface App {
   store: Store
   metering: Metering
   market: Market
+  runtimePacks: RuntimePackStore
   auth: Auth
   composer: Composer
   /** The upstream directory sync, when DSH_DIRECTORY is set. */
@@ -195,6 +198,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   const initialIdentity = createIdentitySources(effectiveIdentityConfig(), fetchImpl)
   const auth = createAuth(store, config, initialIdentity.signIn)
   const market = createMarket(db, store.tenantId, config, fetchImpl, sealer)
+  const runtimePacks = createRuntimePackStore(db, store.tenantId, config)
   await market.sealMcpConfigsAtRest()
   const metering = createMetering(db, store.tenantId, sealer, config)
   const composer = createComposer(
@@ -290,9 +294,9 @@ export async function createApp(options: AppOptions): Promise<App> {
     return Number.isInteger(version) && version >= 1 && version <= 99 ? version : fallback
   }
 
-  /** MCP arrived in protocol 3; branding in protocol 4; model capabilities in protocol 5. Older clients reject unknown keys. */
-  function composeCapabilities(protocol: number): { mcp: boolean; branding: boolean; modelCapabilities: boolean } {
-    return { mcp: protocol >= 3, branding: protocol >= 4, modelCapabilities: protocol >= 5 }
+  /** MCP arrived in protocol 3; branding in protocol 4; model capabilities in protocol 5; agent runtime in protocol 6. Older clients reject unknown keys. */
+  function composeCapabilities(protocol: number): { mcp: boolean; branding: boolean; modelCapabilities: boolean; agentRuntime: boolean } {
+    return { mcp: protocol >= 3, branding: protocol >= 4, modelCapabilities: protocol >= 5, agentRuntime: protocol >= 6 }
   }
 
   router.get(API.discovery, async ({ req, res }) => {
@@ -516,32 +520,96 @@ export async function createApp(options: AppOptions): Promise<App> {
     }
   })
 
+  function sanitizeAgentRuntimeReport(raw: unknown): DeviceAgentRuntimeReport | undefined {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const obj = raw as Record<string, unknown>
+    const pythonKind = obj['pythonKind']
+    if (pythonKind !== 'bundled' && pythonKind !== 'local' && pythonKind !== 'placeholder'
+      && pythonKind !== 'installing' && pythonKind !== 'missing' && pythonKind !== 'unsupported') {
+      return undefined
+    }
+    const mode = obj['mode'] === 'local-first' ? 'local-first' : obj['mode'] === 'bundled' ? 'bundled' : undefined
+    if (mode === undefined) return undefined
+    const integrity = obj['integrity']
+    if (integrity !== 'ok' && integrity !== 'checking' && integrity !== 'corrupted' && integrity !== 'none') {
+      return undefined
+    }
+    const str = (key: string, maxLen: number): string | undefined => {
+      const v = obj[key]
+      return typeof v === 'string' && v !== '' ? v.slice(0, maxLen) : undefined
+    }
+    const trust = obj['trust'] === 'official-signed' || obj['trust'] === 'org-pinned' ? obj['trust'] : undefined
+    const officeLibraries = obj['officeLibraries'] === 'ready' || obj['officeLibraries'] === 'unavailable' || obj['officeLibraries'] === 'unknown'
+      ? obj['officeLibraries']
+      : undefined
+    const pythonVersion = str('pythonVersion', 32)
+    const installedVersion = str('installedVersion', 40)
+    const bundledVersion = str('bundledVersion', 40)
+    const corruptReason = str('corruptReason', 240)
+    return {
+      pythonKind,
+      ...pythonVersion !== undefined && { pythonVersion },
+      ...installedVersion !== undefined && { installedVersion },
+      ...bundledVersion !== undefined && { bundledVersion },
+      mode,
+      ...trust !== undefined && { trust },
+      integrity,
+      ...corruptReason !== undefined && { corruptReason },
+      ...officeLibraries !== undefined && { officeLibraries },
+      ...obj['belowMinAllowed'] === true && { belowMinAllowed: true },
+      ...obj['hardened'] === true && { hardened: true },
+    }
+  }
+
   router.post(API.status, async (ctx) => {
     const { person, deviceId, body } = await device(ctx)
     const report = body as Partial<StatusReport>
     const result = report.result === 'applied' || report.result === 'partial' || report.result === 'failed' ? report.result : 'failed'
     const problems = Array.isArray(report.problems) ? report.problems.filter((item): item is string => typeof item === 'string').map(item => item.slice(0, 500)).slice(0, 20) : []
     const revision = typeof report.revision === 'number' && Number.isSafeInteger(report.revision) && report.revision >= 0 ? report.revision : null
-    const shouldAudit = await retryTransaction(db, async (tx) => {
-      const before = await tx.get<{ served_revision: number | null; served_fingerprint: string | null; applied_fingerprint: string | null; applied_result: string | null; applied_revision: number | null }>(
-        'SELECT served_revision, served_fingerprint, applied_fingerprint, applied_result, applied_revision FROM devices WHERE tenant_id = $1 AND id = $2', [store.tenantId, deviceId])
-      if (before === undefined) return false
+    const agentRuntime = sanitizeAgentRuntimeReport(report.agentRuntime)
+    const agentRuntimeJson = agentRuntime !== undefined ? JSON.stringify(agentRuntime) : null
+    const outcome = await retryTransaction(db, async (tx) => {
+      const before = await tx.get<{ served_revision: number | null; served_fingerprint: string | null; applied_fingerprint: string | null; applied_result: string | null; applied_revision: number | null; agent_runtime: string | null }>(
+        'SELECT served_revision, served_fingerprint, applied_fingerprint, applied_result, applied_revision, agent_runtime FROM devices WHERE tenant_id = $1 AND id = $2', [store.tenantId, deviceId])
+      if (before === undefined) return { shouldAudit: false, runtimeCorrupted: false }
       // A newer document can already be in flight. Compare to the last
       // applied revision so intermediate reports still record progress.
-      if (before.applied_revision !== null && (revision === null || revision < before.applied_revision)) return false
+      if (before.applied_revision !== null && (revision === null || revision < before.applied_revision)) {
+        return { shouldAudit: false, runtimeCorrupted: false }
+      }
       // A fingerprint only describes the revision it was recorded for.
       const applied = revision !== null && revision === before.served_revision
         ? before.served_fingerprint
         : revision === before.applied_revision ? before.applied_fingerprint : null
-      await tx.run("UPDATE devices SET applied_revision = $1, applied_result = $2, applied_problems = $3, applied_at = $4, client_version = $5, dsh_version = $6, mode = 'organization', applied_fingerprint = $7 WHERE tenant_id = $8 AND id = $9", [
+      await tx.run("UPDATE devices SET applied_revision = $1, applied_result = $2, applied_problems = $3, applied_at = $4, client_version = $5, dsh_version = $6, mode = 'organization', applied_fingerprint = $7, agent_runtime = COALESCE($8, agent_runtime) WHERE tenant_id = $9 AND id = $10", [
         revision, result, JSON.stringify(problems), Date.now(),
-        String(report.clientVersion ?? '').slice(0, 40), String(report.dshVersion ?? '').slice(0, 40), applied, store.tenantId, deviceId,
+        String(report.clientVersion ?? '').slice(0, 40), String(report.dshVersion ?? '').slice(0, 40), applied, agentRuntimeJson, store.tenantId, deviceId,
       ])
-      return applied !== before.applied_fingerprint || result !== before.applied_result || result !== 'applied'
+      const prevRuntime = typeof before.agent_runtime === 'string'
+        ? (() => { try { return JSON.parse(before.agent_runtime) as Partial<DeviceAgentRuntimeReport> } catch { return undefined } })()
+        : undefined
+      const runtimeCorrupted = agentRuntime?.integrity === 'corrupted' && prevRuntime?.integrity !== 'corrupted'
+      return {
+        shouldAudit: applied !== before.applied_fingerprint || result !== before.applied_result || result !== 'applied',
+        runtimeCorrupted,
+      }
     })
     // Audited when the outcome changes, not on every report.
-    if (shouldAudit) {
+    if (outcome.shouldAudit) {
       await store.audit({ actorType: 'device', actorId: person.id, action: 'desired-state.' + result, target: deviceId, detail: { revision, problems: problems.length } })
+    }
+    if (outcome.runtimeCorrupted && agentRuntime !== undefined) {
+      await store.audit({
+        actorType: 'device',
+        actorId: person.id,
+        action: 'agent-runtime.corrupted',
+        target: deviceId,
+        detail: {
+          ...agentRuntime.corruptReason !== undefined && { reason: agentRuntime.corruptReason },
+          ...agentRuntime.hardened === true && { hardened: true },
+        },
+      })
     }
     sendJson(ctx.res, 200, { ok: true })
   })
@@ -1033,7 +1101,7 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   router.get('/admin/api/devices', async (ctx) => {
     await admin(ctx, false)
-    const rows = await db.all('SELECT d.id AS id, d.user_id AS user_id, u.name AS user_name, d.platform AS platform, d.arch AS arch, d.hostname AS hostname, d.client_version AS client_version, d.dsh_version AS dsh_version, d.status AS status, d.applied_revision AS applied_revision, d.applied_result AS applied_result, d.applied_problems AS applied_problems, d.applied_at AS applied_at, d.served_revision AS served_revision, d.last_seen_at AS last_seen_at, d.created_at AS created_at, d.mode AS mode, d.protocol AS protocol FROM devices d LEFT JOIN users u ON u.id = d.user_id WHERE d.tenant_id = $1 ORDER BY d.last_seen_at DESC', [store.tenantId])
+    const rows = await db.all('SELECT d.id AS id, d.user_id AS user_id, u.name AS user_name, d.platform AS platform, d.arch AS arch, d.hostname AS hostname, d.client_version AS client_version, d.dsh_version AS dsh_version, d.status AS status, d.applied_revision AS applied_revision, d.applied_result AS applied_result, d.applied_problems AS applied_problems, d.applied_at AS applied_at, d.served_revision AS served_revision, d.last_seen_at AS last_seen_at, d.created_at AS created_at, d.mode AS mode, d.protocol AS protocol, d.agent_runtime AS agent_runtime FROM devices d LEFT JOIN users u ON u.id = d.user_id WHERE d.tenant_id = $1 ORDER BY d.last_seen_at DESC', [store.tenantId])
     const fingerprints = await db.all<{ id: string; user_id: string; protocol: number | null; applied_fingerprint: string | null }>(
       "SELECT id, user_id, protocol, applied_fingerprint FROM devices WHERE tenant_id = $1 AND status = 'active'", [store.tenantId])
     const expected = await composer.expected(fingerprints)
@@ -1096,6 +1164,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, rows.map(row => ({
       ...row,
       applied_problems: typeof row['applied_problems'] === 'string' ? JSON.parse(row['applied_problems']) as unknown : [],
+      agent_runtime: typeof row['agent_runtime'] === 'string' ? JSON.parse(row['agent_runtime']) as unknown : null,
       // Whether the device holds what its person should have now: per device, not the organisation-wide revision.
       in_sync: inSync.get(String(row['id'])) === true,
       profiles: row['status'] === 'active' && row['mode'] !== 'personal' && typeof row['user_id'] === 'string'
@@ -1945,6 +2014,78 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, cascade ? { ok: true, removedFromProfiles: outcome.updated } : { ok: true })
   })
 
+  // ---------- offline Agent runtime pack hosting (Channel B) ----------
+
+  router.get('/v1/runtime-packs/:sha256/:filename', async (ctx) => {
+    const resolved = await runtimePacks.resolveDownload(ctx.params['sha256'] ?? '')
+    if (resolved === undefined) throw new HttpError(404, 'runtime_pack_not_found')
+    const etag = '"' + resolved.sha256 + '"'
+    ctx.res.setHeader('etag', etag)
+    ctx.res.setHeader('cache-control', 'public, max-age=31536000, immutable')
+    if (ctx.req.headers['if-none-match'] === etag) {
+      ctx.res.writeHead(304)
+      ctx.res.end()
+      return
+    }
+    ctx.res.writeHead(200, {
+      'content-type': 'application/zip',
+      'content-length': String(resolved.sizeBytes),
+      'content-disposition': `attachment; filename="${resolved.filename}"`,
+    })
+    if (ctx.method === 'HEAD') {
+      ctx.res.end()
+      return
+    }
+    await pipeline(createReadStream(resolved.filePath), ctx.res).catch(() => undefined)
+  })
+
+  router.get('/admin/api/runtime-packs', async (ctx) => {
+    await admin(ctx, false)
+    sendJson(ctx.res, 200, {
+      packages: await runtimePacks.list(),
+      maxBytes: config.runtimePackMaxBytes,
+    })
+  })
+
+  router.post('/admin/api/runtime-packs', async (ctx) => {
+    const me = await admin(ctx)
+    const filename = ctx.url.searchParams.get('filename') ?? undefined
+    const uploaded = await runtimePacks.uploadFromStream(ctx.req, filename, me.id)
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'runtime-pack.uploaded',
+      target: uploaded.sha256,
+      detail: {
+        platform: uploaded.platform,
+        runtimeVersion: uploaded.runtimeVersion,
+        pythonVersion: uploaded.pythonVersion,
+        sizeBytes: uploaded.sizeBytes,
+        signed: uploaded.signed,
+      },
+    })
+    sendJson(ctx.res, 200, uploaded)
+  })
+
+  router.delete('/admin/api/runtime-packs/:sha256', async (ctx) => {
+    const me = await admin(ctx)
+    const force = ctx.url.searchParams.get('force') === '1'
+    const removed = await runtimePacks.remove(ctx.params['sha256'] ?? '', force)
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'runtime-pack.deleted',
+      target: removed.sha256,
+      detail: {
+        platform: removed.platform,
+        runtimeVersion: removed.runtimeVersion,
+        filename: removed.filename,
+        ...force && { forced: true },
+      },
+    })
+    sendJson(ctx.res, 200, { ok: true })
+  })
+
   let skillsListCache: { revision: number; list: Promise<LibrarySkill[]> } | undefined
   async function cachedSkills(): Promise<LibrarySkill[]> {
     const revision = (await store.tenant()).config_revision
@@ -2232,7 +2373,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   return {
-    server, store, metering, market, auth, composer,
+    server, store, metering, market, runtimePacks, auth, composer,
     get directory() { return directory },
     listen: () => new Promise((resolve) => {
       server.listen(config.port, config.host, () => {

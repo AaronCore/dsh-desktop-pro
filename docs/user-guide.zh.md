@@ -103,6 +103,11 @@ Linux 更新会按当前安装格式下载并校验 DEB 或 AppImage，然后打
 - 客户端启动运行时时会清理内部的 `ELECTRON_RUN_AS_NODE` 设置，避免普通 Agent shell 命令误用 Electron 的 Node 模式。
 - 应用未启用 macOS App Sandbox。Electron 窗口沙箱不等同于 Agent 命令沙箱；Agent 操作还受所用运行时的权限策略、沙箱配置和操作系统授权约束。
 - 内置运行时随客户端发布，不能单独升级。
+- **Agent 离线 Python 与办公库（Windows x64 / macOS Apple Silicon）**：
+  - 个人模式下，当本机未检测到可用 Python 3.10+（或仅有 Windows 商店占位符、未安装 Xcode 命令行工具的 macOS `/usr/bin/python3` 占位符）时，客户端会在窗口显示后自动在后台导入内置 Python 3.12 与办公库；如果本机已有 Python 3.10+ 则默认不导入，若本机缺少办公库，可在 **桌面设置 → Agent 运行环境** 中将「Python 来源」切换为 **内置优先**。
+  - 你可以在 **桌面设置 → Agent 运行环境** 查看当前 Python 路径与状态（内置 / 本机 / 只有占位符 / 安装中 / 未安装 / 组织要求内置但还没准备好 / 已损坏 / 本平台暂不提供）、办公库就绪情况，或进行 **导入运行时包**（仅接受官方签名包）、**修复**、**移除**（同时关闭自动导入）以及 **复制环境信息**。
+  - **请勿自行在访达或资源管理器中解压运行时 zip**，否则会带上系统隔离属性（quarantine / MOTW）导致被拦截或校验失败；请统一通过客户端设置页导入。
+  - **已知限制**：未内置 LibreOffice 与 Poppler（Excel 公式重算、PPT 缩略图、Word 接受修订等依赖 `soffice`/`pdftoppm` 的步骤不可用）；沙箱模式下运行时目录只读，Agent 无法执行 `pip install` 临时装包；仅对客户端自己启动的 `dsh` 生效（复用终端里自启的 `dsh` 或连接自定义地址时不生效）；macOS Intel（x64）和 Linux 安装包不附带离线 Python 运行时；首次使用 matplotlib 生成图表时因字体缓存需写入临时目录会略慢几秒。
 
 实现细节见[桌面客户端架构](desktop-client-architecture.zh.md)和[开发指南](development.zh.md)。
 

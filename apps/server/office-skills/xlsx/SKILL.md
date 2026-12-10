@@ -13,7 +13,9 @@ license: Complete terms in LICENSE.txt
 | **Quick look** at a sheet | `markitdown file.xlsx` — `## SheetName` per sheet; reads `.xlsm` too. No cell coordinates, so don't plan edits from it |
 | **Read** a model (formulas *and* values) | two `load_workbook` passes — see gotchas |
 
-> `openpyxl`, `pandas`, and `markitdown` are preinstalled — do not run `pip install` first; write the script and import directly. Only if an import fails (or the `markitdown` command is missing): `pip install` the missing package.
+> `openpyxl` and `pandas` (along with `defusedxml`, `lxml`, `Pillow`, `numpy`, `matplotlib`) are preinstalled — do not run `pip install` first; write the script and import directly. Note that `markitdown` is not preinstalled. If an import fails and `pip install` fails with a package-not-found or offline error, the machine is offline — do not retry; tell the user directly which package is missing.
+>
+> If you start a temporary local HTTP server, always bind to `127.0.0.1` (never `0.0.0.0`) to avoid OS firewall prompts.
 
 > Script paths below are relative to this skill's directory.
 
@@ -36,6 +38,8 @@ formula cell reads back as `None` to anything reading cached values — `pandas`
 ```bash
 python scripts/recalc.py output.xlsx [timeout_seconds]   # default 30
 ```
+
+> If `soffice` (LibreOffice) is not installed on this machine, `recalc.py` cannot evaluate formulas — skip formula recalculation and tell the user that LibreOffice is unavailable instead of repeatedly trying to install it.
 
 LibreOffice computes the formulas **on a copy**, only their values go into your file, and you get JSON:
 `status` (`success` | `errors_found`), `total_formulas`, `total_errors`, and an
@@ -101,4 +105,4 @@ lone edited cell mid-row is the commonest silent error · guard denominators tha
 
 ## Dependencies
 
-`openpyxl`, `pandas`, `markitdown` (pip, preinstalled — install only if an import fails or the command is missing) · LibreOffice (`soffice`, auto-configured for sandboxed environments via `scripts/office/soffice.py`)
+`openpyxl`, `pandas` (preinstalled in the offline runtime; do not retry `pip install` on offline errors) · `markitdown` (not preinstalled) · LibreOffice (`soffice`, auto-configured for sandboxed environments via `scripts/office/soffice.py`; skip and inform the user if unavailable)

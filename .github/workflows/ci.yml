@@ -548,7 +548,7 @@ jobs:
       # mutates HKCU installer state and desktop shortcuts.
       - name: 缓存 v0.6.1 NSIS 升级夹具 / Cache v0.6.1 NSIS upgrade fixture
         if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && steps.package.outcome == 'success' }}
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}\dsh-desktop-upgrade-fixtures
           key: dsh-desktop-nsis-upgrade-v0.6.1-win-x64

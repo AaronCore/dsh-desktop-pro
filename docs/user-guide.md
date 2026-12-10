@@ -105,6 +105,11 @@ On Linux, updates download and verify the current package format (DEB or AppImag
 - At runtime startup, the client clears its internal `ELECTRON_RUN_AS_NODE` setting so ordinary Agent shell commands do not accidentally use Electron's Node mode.
 - The app does not use the macOS App Sandbox. Electron's window sandbox is separate from any Agent command sandbox; Agent actions also depend on the runtime's permission policy, sandbox configuration, and operating-system grants.
 - The bundled runtime ships with the client and cannot be upgraded separately.
+- **Offline Agent Python & office libraries (Windows x64 / macOS Apple Silicon)**:
+  - In personal mode, when no usable local Python 3.10+ is found (or only Windows Store / macOS CLT placeholders exist), the client automatically imports the built-in Python 3.12 and office libraries in the background after the window opens. If a local Python 3.10+ is already installed, nothing is imported automatically; if it lacks office libraries, switch **Python source** to **Prefer built-in** under **Desktop settings → Agent runtime**.
+  - **Desktop settings → Agent runtime** shows Python status, office library availability, pack version and trust origin, and actions to **Import runtime pack** (signed packs only), **Repair**, **Remove** (which disables auto-import), and **Copy environment info**.
+  - **Do not extract runtime zip files manually in Finder or File Explorer** — that attaches macOS quarantine attributes or Windows MOTW markers; always import through Desktop settings.
+  - **Known limitations**: LibreOffice (`soffice`) and Poppler (`pdftoppm`) are not bundled; the runtime directory is read-only under the sandbox so Agent commands cannot `pip install` extra packages offline; applies only to `dsh` instances launched by the desktop client (not reused terminal instances or Custom remote URLs); macOS Intel (x64) and Linux installers do not bundle an offline Python runtime; matplotlib's first run builds its font cache in the temp directory and may take a few extra seconds.
 
 See [Desktop client architecture](desktop-client-architecture.md) and the [development guide](development.md) for implementation details.
 

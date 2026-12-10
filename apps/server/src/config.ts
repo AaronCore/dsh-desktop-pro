@@ -4,6 +4,7 @@
  * @module @dsh-desktop-pro/server/config
  */
 
+import { dirname, join } from 'node:path'
 import { ATTRIBUTE_KEY_RE, CLAIM_PATH_RE, parseClaimMappings } from './attributes.ts'
 import type { DingTalkConfig } from './identity/dingtalk.ts'
 import type { FeishuConfig } from './identity/feishu.ts'
@@ -95,6 +96,10 @@ export interface ServerConfig {
   directorySync: DirectorySyncConfig
   /** Maximum uploaded `.tgz` plugin package size in bytes. */
   marketPackageMaxBytes: number
+  /** Directory holding tenant-hosted offline Agent runtime zip packs. */
+  runtimePacksDir: string
+  /** Maximum uploaded Agent runtime zip size in bytes. */
+  runtimePackMaxBytes: number
 }
 
 function directoryFrom(env: NodeJS.ProcessEnv): DirectoryConfig | undefined {
@@ -167,12 +172,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   }
   const timeZone = env['DSH_TIMEZONE']?.trim() || 'Asia/Shanghai'
   try { new Intl.DateTimeFormat('en-US', { timeZone }) } catch { throw new Error('DSH_TIMEZONE is not a valid IANA time zone: ' + timeZone) }
+  const databaseUrl = env['DATABASE_URL'] ?? 'sqlite:./data/dsh-server.sqlite'
+  const defaultRuntimePacksDir = (() => {
+    if (databaseUrl.startsWith('sqlite:')) {
+      const dbPath = databaseUrl.slice('sqlite:'.length)
+      if (dbPath !== '' && dbPath !== ':memory:') return join(dirname(dbPath), 'runtime-packs')
+    }
+    return './data/runtime-packs'
+  })()
   const config: ServerConfig = {
     port: Number(env['PORT'] ?? 8080),
     host: env['HOST'] ?? '0.0.0.0',
     publicUrl,
     secret,
-    databaseUrl: env['DATABASE_URL'] ?? 'sqlite:./data/dsh-server.sqlite',
+    databaseUrl,
     tenant: { id: env['DSH_TENANT_ID'] ?? 'default', name: env['DSH_TENANT_NAME'] ?? 'My Organisation' },
     devLogin: flag(env['DSH_DEV_LOGIN']),
     autoProvision: flag(env['DSH_AUTO_PROVISION']),
@@ -186,6 +199,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       maxDisablePercent: Math.min(100, days(env['DSH_DIRECTORY_MAX_DISABLE_PERCENT'], 20)),
     },
     marketPackageMaxBytes: Math.min(100, Math.max(1, days(env['DSH_MARKET_PACKAGE_MAX_MB'], 32) || 32)) * 1024 * 1024,
+    runtimePacksDir: env['DSH_RUNTIME_PACKS_DIR']?.trim() || defaultRuntimePacksDir,
+    runtimePackMaxBytes: Math.min(1024, Math.max(10, days(env['DSH_RUNTIME_PACK_MAX_MB'], 512) || 512)) * 1024 * 1024,
   }
   const directory = directoryFrom(env)
   if (directory !== undefined) config.directory = directory

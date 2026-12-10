@@ -18,7 +18,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffline, validateDesiredState, type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type EnterpriseBranding, type QuotaListResponse, type StatusReport } from '@dsh-desktop-pro/protocol'
+import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffline, validateDesiredState, type AuditEventInput, type CompanyMcpServer, type CompanySkill, type DesiredState, type DeviceAgentRuntimeReport, type EnterpriseBranding, type QuotaListResponse, type StatusReport } from '@dsh-desktop-pro/protocol'
 import type { ClientSettings } from '../client-settings.ts'
 import { MANAGED_STATE_VARIABLE, type ManagedBootRequest } from './managed-boot.ts'
 import { ENROLLMENT_FILE, loadManagedSource, type ManagedSource } from './managed-source.ts'
@@ -60,6 +60,8 @@ export interface EnterpriseOptions {
   runPluginCommand: PluginCommandRunner
   /** The bundled runtime version, for status reports. */
   dshVersion(): string | undefined
+  /** Sanitised local Agent Python runtime summary for device status reports. */
+  agentRuntimeReport?(): DeviceAgentRuntimeReport | undefined
   /** Override poll / offline-retry intervals in tests. */
   pollIntervalMs?: number
   offlineRetryBaseMs?: number
@@ -95,7 +97,7 @@ export interface EnterpriseStatus {
   /** The person joined this organisation themselves; leaving returns the client to personal use. */
   joined?: boolean
   /** Summary of cached company policy (models and denied tools). */
-  policy?: { models: string[]; defaultModel?: string; deniedTools: string[] }
+  policy?: { models: string[]; defaultModel?: string; deniedTools: string[]; agentRuntimePython?: 'bundled' | 'local-first'; agentRuntimePinnedPlatforms?: string[] }
   /** Optional organisation branding (app name, workbench title, sanitized SVG logo). */
   branding?: EnterpriseBranding
 }
@@ -238,6 +240,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   let pollTimer: NodeJS.Timeout | undefined
   let pollTick: (() => Promise<SyncOutcome>) | undefined
   let stopped = false
+  let lastReportedAgentRuntimeJson = ''
+  let reportingAgentRuntime = false
 
   function scheduleOfflineRetry(): void {
     if (stopped || offlineReason === undefined || pollTick === undefined || offlineRetryTimer !== undefined) return
@@ -476,6 +480,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   async function report(state: DesiredState, result: 'applied' | 'partial' | 'failed'): Promise<void> {
     const current = serverSession()
     if (current === undefined) return
+    const agentRuntime = options.agentRuntimeReport?.()
+    const agentRuntimeJson = agentRuntime !== undefined ? JSON.stringify(agentRuntime) : ''
     const statusReport: StatusReport = {
       revision: state.revision,
       result,
@@ -483,9 +489,28 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       clientVersion: options.clientVersion,
       appliedAt: new Date().toISOString(),
       ...options.dshVersion() !== undefined && { dshVersion: options.dshVersion() },
+      ...agentRuntime !== undefined && { agentRuntime },
     }
-    await current.reportStatus(statusReport).catch((error: unknown) => {
+    try {
+      await current.reportStatus(statusReport)
+      if (agentRuntimeJson !== '') lastReportedAgentRuntimeJson = agentRuntimeJson
+    } catch (error) {
       options.log('[enterprise] status report failed: ' + (error instanceof Error ? error.message : String(error)))
+    }
+  }
+
+  function reportAgentRuntimeChange(): void {
+    if (stopped || source.kind !== 'server' || !active()) return
+    const cached = readCache()
+    if (cached === undefined) return
+    const agentRuntime = options.agentRuntimeReport?.()
+    if (agentRuntime === undefined) return
+    if (agentRuntime.pythonKind === 'installing' || agentRuntime.integrity === 'checking') return
+    const json = JSON.stringify(agentRuntime)
+    if (json === lastReportedAgentRuntimeJson || reportingAgentRuntime) return
+    reportingAgentRuntime = true
+    void report(cached.state, problems.length === 0 ? 'applied' : 'partial').finally(() => {
+      reportingAgentRuntime = false
     })
   }
 
@@ -705,10 +730,13 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       }
       if (state.models.default !== undefined && defaultModel === undefined) defaultModel = state.models.default.model
     }
+    const pinnedPlatforms = Object.keys(state.agentRuntime?.packages ?? {})
     return {
       models,
       ...defaultModel !== undefined && { defaultModel },
       deniedTools: [...(state.tools?.deny ?? [])],
+      ...state.agentRuntime?.python !== undefined && { agentRuntimePython: state.agentRuntime.python },
+      ...pinnedPlatforms.length > 0 && { agentRuntimePinnedPlatforms: pinnedPlatforms },
     }
   }
 
@@ -775,6 +803,18 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         skills: state.skills?.map(skill => skill.name),
         mcps: state.mcp?.map(server => server.name),
         deniedTools: state.tools?.deny,
+        agentRuntime: state.agentRuntime === undefined ? undefined : {
+          python: state.agentRuntime.python ?? 'bundled',
+          packages: Object.fromEntries(
+            Object.entries(state.agentRuntime.packages ?? {}).map(([plat, spec]) => [
+              plat,
+              {
+                sha256: spec?.sha256,
+                ...spec?.url !== undefined && { urlHost: (() => { try { return new URL(spec.url).host } catch { return 'invalid' } })() },
+              },
+            ]),
+          ),
+        },
       },
     }
   }
@@ -925,6 +965,19 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     return source.kind === 'file' ? source.state.updates : undefined
   }
 
+  function agentRuntimePolicy(): DesiredState['agentRuntime'] | undefined {
+    if (!active()) return undefined
+    const cached = readCache()
+    if (cached !== undefined) return cached.state.agentRuntime
+    return source.kind === 'file' ? source.state.agentRuntime : undefined
+  }
+
+  /** Enterprise mode defaults to forced built-in Python; personal mode defaults to local-first. */
+  function pythonMode(): 'bundled' | 'local-first' {
+    if (!active()) return 'local-first'
+    return agentRuntimePolicy()?.python ?? 'bundled'
+  }
+
   /** The organisation's name when this machine lets the person opt out to personal mode. */
   function personalOption(): string | undefined {
     if (!isPersonalAllowed()) return undefined
@@ -965,7 +1018,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   return {
     get source() { return source },
     reloadManagedSource, active, dshHome, prepare, launchRequest, afterRuntimeReady, startPolling, checkNow,
-    overlaySettings, status, diagnostics, signOut, joinOrganisation, companySkills, setCompanySkill, companyMcps, setCompanyMcp, companyQuotas, managedUpdates, personalOption, choosePersonal, beforeLaunch,
+    overlaySettings, status, diagnostics, signOut, joinOrganisation, companySkills, setCompanySkill, companyMcps, setCompanyMcp, companyQuotas, managedUpdates, agentRuntimePolicy, pythonMode, reportAgentRuntimeChange, personalOption, choosePersonal, beforeLaunch,
     stop: () => {
       stopped = true
       if (pollTimer !== undefined) clearInterval(pollTimer)

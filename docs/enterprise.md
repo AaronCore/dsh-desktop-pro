@@ -148,8 +148,20 @@ Profiles apply everyone → departments (top down) → person. Settings follow t
 | `updates.feedUrl` / `autoCheck` | Intranet update feed, or no automatic checks |
 | `offline.graceDays` | Days a cached configuration keeps working offline |
 | `allowPersonal` | File mode only: allow switching to personal mode (server mode sets it in `enrollment.json`) |
+| `agentRuntime.python` | Offline Python policy: `bundled` (default, enforced) or `local-first` (prefer local Python 3.10+) |
+| `agentRuntime.packages` | Optional per-platform (`win-x64` / `mac-arm64`) `{ sha256, url? }` overriding the client's built-in runtime pack |
 
-Denied tools are taken out of the model's tool list. A call that still arrives (a tool from a plugin installed mid-session) is refused with the configured reason and reported to the audit log — tool name and time only, never arguments. `run_code`, the code-mode transport, cannot be unlisted, only refused.
+Denied tools are taken out of the model's tool list. A call that still arrives (a tool from a plugin installed mid-session) is refused with the configured reason and reported to the audit log — tool name and time only, never arguments. `run_code`, the code-mode transport, cannot be unlisted, only refused. If a profile denies terminal tools such as `bash` or `pwsh`, Python scripts cannot run regardless of the offline Python runtime setting.
+
+### Offline Agent runtime (Python + office libraries)
+
+- **Default behavior**: Windows x64 and macOS Apple Silicon (arm64) enterprise clients enforce the built-in offline Python 3.12 runtime and office libraries (`defusedxml`, `lxml`, `python-docx`, `openpyxl`, `python-pptx`, `pypdf`, `pdfplumber`, `reportlab`, `Pillow`, `pandas`, `numpy`, `matplotlib`, plus CommonJS `docx`, `pptxgenjs`, `react`, `react-dom`, `react-icons`, `sharp`, and `pdf-lib` via `NODE_PATH`). When not yet ready, missing-runtime shims fail explicitly rather than falling back to local Python.
+- **Soft control (ADR-0004)**: enforcing the built-in pack keeps Python and library versions consistent across employee machines; the extracted files still live in the user's data directory.
+- **Custom distribution (Channels A / B)**:
+  - **MDM push (A)**: place the runtime zip under `<systemManagedDir>/runtimes/` (`%ProgramData%\DSH Desktop Pro\runtimes\` on Windows; `/Library/Application Support/DSH Desktop Pro/runtimes/` on macOS). Packs placed there must carry a valid release signature or match the `sha256` pinned in desired state.
+  - **Intranet download & server-hosted packs (B)**: pin `sha256` (and optional `url`, HTTP/HTTPS without credentials) under `agentRuntime.packages` in `managed.json` or the console's **Profile → Advanced & history → Agent runtime**. In server mode, administrators can also upload runtime zips directly in that panel to host them on the management server (`DSH_RUNTIME_PACKS_DIR`, defaulting to `runtime-packs/` beside SQLite or `./data/runtime-packs/`, and `DSH_RUNTIME_PACK_MAX_MB`, defaulting to 512 MB) and fill the download URL in one click. Pinned enterprise packs do not require an official release signature.
+- **Hardened deployment (optional)**: IT may place an extracted runtime directory under `<systemManagedDir>/runtimes/agent/<version>/` with administrator-only write permissions. After confirming the current user cannot write it and verifying its signature or pinned hash, the client points `current` directly to it without copying into the user directory. If writable by the user, it is ignored; if startup verification detects tampering, the client disables `current` and reports the corruption without attempting repair.
+- **Device reporting, allowlisting & supply-chain verification**: clients include sanitized Agent runtime diagnostics (Python status, pack version, trust, hardened flag, and integrity alerts) in status reports displayed under **Devices & access**. Every pack contains `runtime.json` listing all file sizes and SHA-256 digests, and releases ship with a CycloneDX SBOM (`*.sbom.cdx.json`) and GitHub build provenance (`gh attestation verify`).
 
 ## Known limitations
 
@@ -163,6 +175,7 @@ Denied tools are taken out of the model's tool list. A call that still arrives (
 - A person in several departments gets their primary department.
 - The Feishu, DingTalk and WeCom connectors are checked against the documented endpoints and shapes; only a real organisation's app confirms the platforms still answer that way, so preview the first sync in the console.
 - Staged rollout is planned.
+- **Offline runtime limitations**: LibreOffice (`soffice`) and Poppler (`pdftoppm`) are not bundled, so Excel formula recalculation, PPT thumbnail grids, and Word tracked-change acceptance scripts are unavailable; macOS Intel (x64) and Linux x64 installers do not bundle an offline Python runtime; `PYTHONNOUSERSITE=1` and `PIP_NO_INDEX=1` are inherited by stdio MCP servers spawned by `dsh` when the built-in Python is active (configure an absolute interpreter path for MCP servers that rely on user-site Python packages); Smart-mode reuse of a terminal-started `dsh` or custom remote Web UI targets does not receive the client's built-in Python environment.
 
 ## Troubleshooting
 

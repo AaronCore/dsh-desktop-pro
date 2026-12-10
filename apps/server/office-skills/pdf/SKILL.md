@@ -10,6 +10,8 @@ license: Complete terms in LICENSE.txt
 
 This guide covers essential PDF processing operations using Python libraries and command-line tools. For advanced features, JavaScript libraries, and detailed examples, see REFERENCE.md. If you need to fill out a PDF form, read FORMS.md and follow its instructions.
 
+> **Offline environment note:** `pypdf`, `pdfplumber`, `reportlab`, `Pillow`, and Node `pdf-lib` are preinstalled — import/`require` them directly without running `pip install` or `npm install` first. If `pip install` fails because the machine is offline (for example for `pytesseract`), do not retry and tell the user which package is missing. Command-line tools (`pdftotext`/`pdftoppm`/`pdfimages` from Poppler, `qpdf`, `pdftk`, `soffice`) may not be installed on desktop client machines — if missing, skip those steps and tell the user instead of repeatedly trying to install them. If starting a temporary local HTTP server, always bind to `127.0.0.1`.
+
 ## Quick Start
 
 ```python

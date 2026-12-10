@@ -63,6 +63,9 @@ const KNOWN_ERRORS = {
   body_too_large: t('上传文件体积超过服务端允许的上限'),
   package_name_mismatch: t('上传的插件包名与当前更新的插件不一致'),
   plugin_in_use: t('该插件仍被场景包设为必装，请先从相关场景包移除，或确认同步移除后下架'),
+  invalid_runtime_pack: t('运行时包格式无效，请上传通过构建脚本生成的 .zip 文件（必须包含有效的 runtime.json）'),
+  runtime_pack_not_found: t('未找到指定的托管运行时包'),
+  runtime_pack_in_use: t('该运行时包仍被场景包引用，请先从相关场景包移除或确认强制删除'),
 }
 
 function describeError(code, status) {

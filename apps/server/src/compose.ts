@@ -104,7 +104,7 @@ function credentialiseMcpSecrets(state: DesiredState): void {
 }
 
 /** Optional sections a client can parse. Older clients reject unknown keys wholesale, so newer sections are capability-gated. */
-export interface ComposeCapabilities { mcp?: boolean; branding?: boolean; modelCapabilities?: boolean }
+export interface ComposeCapabilities { mcp?: boolean; branding?: boolean; modelCapabilities?: boolean; agentRuntime?: boolean }
 
 export interface CatalogSnapshot {
   models: CatalogModel[]
@@ -147,7 +147,7 @@ export function createComposer(
   let cacheScope = ''
 
   /** The person's configuration without credentials. Pure: nothing is issued or written. */
-  async function content(person: User, includeMcp: boolean, includeBranding: boolean, includeModelCapabilities: boolean): Promise<Content> {
+  async function content(person: User, includeMcp: boolean, includeBranding: boolean, includeModelCapabilities: boolean, includeAgentRuntime: boolean): Promise<Content> {
     const tenant = await store.tenant()
     const marketBucket = market === undefined ? 0 : market.tokenBucket()
     const scope = String(tenant.config_revision) + '|' + String(marketBucket)
@@ -155,7 +155,7 @@ export function createComposer(
       cache.clear()
       cacheScope = scope
     }
-    const cacheKey = person.id + '|' + (includeMcp ? 'm' : '-') + (includeBranding ? 'b' : '-') + (includeModelCapabilities ? 'c' : '-')
+    const cacheKey = person.id + '|' + (includeMcp ? 'm' : '-') + (includeBranding ? 'b' : '-') + (includeModelCapabilities ? 'c' : '-') + (includeAgentRuntime ? 'a' : '-')
     const cached = cache.get(cacheKey)
     if (cached !== undefined && cached.revision === tenant.config_revision && cached.marketBucket === marketBucket) return cached.content
     const layers = await store.profilesFor(person)
@@ -240,6 +240,7 @@ export function createComposer(
     // document closed-world and would reject every setting if this optional key
     // were present, so the server strips the section for them per device.
     if (!includeMcp) delete merged.mcp
+    if (!includeAgentRuntime) delete merged.agentRuntime
     let hasProxiedMcp = false
     if (merged.mcp !== undefined && fromMarket !== undefined && fromMarket.proxiedMcpIds.size > 0) {
       const publicBase = config.publicUrl.replace(/\/$/, '')
@@ -410,6 +411,7 @@ export function createComposer(
       capabilities.mcp !== false,
       capabilities.branding !== false,
       capabilities.modelCapabilities !== false,
+      capabilities.agentRuntime !== false,
     )
     // A fresh object each time: the cached one must not pick up a device's key.
     const state: DesiredState = { ...configuration.state, issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }
@@ -433,11 +435,12 @@ export function createComposer(
       const includeMcp = capabilities?.mcp !== false
       const includeBranding = capabilities?.branding !== false
       const includeModelCapabilities = capabilities?.modelCapabilities !== false
-      const state = await compose(person, deviceId, { mcp: includeMcp, branding: includeBranding, modelCapabilities: includeModelCapabilities })
+      const includeAgentRuntime = capabilities?.agentRuntime !== false
+      const state = await compose(person, deviceId, { mcp: includeMcp, branding: includeBranding, modelCapabilities: includeModelCapabilities, agentRuntime: includeAgentRuntime })
       const key = await store.signingKey()
       return {
         signed: signDocument(state, key.privateKeyPem),
-        fingerprint: deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities), await keyRow(deviceId)),
+        fingerprint: deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities, includeAgentRuntime), await keyRow(deviceId)),
       }
     },
     async expected(devices) {
@@ -460,7 +463,8 @@ export function createComposer(
           const includeMcp = proto >= 3
           const includeBranding = proto >= 4
           const includeModelCapabilities = proto >= 5
-          out.set(device.id, deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities), keyOf.get(device.id)))
+          const includeAgentRuntime = proto >= 6
+          out.set(device.id, deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities, includeAgentRuntime), keyOf.get(device.id)))
         }
       }
       return out

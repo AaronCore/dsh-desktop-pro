@@ -160,3 +160,40 @@ for (const [label, spec] of [
   assert.equal(res.path, '$.plugins.required[0].spec')
 }
 console.log('✓ enterprise branding validates inline SVG / safe PNG data URLs and rejects unsafe payloads')
+
+// Offline Agent runtime policy validation & profile merging
+const validAr = validateDesiredState({
+  ...base,
+  agentRuntime: {
+    python: 'bundled',
+    packages: {
+      'win-x64': { sha256: 'A'.repeat(64), url: 'http://intranet.example/rt.zip' },
+      'mac-arm64': { sha256: 'b'.repeat(64) },
+    },
+  },
+})
+assert.equal(validAr.ok, true)
+assert.equal(validAr.value.agentRuntime.packages['win-x64'].sha256, 'a'.repeat(64), 'sha256 normalizes to lowercase')
+
+for (const [label, arDoc, path] of [
+  ['invalid python mode', { python: 'system' }, '$.agentRuntime.python'],
+  ['unknown platform key', { packages: { 'linux-x64': { sha256: 'a'.repeat(64) } } }, '$.agentRuntime.packages.linux-x64'],
+  ['short sha256', { packages: { 'win-x64': { sha256: 'abcd' } } }, '$.agentRuntime.packages.win-x64.sha256'],
+  ['non-hex sha256', { packages: { 'win-x64': { sha256: 'g'.repeat(64) } } }, '$.agentRuntime.packages.win-x64.sha256'],
+  ['url with credentials', { packages: { 'mac-arm64': { sha256: 'a'.repeat(64), url: 'https://u:p@host/rt.zip' } } }, '$.agentRuntime.packages.mac-arm64.url'],
+  ['non-http url', { packages: { 'mac-arm64': { sha256: 'a'.repeat(64), url: 'file:///tmp/rt.zip' } } }, '$.agentRuntime.packages.mac-arm64.url'],
+]) {
+  const res = validateDesiredState({ ...base, agentRuntime: arDoc })
+  assert.equal(res.ok, false, label)
+  assert.equal(res.path, path, label + ': ' + JSON.stringify(res))
+}
+
+const arMerged = mergeProfiles([
+  { agentRuntime: { python: 'bundled', packages: { 'win-x64': { sha256: '1'.repeat(64) } } } },
+  { agentRuntime: { python: 'local-first', packages: { 'mac-arm64': { sha256: '2'.repeat(64) } } } },
+])
+assert.equal(arMerged.agentRuntime.python, 'local-first')
+assert.equal(arMerged.agentRuntime.packages['win-x64'].sha256, '1'.repeat(64))
+assert.equal(arMerged.agentRuntime.packages['mac-arm64'].sha256, '2'.repeat(64))
+assert.equal(validateProfileSpec(arMerged).ok, true)
+console.log('✓ agentRuntime policy validation and profile merge rules verified')

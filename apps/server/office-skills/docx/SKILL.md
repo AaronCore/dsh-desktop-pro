@@ -20,6 +20,9 @@ A `.docx` is a ZIP archive of XML files. Choose your approach by task:
 
 `docx` is preinstalled — do not run `npm install` first; write the script and `require('docx')` directly. Only if that require fails: `npm install docx`. The model knows the API; these are the footguns:
 
+- **Preinstalled Python & offline environments:** Python document packages (`defusedxml`, `lxml`, `python-docx`, `Pillow`) are preinstalled. If `pip install` fails because the machine is offline or cannot reach PyPI, do not retry; tell the user directly which package is missing.
+- **Local HTTP servers:** If you start a temporary local HTTP server to preview or test files, always bind to `127.0.0.1` (never `0.0.0.0`) so the OS firewall does not prompt.
+
 - **Page size defaults to A4.** For US Letter set `page: { size: { width: 12240, height: 15840 } }` (DXA; 1440 = 1″).
 - **Landscape:** pass portrait dimensions and `orientation: PageOrientation.LANDSCAPE` — docx-js swaps width/height internally.
 - **Tables need dual widths:** set `columnWidths` on the table AND `width` on every cell, both in `WidthType.DXA` (PERCENTAGE breaks in Google Docs). Column widths must sum to the table width.
@@ -35,7 +38,7 @@ A `.docx` is a ZIP archive of XML files. Choose your approach by task:
 
 ## Verify the output
 
-After writing a `.docx`, render it and look at it:
+After writing a `.docx`, render it and look at it (note: if `soffice` or `pdftoppm` is not installed on this machine, skip the conversion/rendering steps and tell the user rather than attempting to install LibreOffice or Poppler repeatedly):
 
 ```bash
 zip -d output.docx '*/' >/dev/null || true   # drop the ZIP's folder entries: Word has refused a file that has them when opened through a cloud co-editing service
@@ -63,7 +66,7 @@ Word splits text across many `<w:r>` runs (revision ids, spell-check markers), s
 
 **Tracked changes:** when redlining, validate with `--author "<the name you redlined under>"` (needs `--original`) — it reports any text you changed without a `<w:ins>`/`<w:del>` around it, which is easy to do by accident and invisible in the accepted view. Wrap runs in `<w:ins>`/`<w:del>` with `w:id`, `w:author`, `w:date` attributes. Inside `<w:del>`, the text element is `<w:delText>`, not `<w:t>`. A deleted paragraph mark (`<w:pPr><w:rPr><w:del w:id=".." w:author=".." w:date=".."/></w:rPr></w:pPr>`) means "merge this paragraph into the next" — so deleting a paragraph outright is that plus a `<w:del>` around every run. The `<w:del/>` must come before the rPr's other children; their order is schema-enforced.
 
-To produce a clean copy with all tracked changes accepted: `python scripts/accept_changes.py in.docx out.docx`.
+To produce a clean copy with all tracked changes accepted: `python scripts/accept_changes.py in.docx out.docx` (requires LibreOffice `soffice`; if missing, skip and inform the user).
 
 Accepting a deleted paragraph mark should join that paragraph to the one below it, so a paragraph whose runs are *all* deleted vanishes. Word does this; `accept_changes.py` and `pandoc --track-changes=accept` don't always. Both fail the same way — they strip the deleted text but leave the emptied paragraph behind, which reads as a stray empty bullet when it was auto-numbered:
 
@@ -89,4 +92,4 @@ The script writes `comments.xml`, `commentsExtended.xml`, `commentsIds.xml`, `co
 
 ## Dependencies
 
-`docx` (npm, preinstalled — install only if `require('docx')` fails) · `pandoc` · LibreOffice (`soffice`) · `pdftoppm` (Poppler)
+`docx` (npm, preinstalled — install only if `require('docx')` fails) · `defusedxml`, `lxml`, `python-docx`, `Pillow` (preinstalled in the offline runtime; do not retry `pip install` on offline errors) · `pandoc` · LibreOffice (`soffice`, skip and inform the user if unavailable) · `pdftoppm` (Poppler, skip and inform the user if unavailable)

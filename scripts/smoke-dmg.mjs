@@ -15,7 +15,8 @@
  */
 
 import { execFile as execFileCallback, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -94,6 +95,23 @@ async function takeAppOutOfVolume() {
   // trip is exactly the "app is damaged" state electron-builder.yml's signing
   // identity exists to avoid, and it is invisible in the unpacked directory.
   await execFile('codesign', ['--verify', '--strict', join(staged, bundle)])
+  // Verify bundled Agent runtime resource presence according to architecture and pin.json.
+  const runtimeDir = join(staged, bundle, 'Contents', 'Resources', 'agent-runtime')
+  const pinPath = join(APP_DIR, 'runtime-packs', 'agent', 'pin.json')
+  const pin = existsSync(pinPath) ? JSON.parse(readFileSync(pinPath, 'utf8')) : undefined
+  const pinnedSha = process.arch === 'arm64' ? pin?.packages?.['mac-arm64']?.sha256 : undefined
+  if (process.arch === 'arm64' && typeof pinnedSha === 'string' && /^[0-9a-f]{64}$/i.test(pinnedSha)) {
+    const zips = existsSync(runtimeDir) ? (await readdir(runtimeDir)).filter(f => f.endsWith('.zip')) : []
+    if (zips.length !== 1) throw new Error('expected exactly 1 DMG agent-runtime zip on arm64, got: ' + zips.join(', '))
+    const actualSha = createHash('sha256').update(readFileSync(join(runtimeDir, zips[0]))).digest('hex')
+    if (actualSha !== pinnedSha.toLowerCase()) {
+      throw new Error(`DMG agent-runtime zip sha256 mismatch: expected ${pinnedSha}, got ${actualSha}`)
+    }
+    console.log('✓ DMG bundle includes verified mac-arm64 Agent runtime zip: ' + zips[0])
+  } else if (process.arch !== 'arm64' && existsSync(runtimeDir)) {
+    const zips = (await readdir(runtimeDir)).filter(f => f.endsWith('.zip'))
+    if (zips.length > 0) throw new Error('macOS x64 DMG must not bundle agent-runtime zip: ' + zips.join(', '))
+  }
   console.log('✓ mounted, copied out, and the bundle still verifies: ' + bundle)
   return copied
 }

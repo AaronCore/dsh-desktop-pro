@@ -297,6 +297,8 @@ docker compose -f deploy/docker-compose.yml exec server node src/main.ts recover
 | `updates.feedUrl` / `autoCheck` | 内网更新源，或者关闭自动检查更新 |
 | `offline.graceDays` | 断网后继续使用缓存配置的天数 |
 | `allowPersonal` | 仅文件模式：允许员工改用个人模式（服务端模式在 `enrollment.json` 里设置） |
+| `agentRuntime.python` | 离线 Python 策略：`bundled`（默认，强制内置）或 `local-first`（优先本机 Python 3.10+） |
+| `agentRuntime.packages` | 可选按平台（`win-x64` / `mac-arm64`）指定 `{ sha256, url? }` 覆盖客户端内置运行时包 |
 
 常见的工具名：`bash`、`pwsh`、`run_code`（代码执行）、`terminal_open` 等终端工具、`write` / `edit` / `apply_patch`（写文件）、`web_fetch` / `web_search`。
 
@@ -305,6 +307,17 @@ docker compose -f deploy/docker-compose.yml exec server node src/main.ts recover
 - 被禁用的工具不会出现在模型的工具列表里。
 - 万一被调用（比如运行中途装上的插件带来的工具），会被拦下，模型收到配置的原因；每次拦截都会上报到控制台的审计日志，只记工具名和时间，不记参数。
 - `run_code`（代码模式的执行入口）没法从列表里去掉，只能拦截调用。
+- 如果场景包禁用了 `bash` / `pwsh` 等终端工具，Agent 将无法执行 Python 脚本，这与是否配置离线 Python 运行时无关。
+
+### Agent 离线运行时（Python + 办公库）
+
+- **默认行为**：Windows x64 与 macOS Apple Silicon (arm64) 的企业客户端默认强制使用内置离线 Python 3.12 及办公库（包含 `defusedxml`、`lxml`、`python-docx`、`openpyxl`、`python-pptx`、`pypdf`、`pdfplumber`、`reportlab`、`Pillow`、`pandas`、`numpy`、`matplotlib`，以及通过 `NODE_PATH` 暴露的 `docx`、`pptxgenjs`、`react`、`react-dom`、`react-icons`、`sharp`、`pdf-lib`），缺失时不回退到本机 Python，而是通过报错入口明确提示员工等待导入或联系 IT。
+- **定位说明（软管控）**：强制内置用于保证团队 Python 与依赖版本一致；运行时解压在用户自己的数据目录下，与 ADR-0004 一致，属于软管控而非安全边界。
+- **自定义分发与离线覆盖（A / B 渠道）**：
+  - **MDM 推送（A）**：把运行时 zip 放到系统托管目录的 `runtimes/` 子目录下（Windows：`%ProgramData%\DSH Desktop Pro\runtimes\`；macOS：`/Library/Application Support/DSH Desktop Pro/runtimes/`）。系统目录里的包必须带官方发布签名，或匹配期望状态里固定的 `sha256`。
+  - **内网地址下载与控制台托管（B）**：在控制台场景包「高级与历史 → Agent 运行环境」或 `managed.json` 的 `agentRuntime.packages` 中为 `win-x64` / `mac-arm64` 固定 `sha256` 并填写内网 `url`（支持 HTTP/HTTPS，下载不带凭据），客户端走系统代理和证书库下载校验。服务端模式下也可以直接在该面板上传运行时 zip 由管理服务端托管（存储目录由 `DSH_RUNTIME_PACKS_DIR` 指定，默认随 `DATABASE_URL` SQLite 文件旁边的 `runtime-packs/` 或 `./data/runtime-packs/`；单包上限由 `DSH_RUNTIME_PACK_MAX_MB` 配置，默认 512 MB），并一键填入下载地址。固定了 `sha256` 的企业自建包可以不带官方发布签名；只有企业固定哈希但低于客户端最低允许版本时仍允许导入（界面、日志和控制台均会提示）。
+- **加固部署（可选，防篡改与系统目录直连）**：IT 将解压校验后的运行时目录放到 `<systemManagedDir>/runtimes/agent/<version>/` 并设为仅管理员可写（普通用户只读），且清单带官方签名或匹配期望状态固定哈希时，客户端验证后直接通过 `current` 指向该目录、不复制到用户数据目录。若当前用户可写该目录则自动忽略并按普通 A 渠道处理；若启动核对发现异常则立即停用并上报控制台，不自动修复。
+- **设备状态上报与白名单核对**：服务端模式下客户端随状态报告向控制台上报每台设备的 Agent Python 运行时状态、版本、信任来源、部署方式（用户目录 / 加固部署）及完整性异常，可在「设备与接入」页面查看。运行时包根目录带有 `runtime.json`（含全量文件的大小与 SHA-256），每次发布附带 CycloneDX SBOM（`*.sbom.cdx.json`）及 GitHub 构建证明，可用 `gh attestation verify` 核对。
 
 ## 已知限制
 
@@ -318,6 +331,7 @@ docker compose -f deploy/docker-compose.yml exec server node src/main.ts recover
 - 一人多部门时只取主部门。
 - 飞书、钉钉、企业微信的接入已经按官方文档的接口和返回格式做了自动检查，但只有真实企业的应用能确认平台现在仍是这样返回的；第一次接入请先在控制台「预览」。
 - 灰度发布功能仍在后续版本规划中。
+- **离线运行时已知限制**：未内置 LibreOffice（`soffice`）和 Poppler（`pdftoppm`），Excel 公式重算、PPT 缩略图与 Word 接受修订功能不可用；macOS Intel（x64）与 Linux 安装包不附带离线 Python 运行时，仍使用本机 Python；内置运行时期间 `PYTHONNOUSERSITE=1` 与 `PIP_NO_INDEX=1` 会随进程环境一并传给 `dsh` 启动的 stdio MCP 服务（依赖本机用户级 Python 包的 MCP 建议写绝对解释器路径）；智能模式复用用户已在终端启动的 `dsh` 或使用自定义远程地址时，内置运行时不生效（企业模式固定使用内置 `dsh`）。
 
 ## 排错
 

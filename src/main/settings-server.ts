@@ -38,6 +38,11 @@ export interface SettingsServerOptions {
   requestLocalWebPortSave: (value: unknown, remoteCaller: boolean) => Promise<SaveResult>
   requestDshDataModeSave: (value: unknown) => SaveResult
   switchConnectionMode: () => Promise<{ switched: boolean; error?: string }>
+  setAgentPythonSource?: (value: unknown) => SaveResult | Promise<SaveResult>
+  importAgentRuntimeZip?: () => Promise<{ ok: boolean; version?: string; error?: string; cancelled?: boolean }>
+  repairAgentRuntime?: () => Promise<{ ok: boolean; error?: string }>
+  removeAgentRuntime?: () => Promise<{ ok: boolean; error?: string }>
+  copyAgentRuntimeInfo?: () => { ok: boolean; text?: string; error?: string }
 }
 
 function jsonHeaders(): Record<string, string> {
@@ -254,6 +259,56 @@ export function createSettingsServer(options: SettingsServerOptions) {
       }
       if (pathname === '/desktop/dsh-data-mode' && req.method === 'POST') {
         readSettingsBody(req, res, 'dshDataMode', requestDshDataModeSave)
+        return
+      }
+      if (pathname === '/desktop/agent-runtime/source' && req.method === 'POST') {
+        if (options.setAgentPythonSource === undefined) {
+          writeJson(res, 501, { saved: false, error: 'agent runtime not configured' })
+          return
+        }
+        readSettingsBody(req, res, 'source', options.setAgentPythonSource)
+        return
+      }
+      if (pathname === '/desktop/agent-runtime/import' && req.method === 'POST') {
+        if (options.importAgentRuntimeZip === undefined) {
+          writeJson(res, 501, { ok: false, error: 'agent runtime not configured' })
+          return
+        }
+        void options.importAgentRuntimeZip().then(
+          result => { writeJson(res, result.ok || result.cancelled === true ? 200 : 400, result) },
+          (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
+        )
+        return
+      }
+      if (pathname === '/desktop/agent-runtime/repair' && req.method === 'POST') {
+        if (options.repairAgentRuntime === undefined) {
+          writeJson(res, 501, { ok: false, error: 'agent runtime not configured' })
+          return
+        }
+        void options.repairAgentRuntime().then(
+          result => { writeJson(res, result.ok ? 200 : 400, result) },
+          (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
+        )
+        return
+      }
+      if (pathname === '/desktop/agent-runtime/remove' && req.method === 'POST') {
+        if (options.removeAgentRuntime === undefined) {
+          writeJson(res, 501, { ok: false, error: 'agent runtime not configured' })
+          return
+        }
+        void options.removeAgentRuntime().then(
+          result => { writeJson(res, result.ok ? 200 : 400, result) },
+          (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
+        )
+        return
+      }
+      if (pathname === '/desktop/agent-runtime/copy' && req.method === 'POST') {
+        if (options.copyAgentRuntimeInfo === undefined) {
+          writeJson(res, 501, { ok: false, error: 'agent runtime not configured' })
+          return
+        }
+        const result = options.copyAgentRuntimeInfo()
+        writeJson(res, result.ok ? 200 : 400, result)
         return
       }
       if (pathname === '/desktop/switch' && req.method === 'POST') {

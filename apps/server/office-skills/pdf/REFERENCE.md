@@ -48,12 +48,12 @@ for i, page in enumerate(pdf):
 
 ### pdf-lib (MIT License)
 
-pdf-lib is a powerful JavaScript library for creating and modifying PDF documents in any JavaScript environment.
+pdf-lib is a powerful JavaScript library for creating and modifying PDF documents in any JavaScript environment. `pdf-lib` is preinstalled for CommonJS `require('pdf-lib')` via `NODE_PATH` (note: `NODE_PATH` does not apply to ESM `import`, so use `require()` in standalone scripts).
 
 #### Load and Manipulate Existing PDF
 ```javascript
-import { PDFDocument } from 'pdf-lib';
-import fs from 'fs';
+const { PDFDocument } = require('pdf-lib');
+const fs = require('fs');
 
 async function manipulatePDF() {
     // Load existing PDF
@@ -80,8 +80,8 @@ async function manipulatePDF() {
 
 #### Create Complex PDFs from Scratch
 ```javascript
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
-import fs from 'fs';
+const { PDFDocument, rgb, StandardFonts } = require('pdf-lib');
+const fs = require('fs');
 
 async function createPDF() {
     const pdfDoc = await PDFDocument.create();
@@ -141,8 +141,8 @@ async function createPDF() {
 
 #### Advanced Merge and Split Operations
 ```javascript
-import { PDFDocument } from 'pdf-lib';
-import fs from 'fs';
+const { PDFDocument } = require('pdf-lib');
+const fs = require('fs');
 
 async function mergePDFs() {
     // Create new document
@@ -171,6 +171,8 @@ async function mergePDFs() {
 ### pdfjs-dist (Apache License)
 
 PDF.js is Mozilla's JavaScript library for rendering PDFs in the browser.
+
+> **Not preinstalled:** `pdfjs-dist` is ESM-only and is not included in the offline Agent runtime. Install it in your project directory before using (`npm install pdfjs-dist`).
 
 #### Basic PDF Loading and Rendering
 ```javascript

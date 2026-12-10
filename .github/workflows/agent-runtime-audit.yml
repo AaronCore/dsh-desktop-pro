@@ -1,0 +1,99 @@
+# 每天检查 Agent 离线运行时包依赖（Python / Node / CPython 3.12）的已知漏洞和上游安全更新。
+name: Agent 运行时漏洞与更新审计 / Agent runtime audit
+
+on:
+  schedule:
+    - cron: "29 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    name: 依赖漏洞与 CPython 3.12 检查 / Audit runtime dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: 检出仓库 / Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: 安装 pnpm / Setup pnpm
+        uses: pnpm/action-setup@f520eceda224fe1a4aed5a2a27a194379a409996 # v6
+
+      - name: 安装 Node.js / Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+
+      - name: 安装 uv / Setup uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      - name: 审计 Python 依赖 / Run pip-audit
+        id: py
+        shell: bash
+        run: |
+          set -uo pipefail
+          # 剥离环境标记以检查完整锁文件中的已知 CVE
+          uvx pip-audit -r runtime-packs/agent/requirements.lock --no-deps --disable-pip --format json > py-audit.json 2> py-audit.err || PY_FAIL=1
+          echo "failed=${PY_FAIL:-0}" >> "$GITHUB_OUTPUT"
+
+      - name: 审计 Node 依赖 / Run pnpm audit
+        id: node
+        shell: bash
+        run: |
+          set -uo pipefail
+          pnpm --dir runtime-packs/agent audit --json > node-audit.json 2> node-audit.err || NODE_FAIL=1
+          echo "failed=${NODE_FAIL:-0}" >> "$GITHUB_OUTPUT"
+
+      - name: 检查 CPython 3.12 新版本 / Check CPython 3.12 upstream
+        id: cpython
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module -e "
+            import { readFileSync } from 'node:fs';
+            const pin = JSON.parse(readFileSync('runtime-packs/agent/pin.json', 'utf8'));
+            const pinnedWin = pin.packages['win-x64'].pythonInterpreter.version;
+            const nuget = await (await fetch('https://api.nuget.org/v3-flatcontainer/python/index.json')).json();
+            const latest312 = nuget.versions.filter(v => /^3\\.12\\.\\d+$/.test(v)).at(-1);
+            const behind = latest312 && latest312 !== pinnedWin ? '1' : '0';
+            console.log('pinned=' + pinnedWin + ' latest=' + latest312 + ' behind=' + behind);
+            process.stdout.write('');
+          " > cpython-check.txt
+          cat cpython-check.txt
+          if grep -q "behind=1" cpython-check.txt; then
+            echo "behind=1" >> "$GITHUB_OUTPUT"
+            echo "summary=$(cat cpython-check.txt)" >> "$GITHUB_OUTPUT"
+          else
+            echo "behind=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 发现问题时开 issue / Open issue on findings
+        if: steps.py.outputs.failed == '1' || steps.node.outputs.failed == '1' || steps.cpython.outputs.behind == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PY_FAIL: ${{ steps.py.outputs.failed }}
+          NODE_FAIL: ${{ steps.node.outputs.failed }}
+          CPY_BEHIND: ${{ steps.cpython.outputs.behind }}
+          CPY_SUMMARY: ${{ steps.cpython.outputs.summary }}
+        run: |
+          set -euo pipefail
+          DAY="$(date -u +%Y-%m-%d)"
+          TITLE="Agent 运行时安全与版本审计告警（$DAY）"
+          if gh issue list --state open --limit 50 --json title --jq '.[].title' | grep -Fq "Agent 运行时安全与版本审计告警"; then
+            echo "已有未关闭的审计告警 issue，跳过重复创建。"
+            exit 0
+          fi
+          {
+            echo "每日自动化审计在 Agent 离线运行时包中发现待处理项："
+            echo ""
+            echo "- \`pip-audit\` 告警：\`$PY_FAIL\`"
+            echo "- \`pnpm audit\` 告警：\`$NODE_FAIL\`"
+            echo "- CPython 3.12 上游更新：\`$CPY_BEHIND\` ($CPY_SUMMARY)"
+            echo ""
+            echo "请核对 \`runtime-packs/agent/requirements.lock\`、\`runtime-packs/agent/pnpm-lock.yaml\` 与 \`runtime-packs/agent/pin.json\`，按 \`docs/agent-runtime-pack.md\` 第 5.5 节发布新版运行时包并更新 \`pin.json\`。"
+          } > audit-body.md
+          gh issue create --title "$TITLE" --body-file audit-body.md

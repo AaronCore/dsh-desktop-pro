@@ -275,4 +275,33 @@ assert.equal(safeHttpUrl('//evil.example'), undefined)
 assert.equal(safeHttpUrl('https://example.com'), 'https://example.com')
 console.log('✓ safeHttpUrl keeps http(s) hrefs and drops javascript/data/protocol-relative URLs')
 
+for (const key of [
+  'Agent 运行环境',
+  '64 位十六进制 SHA-256（留空则使用客户端内置包）',
+  '可选，例如 https://intranet.example.com/runtime.zip',
+  'SHA-256 必须是 64 位十六进制字符',
+  '固定运行时包 zip 的校验哈希；固定哈希后即使没有官方发布签名也可导入企业自建包',
+  '内网下载地址（可选）',
+  '客户端本地无匹配包时从该地址下载，支持 HTTP/HTTPS',
+  '控制员工电脑上 Agent 执行 Python 脚本及办公库时的运行时来源；企业模式默认强制使用内置运行时',
+  'Python 运行时策略',
+  '跟随企业默认（强制使用内置运行时）',
+  '强制使用内置运行时（推荐，环境一致且不回退本机 Python）',
+  '优先使用本机 Python 3.10+（缺少时再回退内置运行时）',
+  '若场景包同时禁用了 bash / pwsh 等命令行工具，Python 脚本将无法执行',
+  '加固 {ver}',
+  '内置 {ver}',
+  '本机 {ver}',
+  'Agent 运行时完整性异常：{reason}',
+  '部署与信任',
+  '加固部署（只读系统目录）',
+  '服务端托管运行时包',
+  '上传运行时包 (.zip)',
+  '填入当前策略',
+  '确认强制删除正在使用的运行时包？',
+]) {
+  assert.ok(Object.hasOwn(EN, key), 'missing EN translation for console Agent runtime key: ' + key)
+}
+console.log('✓ console Agent runtime configuration copy has complete EN translations')
+
 console.log('console-logic: PASS')

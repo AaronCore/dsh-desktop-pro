@@ -12,8 +12,8 @@
 import { createHash, sign, verify, type KeyObject } from 'node:crypto'
 import type { EnterpriseBranding } from './desired-state.ts'
 
-/** 2: device proofs cover the request body. 3: the client understands managed MCP entries. 4: enterprise branding. 5: model input modalities and reasoning efforts. */
-export const PROTOCOL_VERSION = 5
+/** 2: device proofs cover the request body. 3: the client understands managed MCP entries. 4: enterprise branding. 5: model input modalities and reasoning efforts. 6: agent runtime policy. */
+export const PROTOCOL_VERSION = 6
 
 export const API = {
   authorize: '/v1/auth/authorize',
@@ -80,6 +80,20 @@ export interface EnrollResponse {
   deviceId: string
 }
 
+export interface DeviceAgentRuntimeReport {
+  pythonKind: 'bundled' | 'local' | 'placeholder' | 'installing' | 'missing' | 'unsupported'
+  pythonVersion?: string
+  installedVersion?: string
+  bundledVersion?: string
+  mode: 'bundled' | 'local-first'
+  trust?: 'official-signed' | 'org-pinned'
+  integrity: 'ok' | 'checking' | 'corrupted' | 'none'
+  corruptReason?: string
+  officeLibraries?: 'ready' | 'unavailable' | 'unknown'
+  belowMinAllowed?: boolean
+  hardened?: boolean
+}
+
 export interface StatusReport {
   revision: number
   result: 'applied' | 'partial' | 'failed'
@@ -87,6 +101,7 @@ export interface StatusReport {
   clientVersion: string
   dshVersion?: string
   appliedAt: string
+  agentRuntime?: DeviceAgentRuntimeReport
 }
 
 export interface WatchResponse {

@@ -55,6 +55,10 @@ export interface ClientSettings {
   macFolderAccessHintDismissed?: ProtectedFolder[]
   /** The first-run personal / organisation chooser has been completed. */
   onboardingCompleted?: boolean
+  /** Personal mode preference for Agent Python source ('auto' = local-first, 'bundled' = prefer built-in pack). */
+  agentPythonSource?: 'auto' | 'bundled'
+  /** Personal mode: disable automatic background import of the built-in Agent runtime pack. */
+  agentRuntimeAutoImportDisabled?: boolean
 }
 
 /** Decide whether launch should pause on the personal / organisation mode chooser. */
@@ -189,6 +193,12 @@ export function createClientSettingsStore(home: string) {
     }
     if (!skip.has('onboardingCompleted') && merged.onboardingCompleted !== undefined) {
       next.onboardingCompleted = merged.onboardingCompleted
+    }
+    if (!skip.has('agentPythonSource') && (merged.agentPythonSource === 'auto' || merged.agentPythonSource === 'bundled')) {
+      next.agentPythonSource = merged.agentPythonSource
+    }
+    if (!skip.has('agentRuntimeAutoImportDisabled') && merged.agentRuntimeAutoImportDisabled !== undefined) {
+      next.agentRuntimeAutoImportDisabled = merged.agentRuntimeAutoImportDisabled
     }
     saveSettings(next)
   }

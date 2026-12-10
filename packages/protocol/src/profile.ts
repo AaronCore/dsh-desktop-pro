@@ -15,13 +15,13 @@
 import { DESIRED_STATE_SCHEMA, DESIRED_STATE_VERSION, MCP_NAME, SKILL_NAME, validateDesiredState, type DesiredState } from './desired-state.ts'
 import { array, asResult, string, type Result } from './validation.ts'
 
-export type ProfileSpec = Pick<DesiredState, 'models' | 'plugins' | 'skills' | 'mcp' | 'tools' | 'updates' | 'offline'> & {
+export type ProfileSpec = Pick<DesiredState, 'models' | 'plugins' | 'skills' | 'mcp' | 'tools' | 'updates' | 'offline' | 'agentRuntime'> & {
   /** Library IDs resolved by the server before composing a device document. */
   skillLibrary?: string[]
   mcpLibrary?: string[]
 }
 
-const PROFILE_KEYS = ['models', 'plugins', 'skills', 'mcp', 'tools', 'updates', 'offline'] as const
+const PROFILE_KEYS = ['models', 'plugins', 'skills', 'mcp', 'tools', 'updates', 'offline', 'agentRuntime'] as const
 
 /** Validate an authored profile with the desired-state rules for the same fields. */
 export function validateProfileSpec(value: unknown): Result<ProfileSpec> {
@@ -117,6 +117,14 @@ export function mergeProfiles(layers: readonly ProfileSpec[]): ProfileSpec {
     if (layer.offline?.graceDays !== undefined) {
       const previous = merged.offline?.graceDays
       merged.offline = { graceDays: previous === undefined ? layer.offline.graceDays : Math.min(previous, layer.offline.graceDays) }
+    }
+    if (layer.agentRuntime !== undefined) {
+      const next = { ...merged.agentRuntime }
+      if (layer.agentRuntime.python !== undefined) next.python = layer.agentRuntime.python
+      if (layer.agentRuntime.packages !== undefined) {
+        next.packages = { ...merged.agentRuntime?.packages, ...layer.agentRuntime.packages }
+      }
+      merged.agentRuntime = next
     }
   }
   const selection = merged.models?.default

@@ -1,5 +1,5 @@
 import { t, tf } from './i18n.js'
-import { api } from './api.js'
+import { api, apiBinary } from './api.js'
 import { contextTokens } from './format.js'
 import { loc } from './localized.js'
 import { parseMcpJson } from './mcp-json.js'
@@ -64,6 +64,7 @@ function contentSummary(spec) {
   if (skillCount) parts.push(badge('Skill ' + skillCount, 'plain'))
   const mcpCount = (spec.mcp?.length ?? 0) + (spec.mcpLibrary?.length ?? 0)
   if (mcpCount) parts.push(badge('MCP ' + mcpCount, 'plain'))
+  if (spec.agentRuntime) parts.push(badge(t('Agent 运行环境'), 'plain'))
   if (spec.tools?.deny?.length) parts.push(badge(tf('禁用 {n} 个工具', { n: spec.tools.deny.length }), 'warn plain'))
   return parts.length === 0 ? h('span', { class: 'faint' }, t('空')) : h('div', { class: 'title-line' }, parts)
 }
@@ -444,8 +445,8 @@ export async function renderDetail(ctx, id, tab = 'config') {
   const toolsDirty = () => stableJson(draft.spec.tools ?? null) !== stableJson(saved.tools ?? null)
   const extensionsDirty = () => stableJson({ p: draft.spec.plugins ?? null, s: draft.spec.skills ?? null, sl: draft.spec.skillLibrary ?? null, m: draft.spec.mcp ?? null, ml: draft.spec.mcpLibrary ?? null })
     !== stableJson({ p: saved.plugins ?? null, s: saved.skills ?? null, sl: saved.skillLibrary ?? null, m: saved.mcp ?? null, ml: saved.mcpLibrary ?? null })
-  const advancedDirty = () => stableJson({ u: draft.spec.updates ?? null, o: draft.spec.offline ?? null })
-    !== stableJson({ u: saved.updates ?? null, o: saved.offline ?? null })
+  const advancedDirty = () => stableJson({ u: draft.spec.updates ?? null, o: draft.spec.offline ?? null, ar: draft.spec.agentRuntime ?? null })
+    !== stableJson({ u: saved.updates ?? null, o: saved.offline ?? null, ar: saved.agentRuntime ?? null })
 
   const saveNote = h('input', { placeholder: t('备注本次修改（选填，记入版本历史）'), autocomplete: 'off' })
   const validity = h('span', { class: 'muted' })
@@ -1114,6 +1115,188 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
       changed()
     },
   })
+  const agentRuntimePanel = () => {
+    const ar = draft.spec.agentRuntime ?? {}
+    const pkgSetters = {}
+    const pkgField = (platformKey, label) => {
+      const existing = ar.packages?.[platformKey] ?? {}
+      const shaError = h('div', { class: 'error', role: 'alert' })
+      const urlError = h('div', { class: 'error', role: 'alert' })
+      const shaInput = h('input', {
+        class: 'mono',
+        value: existing.sha256 ?? '',
+        disabled: !writable,
+        placeholder: t('64 位十六进制 SHA-256（留空则使用客户端内置包）'),
+      })
+      const urlInput = h('input', {
+        class: 'mono',
+        value: existing.url ?? '',
+        disabled: !writable,
+        placeholder: t('可选，例如 https://intranet.example.com/runtime.zip'),
+      })
+      const syncPackage = () => {
+        const sha = shaInput.value.trim().toLowerCase()
+        const url = urlInput.value.trim()
+        setFieldError(shaInput, shaError, '')
+        setFieldError(urlInput, urlError, '')
+        if (sha === '' && url === '') {
+          if (draft.spec.agentRuntime?.packages) {
+            Reflect.deleteProperty(draft.spec.agentRuntime.packages, platformKey)
+            if (Object.keys(draft.spec.agentRuntime.packages).length === 0) delete draft.spec.agentRuntime.packages
+            if (Object.keys(draft.spec.agentRuntime).length === 0) delete draft.spec.agentRuntime
+          }
+          changed()
+          return
+        }
+        if (!/^[0-9a-f]{64}$/.test(sha)) {
+          setFieldError(shaInput, shaError, t('SHA-256 必须是 64 位十六进制字符'))
+        }
+        if (url !== '' && !/^https?:\/\/[^\s#]+$/i.test(url)) {
+          setFieldError(urlInput, urlError, t('请填写以 http:// 或 https:// 开头的完整地址'))
+        }
+        draft.spec.agentRuntime ??= {}
+        draft.spec.agentRuntime.packages ??= {}
+        draft.spec.agentRuntime.packages[platformKey] = { sha256: sha, ...(url !== '' && { url }) }
+        changed()
+      }
+      shaInput.addEventListener('input', syncPackage)
+      urlInput.addEventListener('input', syncPackage)
+      pkgSetters[platformKey] = (sha, url) => {
+        shaInput.value = sha
+        urlInput.value = url
+        syncPackage()
+      }
+      return h('div', { class: 'subsection' },
+        h('div', { class: 'section-title' }, label),
+        h('div', { class: 'field-row' },
+          field('SHA-256', shaInput, t('固定运行时包 zip 的校验哈希；固定哈希后即使没有官方发布签名也可导入企业自建包'), shaError),
+          field(t('内网下载地址（可选）'), urlInput, t('客户端本地无匹配包时从该地址下载，支持 HTTP/HTTPS'), urlError),
+        ),
+      )
+    }
+
+    const hostedHost = h('div', { class: 'stack' }, h('div', { class: 'caption' }, t('正在加载服务端托管包…')))
+    const formatMb = (bytes) => (Number(bytes) / (1024 * 1024)).toFixed(1) + ' MB'
+    const refreshHosted = async () => {
+      try {
+        const res = await api('GET', '/admin/api/runtime-packs')
+        const list = res?.packages ?? []
+        if (list.length === 0) {
+          hostedHost.replaceChildren(h('div', { class: 'caption' }, t('暂无已上传的运行时包；可直接上传官方或企业构建的运行时 zip，一键填入上方下载地址')))
+          return
+        }
+        hostedHost.replaceChildren(table([
+          { label: t('平台与版本'), cell: p => h('div', {},
+            h('div', { class: 'cell-title' }, `${p.platform} · ${p.runtimeVersion}`),
+            h('div', { class: 'cell-sub' }, `Python ${p.pythonVersion} · ${formatMb(p.sizeBytes)}`)) },
+          { label: t('来源与校验'), cell: p => h('div', {},
+            badge(p.signed ? t('官方签名') : t('企业自建（需固定哈希）'), p.signed ? 'ok' : 'plain'),
+            h('div', { class: 'cell-sub mono', title: p.sha256 }, p.sha256.slice(0, 12) + '…')) },
+          { label: '', className: 'right', cell: p => h('div', { class: 'row-actions' },
+            writable && button(t('填入当前策略'), { kind: 'small', onclick: () => {
+              pkgSetters[p.platform]?.(p.sha256, p.downloadUrl)
+              toast(t('已填入策略草稿，保存后下发给设备'))
+            } }),
+            writable && button(t('删除'), { kind: 'small', onclick: async () => {
+              try {
+                await api('DELETE', '/admin/api/runtime-packs/' + p.sha256)
+                toast(t('已删除托管运行时包'))
+                await refreshHosted()
+              } catch (err) {
+                if (err.code === 'runtime_pack_in_use') {
+                  const names = (err.profiles ?? []).map(pr => pr.name).join('、')
+                  if (await confirmAction({
+                    title: t('确认强制删除正在使用的运行时包？'),
+                    text: tf('以下场景包仍引用该哈希：{profiles}。删除后客户端将无法从本服务端下载它。', { profiles: names }),
+                    confirmLabel: t('强制删除'),
+                  })) {
+                    await api('DELETE', '/admin/api/runtime-packs/' + p.sha256 + '?force=1')
+                    toast(t('已强制删除托管运行时包'))
+                    await refreshHosted()
+                  }
+                } else {
+                  toast(err.message, 'bad')
+                }
+              }
+            } }),
+          ) },
+        ], list))
+      } catch (err) {
+        hostedHost.replaceChildren(h('div', { class: 'caption' }, err.message))
+      }
+    }
+    void refreshHosted()
+
+    const fileInput = h('input', { type: 'file', accept: '.zip', hidden: true })
+    const uploadBtn = writable ? button(t('上传运行时包 (.zip)'), {
+      kind: 'secondary',
+      onclick: () => fileInput.click(),
+    }) : null
+    if (writable) {
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files?.[0]
+        fileInput.value = ''
+        if (!file) return
+        await busy(uploadBtn, async () => {
+          try {
+            const uploaded = await apiBinary(
+              'POST',
+              '/admin/api/runtime-packs?filename=' + encodeURIComponent(file.name),
+              file,
+              'application/zip',
+            )
+            toast(tf('已上传 {plat} {ver}', { plat: uploaded.platform, ver: uploaded.runtimeVersion }))
+            await refreshHosted()
+          } catch (err) {
+            toast(err.message, 'bad')
+          }
+        })
+      })
+    }
+
+    return panel({
+      title: t('Agent 运行环境'),
+      description: t('控制员工电脑上 Agent 执行 Python 脚本及办公库时的运行时来源；企业模式默认强制使用内置运行时'),
+      body: [
+        field(
+          t('Python 运行时策略'),
+          select(
+            [
+              ['', t('跟随企业默认（强制使用内置运行时）')],
+              ['bundled', t('强制使用内置运行时（推荐，环境一致且不回退本机 Python）')],
+              ['local-first', t('优先使用本机 Python 3.10+（缺少时再回退内置运行时）')],
+            ],
+            ar.python ?? '',
+            (value) => {
+              if (value === '') {
+                if (draft.spec.agentRuntime) {
+                  delete draft.spec.agentRuntime.python
+                  if (Object.keys(draft.spec.agentRuntime).length === 0) delete draft.spec.agentRuntime
+                }
+              } else {
+                draft.spec.agentRuntime ??= {}
+                draft.spec.agentRuntime.python = value
+              }
+              changed()
+            },
+            t('Python 运行时策略'),
+          ),
+          t('若场景包同时禁用了 bash / pwsh 等命令行工具，Python 脚本将无法执行'),
+        ),
+        pkgField('win-x64', 'Windows x64'),
+        pkgField('mac-arm64', 'macOS Apple Silicon (arm64)'),
+        h('div', { class: 'subsection' },
+          h('div', { class: 'toolbar' },
+            h('div', { class: 'section-title' }, t('服务端托管运行时包')),
+            h('span', { class: 'spacer' }),
+            uploadBtn,
+            fileInput,
+          ),
+          hostedHost,
+        ),
+      ],
+    })
+  }
   return h('div', {},
     panel({
       title: t('客户端更新与离线策略'),
@@ -1134,6 +1317,7 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
         }, t('自动检查更新')), t('关闭后客户端不再自动提示更新，由 IT 统一升级')),
         field(t('离线宽限（天）'), graceInput, t('无法连接服务端时，允许继续使用本地缓存配置的天数'), graceError)),
     }),
+    agentRuntimePanel(),
     historyTab(ctx, profile, users),
     panel({
       title: 'JSON',

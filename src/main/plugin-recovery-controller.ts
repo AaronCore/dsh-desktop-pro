@@ -24,6 +24,7 @@ interface Options {
   bundledPnpmEntry: () => string | undefined
   childHome: () => string
   childPath: () => string
+  agentEnv?: (extra?: Record<string, string | undefined>) => NodeJS.ProcessEnv
   spawnOptions: () => { readonly windowsHide: true }
   dshDataModeSelectable: () => boolean
   getActiveDshDataMode: () => DshDataMode | undefined
@@ -44,7 +45,7 @@ interface Options {
 }
 
 export function createPluginRecoveryController(services: Options) {
-  const { bundledPnpmEntry, childHome, childPath, dshDataModeSelectable, getActiveDshDataMode, dataModeRestartScheduled, loadSettings, selectedDshDataMode, showLoadingDocument, updateLoadingStatus, localeChinese, windowBackgroundColor, showLocalRuntimeStartupFailure, patchSettings, restartApp, openSettingsWindow } = services
+  const { bundledPnpmEntry, childHome, childPath, agentEnv, dshDataModeSelectable, getActiveDshDataMode, dataModeRestartScheduled, loadSettings, selectedDshDataMode, showLoadingDocument, updateLoadingStatus, localeChinese, windowBackgroundColor, showLocalRuntimeStartupFailure, patchSettings, restartApp, openSettingsWindow } = services
 
 
   let compatibilityFallbackScheduled = false
@@ -100,16 +101,21 @@ export function createPluginRecoveryController(services: Options) {
       // its descendants a private POSIX process group so a timeout cannot leave
       // an orphan package manager modifying the shared profile in the background.
       const detachedProcessGroup = process.platform !== 'win32'
+      const envExtra: Record<string, string | undefined> = {
+        DSH_HOME: childHome(),
+        ...command.entry !== undefined && { DSH_DESKTOP_RUNTIME_ENTRY: command.entry },
+        ...pnpm !== undefined && { [PNPM_ENTRY_VARIABLE]: pnpm },
+        ...app.isPackaged && command.command === process.execPath && { ELECTRON_RUN_AS_NODE: '1' },
+      }
       const child = spawn(command.command, args, {
         cwd: childHome(),
-        env: {
-          ...process.env,
-          DSH_HOME: childHome(),
-          PATH: childPath(),
-          ...command.entry !== undefined && { DSH_DESKTOP_RUNTIME_ENTRY: command.entry },
-          ...pnpm !== undefined && { [PNPM_ENTRY_VARIABLE]: pnpm },
-          ...app.isPackaged && command.command === process.execPath && { ELECTRON_RUN_AS_NODE: '1' },
-        },
+        env: agentEnv !== undefined
+          ? agentEnv(envExtra)
+          : {
+              ...process.env,
+              ...envExtra,
+              PATH: childPath(),
+            },
         stdio: 'ignore',
         ...services.spawnOptions(),
         detached: detachedProcessGroup,

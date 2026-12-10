@@ -1,0 +1,2278 @@
+/**
+ * Offline Agent runtime (Python + office libraries) detection, verification,
+ * streaming import, integrity checks and tool environment resolution.
+ *
+ * Intentionally free of any `electron` import so all pure logic, ZIP safety,
+ * signing/pinning trust rules, and integrity repair can run in plain Node tests.
+ * @module dsh-desktop-pro/agent-runtime
+ */
+
+import { createHash, randomBytes } from 'node:crypto'
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
+import { createReadStream, createWriteStream, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, statfsSync, unlinkSync, writeFileSync, chmodSync, type Stats } from 'node:fs'
+import { chmod, lstat, mkdir, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
+import { Worker } from 'node:worker_threads'
+import {
+  isSignedDocument, verifyDocument, type AgentRuntimePlatform, type AgentRuntimePolicy,
+  type AgentRuntimePythonMode, type DeviceAgentRuntimeReport, type PublicKeyRecord,
+} from '@dsh-desktop-pro/protocol'
+import { AGENT_RUNTIME_PUBLIC_KEYS } from './agent-runtime-keys.ts'
+import { MAX_ZIP_ENTRIES, MAX_ZIP_UNCOMPRESSED_BYTES, openZipArchive } from './agent-runtime-zip.ts'
+import { isSameDirectory, normalizePathEntry } from './runtime-resolution.ts'
+
+export const AGENT_RUNTIME_MANIFEST_SCHEMA = 'dsh-desktop-pro/agent-runtime-manifest'
+export const AGENT_RUNTIME_MANIFEST_VERSION = 1
+export const MAX_DOWNLOAD_ZIP_BYTES = 1024 * 1024 * 1024 // 1 GB
+export const MAX_MANIFEST_JSON_BYTES = 16 * 1024 * 1024 // 16 MB
+
+export type PythonStatus =
+  | { kind: 'bundled'; version: string; dir: string }
+  | { kind: 'local'; version: string; path: string }
+  | { kind: 'placeholder' }
+  | { kind: 'installing'; progress: number }
+  | { kind: 'missing'; enforced: boolean }
+  | { kind: 'unsupported' }
+
+export interface AgentToolEnv {
+  prepend: string[]
+  env: Record<string, string>
+  python: PythonStatus
+}
+
+export interface AgentRuntimeManifestEntry {
+  path: string
+  kind: 'file' | 'symlink'
+  executable?: boolean
+  size: number
+  sha256: string
+  target?: string
+}
+
+export interface AgentRuntimeManifest {
+  schema: typeof AGENT_RUNTIME_MANIFEST_SCHEMA
+  version: typeof AGENT_RUNTIME_MANIFEST_VERSION
+  runtimeVersion: string
+  platform: AgentRuntimePlatform
+  pythonVersion: string
+  abi: string
+  builtAt: string
+  pythonPackages: Record<string, string>
+  nodePackages: Record<string, string>
+  entries: AgentRuntimeManifestEntry[]
+}
+
+export interface AgentRuntimePinPlatform {
+  fileName: string
+  sha256: string
+  pythonInterpreter: {
+    url: string
+    sha256: string
+    version: string
+  }
+}
+
+export interface AgentRuntimePin {
+  schema: 'dsh-desktop-pro/agent-runtime-pin'
+  version: 1
+  runtimeVersion: string
+  minAllowedVersion: string
+  releaseTag: string
+  packages: Partial<Record<AgentRuntimePlatform, AgentRuntimePinPlatform>>
+}
+
+export type RuntimeTrustKind = 'official-signed' | 'org-pinned'
+
+export interface InstalledRuntimeRecord {
+  runtimeVersion: string
+  pythonVersion: string
+  platform: AgentRuntimePlatform
+  zipSha256: string
+  manifestSha256?: string
+  trust: RuntimeTrustKind
+  sourceKind: 'builtin' | 'system' | 'download' | 'manual'
+  sourceHint?: string
+  installedAt: string
+  belowMinAllowed?: boolean
+  hardened?: boolean
+  hardenedDir?: string
+}
+
+export type RuntimeFetch = (
+  url: string,
+  init?: { credentials?: 'omit'; redirect?: 'follow'; signal?: AbortSignal },
+) => Promise<{
+  ok: boolean
+  status: number
+  headers: { get(name: string): string | null }
+  body: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }> } } | null
+}>
+
+export interface AgentRuntimeDiagnostics {
+  platform?: AgentRuntimePlatform
+  supportedPlatform: boolean
+  mode: AgentRuntimePythonMode
+  enterpriseActive: boolean
+  enterpriseEnforced: boolean
+  personalPythonSource: 'auto' | 'bundled'
+  autoImportDisabled: boolean
+  python: PythonStatus
+  officeLibraries: 'ready' | 'unavailable' | 'unknown'
+  bundledVersion?: string
+  installedVersion?: string
+  installedPythonVersion?: string
+  pinnedVersion?: string
+  pinnedSha256?: string
+  minAllowedVersion?: string
+  trust?: RuntimeTrustKind
+  belowMinAllowed?: boolean
+  hardened?: boolean
+  integrity: 'ok' | 'checking' | 'corrupted' | 'none'
+  corruptReason?: string
+  repairing: boolean
+  lastError?: string
+  currentDir?: string
+  nodePath?: string
+}
+
+export type LocalPythonProbe =
+  | { kind: 'found'; version: string; path: string }
+  | { kind: 'placeholder' }
+  | { kind: 'none' }
+
+export interface RuntimeVersionTuple {
+  major: number
+  minor: number
+  patch: number
+  rev: number
+}
+
+const RUNTIME_VERSION_RE = /^(\d+)\.(\d+)\.(\d+)-r(\d+)$/
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i
+
+export function normalizePinnedSha256(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return SHA256_HEX_RE.test(trimmed) ? trimmed.toLowerCase() : undefined
+}
+const WINDOWS_RESERVED_NAMES = new Set([
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+])
+
+export function parseRuntimeVersion(version: string): RuntimeVersionTuple | undefined {
+  const match = RUNTIME_VERSION_RE.exec(version.trim())
+  if (match === null) return undefined
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    rev: Number(match[4]),
+  }
+}
+
+export function compareRuntimeVersion(a: string, b: string): number {
+  const pa = parseRuntimeVersion(a)
+  const pb = parseRuntimeVersion(b)
+  if (pa === undefined || pb === undefined) return a.localeCompare(b)
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1
+  if (pa.rev !== pb.rev) return pa.rev < pb.rev ? -1 : 1
+  return 0
+}
+
+export function currentAgentPlatform(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): AgentRuntimePlatform | undefined {
+  if (platform === 'win32' && arch === 'x64') return 'win-x64'
+  if (platform === 'darwin' && arch === 'arm64') return 'mac-arm64'
+  return undefined
+}
+
+export function runtimeBinDir(currentDir: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? join(currentDir, 'python') : join(currentDir, 'python', 'bin')
+}
+
+export function runtimePythonExecutable(currentDir: string, platform: NodeJS.Platform = process.platform): string {
+  return join(runtimeBinDir(currentDir, platform), platform === 'win32' ? 'python.exe' : 'python3')
+}
+
+export function runtimeNodeModulesDir(currentDir: string): string {
+  return join(currentDir, 'node_modules')
+}
+
+/** Validate a relative POSIX path inside the runtime pack against traversal and OS hazards. */
+export function validateManifestEntryPath(entryPath: string, seenLower: Set<string>): string | undefined {
+  if (entryPath === '' || entryPath.length > 512) return 'empty or overly long entry path'
+  if (entryPath.startsWith('/') || entryPath.endsWith('/') || entryPath.includes('\\')) {
+    return 'entry path must be a relative forward-slash file path: ' + entryPath
+  }
+  if (entryPath.includes(':')) return 'entry path contains colon: ' + entryPath
+  for (let i = 0; i < entryPath.length; i++) {
+    if (entryPath.charCodeAt(i) < 32) return 'entry path contains control character: ' + entryPath
+  }
+  const parts = entryPath.split('/')
+  for (const part of parts) {
+    if (part === '' || part === '.' || part === '..') return 'entry path contains invalid segment: ' + entryPath
+    const stem = part.split('.')[0]?.toUpperCase() ?? ''
+    if (WINDOWS_RESERVED_NAMES.has(stem)) return 'entry path uses Windows reserved name: ' + entryPath
+  }
+  const lower = entryPath.toLowerCase()
+  if (seenLower.has(lower)) return 'case-insensitive duplicate entry path: ' + entryPath
+  seenLower.add(lower)
+  return undefined
+}
+
+/** Symlinks are forbidden on Windows and must remain inside the pack root on macOS. */
+export function validateSymlinkTarget(
+  entryPath: string,
+  target: string,
+  platform: AgentRuntimePlatform,
+): string | undefined {
+  if (platform === 'win-x64') return 'symlinks are not allowed in Windows runtime packs: ' + entryPath
+  if (target === '' || target.startsWith('/') || target.includes('\\') || target.includes('\0')) {
+    return 'symlink target must be a relative intra-pack path: ' + entryPath
+  }
+  const dir = posix.dirname(entryPath)
+  const resolved = posix.normalize(dir === '.' ? target : posix.join(dir, target))
+  if (resolved === '.' || resolved === '..' || resolved.startsWith('../') || resolved.startsWith('/')) {
+    return 'symlink escapes runtime pack root: ' + entryPath + ' -> ' + target
+  }
+  return undefined
+}
+
+export function validateAgentRuntimeManifest(
+  raw: unknown,
+  expectedPlatform: AgentRuntimePlatform,
+): { ok: true; value: AgentRuntimeManifest; totalBytes: number } | { ok: false; reason: string } {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, reason: 'manifest must be a JSON object' }
+  }
+  const doc = raw as Record<string, unknown>
+  if (doc['schema'] !== AGENT_RUNTIME_MANIFEST_SCHEMA) return { ok: false, reason: 'invalid manifest schema' }
+  if (doc['version'] !== AGENT_RUNTIME_MANIFEST_VERSION) return { ok: false, reason: 'unsupported manifest version' }
+  if (typeof doc['runtimeVersion'] !== 'string' || parseRuntimeVersion(doc['runtimeVersion']) === undefined) {
+    return { ok: false, reason: 'invalid runtimeVersion' }
+  }
+  if (doc['platform'] !== expectedPlatform) {
+    return { ok: false, reason: `manifest platform ${String(doc['platform'])} does not match ${expectedPlatform}` }
+  }
+  if (typeof doc['pythonVersion'] !== 'string' || !/^\d+\.\d+\.\d+$/.test(doc['pythonVersion'])) {
+    return { ok: false, reason: 'invalid pythonVersion' }
+  }
+  if (typeof doc['abi'] !== 'string' || doc['abi'] === '') return { ok: false, reason: 'missing abi' }
+  if (typeof doc['builtAt'] !== 'string' || doc['builtAt'] === '') return { ok: false, reason: 'missing builtAt' }
+  if (!Array.isArray(doc['entries'])) return { ok: false, reason: 'entries must be an array' }
+  if (doc['entries'].length === 0 || doc['entries'].length > MAX_ZIP_ENTRIES) {
+    return { ok: false, reason: 'manifest entry count out of bounds' }
+  }
+
+  const validatePkgMap = (value: unknown, label: string): Record<string, string> | undefined => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof v !== 'string') return undefined
+      out[k] = v
+    }
+    void label
+    return out
+  }
+  const pythonPackages = validatePkgMap(doc['pythonPackages'], 'pythonPackages')
+  const nodePackages = validatePkgMap(doc['nodePackages'], 'nodePackages')
+  if (pythonPackages === undefined || nodePackages === undefined) {
+    return { ok: false, reason: 'invalid package maps in manifest' }
+  }
+
+  const entries: AgentRuntimeManifestEntry[] = []
+  const seenLower = new Set<string>()
+  let totalBytes = 0
+
+  for (const item of doc['entries']) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, reason: 'manifest entry must be an object' }
+    }
+    const rec = item as Record<string, unknown>
+    const path = rec['path']
+    const kind = rec['kind']
+    const size = rec['size']
+    const sha256 = rec['sha256']
+    if (typeof path !== 'string') return { ok: false, reason: 'manifest entry missing path' }
+    const pathErr = validateManifestEntryPath(path, seenLower)
+    if (pathErr !== undefined) return { ok: false, reason: pathErr }
+    if (kind !== 'file' && kind !== 'symlink') return { ok: false, reason: 'invalid entry kind: ' + path }
+    if (typeof size !== 'number' || !Number.isInteger(size) || size < 0) {
+      return { ok: false, reason: 'invalid entry size: ' + path }
+    }
+    if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+      return { ok: false, reason: 'invalid entry sha256: ' + path }
+    }
+    totalBytes += size
+    if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+      return { ok: false, reason: 'manifest total uncompressed size exceeds 2 GB limit' }
+    }
+    if (kind === 'symlink') {
+      const target = rec['target']
+      if (typeof target !== 'string') return { ok: false, reason: 'symlink entry missing target: ' + path }
+      const linkErr = validateSymlinkTarget(path, target, expectedPlatform)
+      if (linkErr !== undefined) return { ok: false, reason: linkErr }
+      entries.push({ path, kind: 'symlink', size, sha256, target })
+    } else {
+      const executable = rec['executable'] === true
+      entries.push({ path, kind: 'file', executable, size, sha256 })
+    }
+  }
+
+  return {
+    ok: true,
+    totalBytes,
+    value: {
+      schema: AGENT_RUNTIME_MANIFEST_SCHEMA,
+      version: AGENT_RUNTIME_MANIFEST_VERSION,
+      runtimeVersion: doc['runtimeVersion'],
+      platform: expectedPlatform,
+      pythonVersion: doc['pythonVersion'],
+      abi: doc['abi'],
+      builtAt: doc['builtAt'],
+      pythonPackages,
+      nodePackages,
+      entries,
+    },
+  }
+}
+
+export function loadPinManifest(pinPath: string): AgentRuntimePin | undefined {
+  try {
+    if (!existsSync(pinPath)) return undefined
+    const parsed = JSON.parse(readFileSync(pinPath, 'utf8')) as Partial<AgentRuntimePin>
+    if (parsed.schema !== 'dsh-desktop-pro/agent-runtime-pin' || parsed.version !== 1) return undefined
+    if (typeof parsed.runtimeVersion !== 'string' || typeof parsed.minAllowedVersion !== 'string') return undefined
+    if (typeof parsed.releaseTag !== 'string' || parsed.packages === undefined) return undefined
+    return parsed as AgentRuntimePin
+  } catch {
+    return undefined
+  }
+}
+
+function readPathEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  if (platform !== 'win32') return env['PATH'] ?? ''
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() === 'PATH' && typeof v === 'string') return v
+  }
+  return ''
+}
+
+export interface DetectPythonDeps {
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+  excludeDirs?: readonly string[]
+  existsSync?: (p: string) => boolean
+  lstatSync?: (p: string) => Pick<Stats, 'isSymbolicLink' | 'isFile' | 'size'>
+  readlinkSync?: (p: string) => string
+  spawnSync?: (cmd: string, args: string[], opts: { encoding: 'utf8'; timeout: number; windowsHide: boolean }) => Pick<SpawnSyncReturns<string>, 'status' | 'stdout' | 'error'>
+}
+
+function isWindowsAppsPath(pathValue: string): boolean {
+  return pathValue.toLowerCase().split(/[\\/]/).includes('windowsapps')
+}
+
+/**
+ * Locate a usable Python >= 3.10 on PATH while never triggering OS placeholder
+ * dialogs (Windows Store App Execution Aliases or macOS CLT `/usr/bin/python3`).
+ */
+export function detectLocalPython(deps: DetectPythonDeps = {}): LocalPythonProbe {
+  const platform = deps.platform ?? process.platform
+  const env = deps.env ?? process.env
+  const fsExists = deps.existsSync ?? existsSync
+  const fsLstat = deps.lstatSync ?? lstatSync
+  const fsReadlink = deps.readlinkSync ?? readlinkSync
+  const runSync = deps.spawnSync ?? ((cmd, args, opts) => spawnSync(cmd, args, opts))
+  const excluded = (deps.excludeDirs ?? []).map(d => normalizePathEntry(d))
+
+  const pathVar = readPathEnv(env, platform)
+  if (pathVar.trim() === '') return { kind: 'none' }
+
+  const pathDelimiter = platform === 'win32' ? ';' : ':'
+  const joinPlatform = platform === 'win32' ? win32.join : posix.join
+  const names = platform === 'win32' ? ['python.exe', 'python3.exe'] : ['python3']
+  const dirs = pathVar.split(pathDelimiter).map(d => d.trim()).filter(Boolean)
+  let sawPlaceholder = false
+  let cltChecked: boolean | undefined
+
+  const hasMacClt = (): boolean => {
+    if (cltChecked !== undefined) return cltChecked
+    try {
+      const res = runSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8', timeout: 2_000, windowsHide: true })
+      cltChecked = res.status === 0 && (res.stdout ?? '').trim() !== ''
+    } catch {
+      cltChecked = false
+    }
+    return cltChecked
+  }
+
+  for (const dir of dirs) {
+    const normDir = normalizePathEntry(dir)
+    if (excluded.some(ex => isSameDirectory(normDir, ex, platform))) continue
+    if (platform === 'win32' && isWindowsAppsPath(dir)) {
+      for (const name of names) {
+        if (fsExists(joinPlatform(dir, name))) sawPlaceholder = true
+      }
+      continue
+    }
+
+    for (const name of names) {
+      const candidate = joinPlatform(dir, name)
+      if (!fsExists(candidate)) continue
+
+      let stat: Pick<Stats, 'isSymbolicLink' | 'isFile' | 'size'>
+      try {
+        stat = fsLstat(candidate)
+      } catch {
+        continue
+      }
+
+      if (platform === 'win32') {
+        // Store app execution aliases are 0-byte reparse points or symlinks. Never spawn them.
+        if (stat.isSymbolicLink() || stat.size === 0) {
+          sawPlaceholder = true
+          continue
+        }
+        if (!stat.isFile()) continue
+      } else {
+        if (!stat.isFile() && !stat.isSymbolicLink()) continue
+        const resolved = (() => {
+          if (candidate === '/usr/bin/python3') return candidate
+          if (!stat.isSymbolicLink()) return candidate
+          try {
+            const target = fsReadlink(candidate)
+            return isAbsolute(target) ? target : resolve(dirname(candidate), target)
+          } catch {
+            return candidate
+          }
+        })()
+        if (resolved === '/usr/bin/python3' && !hasMacClt()) {
+          sawPlaceholder = true
+          continue
+        }
+      }
+
+      try {
+        const probe = runSync(candidate, ['-c', 'import sys;print(*sys.version_info[:3])'], {
+          encoding: 'utf8',
+          timeout: 3_000,
+          windowsHide: true,
+        })
+        if (probe.status !== 0 || probe.error !== undefined) continue
+        const parts = (probe.stdout ?? '').trim().split(/\s+/).map(Number)
+        const major = parts[0] ?? 0
+        const minor = parts[1] ?? 0
+        const patch = parts[2] ?? 0
+        if (!Number.isInteger(major) || !Number.isInteger(minor)) continue
+        if (major > 3 || (major === 3 && minor >= 10)) {
+          return {
+            kind: 'found',
+            version: `${String(major)}.${String(minor)}.${String(Number.isInteger(patch) ? patch : 0)}`,
+            path: candidate,
+          }
+        }
+      } catch {
+        // Ignore broken candidates on PATH.
+      }
+    }
+  }
+
+  return sawPlaceholder ? { kind: 'placeholder' } : { kind: 'none' }
+}
+
+export function probeLocalOfficeLibraries(
+  pythonPath: string,
+  runSync: DetectPythonDeps['spawnSync'] = (cmd, args, opts) => spawnSync(cmd, args, opts),
+): boolean {
+  try {
+    const res = runSync(pythonPath, ['-c', 'import openpyxl, docx, pptx'], {
+      encoding: 'utf8',
+      timeout: 3_000,
+      windowsHide: true,
+    })
+    return res.status === 0 && res.error === undefined
+  } catch {
+    return false
+  }
+}
+
+/** Check whether `python` (not just `python3`) already exists on PATH outside our own bin shim dir. */
+export function hasSystemPythonCommandOnPath(
+  pathValue: string,
+  excludeDirs: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+  fsExists: (p: string) => boolean = existsSync,
+): boolean {
+  if (platform === 'win32') return true
+  const pathDelimiter = ':'
+  const excluded = excludeDirs.map(d => normalizePathEntry(d))
+  for (const dir of pathValue.split(pathDelimiter).map(d => d.trim()).filter(Boolean)) {
+    if (excluded.some(ex => isSameDirectory(normalizePathEntry(dir), ex, platform))) continue
+    if (fsExists(posix.join(dir, 'python'))) return true
+  }
+  return false
+}
+
+/**
+ * Pure decision function mapping mode + local probe + installed runtime state
+ * to the exact PATH prepends, environment variables, and reported PythonStatus.
+ */
+export function computeAgentToolEnv(input: {
+  platform: NodeJS.Platform
+  arch: string
+  currentDir: string
+  missingDir: string
+  mode: AgentRuntimePythonMode
+  enterpriseActive: boolean
+  enterpriseEnforced: boolean
+  hasBundledPack: boolean
+  hasOrgPackage: boolean
+  installed?: { version: string; pythonVersion: string; dir: string; usable: boolean }
+  installingProgress?: number
+  localPython: LocalPythonProbe
+}): AgentToolEnv {
+  const {
+    platform, currentDir, missingDir, mode, enterpriseEnforced,
+    hasBundledPack, hasOrgPackage, installed, installingProgress, localPython,
+  } = input
+  const supportsPack = hasBundledPack || hasOrgPackage
+  const usableInstalled = installed !== undefined && installed.usable ? installed : undefined
+  const binDir = runtimeBinDir(currentDir, platform)
+  const nodeModulesDir = runtimeNodeModulesDir(currentDir)
+
+  const bundledEnv = (): Record<string, string> => ({
+    PYTHONNOUSERSITE: '1',
+    PYTHONDONTWRITEBYTECODE: '1',
+    PYTHONUTF8: '1',
+    MPLBACKEND: 'Agg',
+    PIP_NO_INDEX: '1',
+    PIP_DISABLE_PIP_VERSION_CHECK: '1',
+    NODE_PATH: nodeModulesDir,
+  })
+
+  // Platforms without a bundled pack (and without an enterprise-supplied pack)
+  // always behave as local-first and never block local Python with error shims.
+  if (!supportsPack && usableInstalled === undefined) {
+    if (localPython.kind === 'found') {
+      return {
+        prepend: [],
+        env: {},
+        python: { kind: 'local', version: localPython.version, path: localPython.path },
+      }
+    }
+    return {
+      prepend: [],
+      env: {},
+      python: localPython.kind === 'placeholder' ? { kind: 'placeholder' } : { kind: 'unsupported' },
+    }
+  }
+
+  if (mode === 'bundled') {
+    if (usableInstalled !== undefined) {
+      return {
+        prepend: [binDir],
+        env: bundledEnv(),
+        python: { kind: 'bundled', version: usableInstalled.pythonVersion, dir: usableInstalled.dir },
+      }
+    }
+    const prepend = enterpriseEnforced ? [binDir, missingDir] : [binDir]
+    if (installingProgress !== undefined) {
+      return {
+        prepend,
+        env: bundledEnv(),
+        python: { kind: 'installing', progress: installingProgress },
+      }
+    }
+    return {
+      prepend,
+      env: bundledEnv(),
+      python: { kind: 'missing', enforced: enterpriseEnforced },
+    }
+  }
+
+  // local-first
+  if (localPython.kind === 'found') {
+    return {
+      prepend: [],
+      env: usableInstalled !== undefined ? { NODE_PATH: nodeModulesDir } : {},
+      python: { kind: 'local', version: localPython.version, path: localPython.path },
+    }
+  }
+
+  if (usableInstalled !== undefined) {
+    return {
+      prepend: [binDir],
+      env: bundledEnv(),
+      python: { kind: 'bundled', version: usableInstalled.pythonVersion, dir: usableInstalled.dir },
+    }
+  }
+
+  if (installingProgress !== undefined) {
+    return {
+      prepend: [binDir],
+      env: bundledEnv(),
+      python: { kind: 'installing', progress: installingProgress },
+    }
+  }
+
+  return {
+    prepend: supportsPack ? [binDir] : [],
+    env: supportsPack ? bundledEnv() : {},
+    python: localPython.kind === 'placeholder'
+      ? { kind: 'placeholder' }
+      : { kind: 'missing', enforced: false },
+  }
+}
+
+export function writeMissingPythonShims(
+  missingDir: string,
+  platform: NodeJS.Platform = process.platform,
+  chinese = true,
+): void {
+  mkdirSync(missingDir, { recursive: true })
+  const message = chinese
+    ? '组织要求使用内置 Python 运行时，但本机还没准备好。如果刚启动客户端，请稍候再试；否则请联系 IT。'
+    : 'Your organisation requires the built-in Python runtime, which is not ready on this device yet. Wait a moment if the client just started, or contact IT.'
+
+  if (platform === 'win32') {
+    const body = [
+      '@echo off',
+      'echo ' + message + ' 1>&2',
+      'exit /b 9009',
+      '',
+    ].join('\r\n')
+    writeFileSync(join(missingDir, 'python.cmd'), body)
+    writeFileSync(join(missingDir, 'python3.cmd'), body)
+    return
+  }
+
+  const script = [
+    '#!/bin/sh',
+    'printf "%s\\n" "' + message.replace(/"/g, '\\"') + '" >&2',
+    'exit 127',
+    '',
+  ].join('\n')
+  for (const name of ['python3', 'python']) {
+    const file = join(missingDir, name)
+    writeFileSync(file, script)
+    chmodSync(file, 0o755)
+  }
+}
+
+export interface SyncPlan {
+  action: 'none' | 'import-builtin' | 'import-system' | 'download' | 'error'
+  reason?: string
+  expectedSha256?: string
+  url?: string
+  requireSigned: boolean
+}
+
+export function planRuntimeSync(input: {
+  platform?: AgentRuntimePlatform
+  mode: AgentRuntimePythonMode
+  enterpriseActive: boolean
+  policy?: AgentRuntimePolicy
+  pin?: AgentRuntimePin
+  builtinZipExists: boolean
+  builtinZipSha256?: string
+  systemZipPath?: string
+  systemZipSha256?: string
+  systemManifestVersion?: string
+  systemManifestSigned?: boolean
+  installed?: InstalledRuntimeRecord
+  installedCorrupted: boolean
+  localPython: LocalPythonProbe
+  autoImportDisabled: boolean
+}): SyncPlan {
+  const {
+    platform, mode, enterpriseActive, policy, pin, builtinZipExists, builtinZipSha256,
+    systemZipPath, systemZipSha256, systemManifestVersion, systemManifestSigned,
+    installed, installedCorrupted, localPython, autoImportDisabled,
+  } = input
+
+  if (platform === undefined) return { action: 'none', requireSigned: true }
+  const orgPkg = enterpriseActive ? policy?.packages?.[platform] : undefined
+  const pinPkg = pin?.packages[platform]
+  const usableInstalled = installed !== undefined && !installedCorrupted ? installed : undefined
+
+  // 1. Organisation pinned a specific sha256 for this platform.
+  if (orgPkg !== undefined) {
+    const expected = orgPkg.sha256.toLowerCase()
+    if (usableInstalled !== undefined && usableInstalled.zipSha256.toLowerCase() === expected) {
+      return { action: 'none', requireSigned: false }
+    }
+    if (builtinZipExists && builtinZipSha256?.toLowerCase() === expected) {
+      return { action: 'import-builtin', expectedSha256: expected, requireSigned: false }
+    }
+    if (systemZipPath !== undefined && systemZipSha256?.toLowerCase() === expected) {
+      return { action: 'import-system', expectedSha256: expected, requireSigned: false }
+    }
+    if (orgPkg.url !== undefined) {
+      return { action: 'download', expectedSha256: expected, url: orgPkg.url, requireSigned: false }
+    }
+    return {
+      action: 'error',
+      reason: 'organisation-pinned package hash is not available locally and no download URL was provided',
+      requireSigned: false,
+    }
+  }
+
+  // 2. Decide whether this mode/machine should automatically install or upgrade a pack.
+  const shouldAutoInstall = enterpriseActive
+    || mode === 'bundled'
+    || (usableInstalled !== undefined)
+    || (!autoImportDisabled && (localPython.kind === 'none' || localPython.kind === 'placeholder'))
+
+  if (!shouldAutoInstall) return { action: 'none', requireSigned: true }
+
+  // 3. Choose highest version among installed, built-in, and signed system-dir zip (A).
+  let bestSource: 'none' | 'import-builtin' | 'import-system' = 'none'
+  let bestVersion = usableInstalled?.runtimeVersion
+  let bestExpectedSha: string | undefined
+
+  if (builtinZipExists && pin !== undefined) {
+    const builtinVer = pin.runtimeVersion
+    if (bestVersion === undefined || compareRuntimeVersion(builtinVer, bestVersion) > 0) {
+      bestSource = 'import-builtin'
+      bestVersion = builtinVer
+      bestExpectedSha = normalizePinnedSha256(pinPkg?.sha256)
+    }
+  }
+
+  if (systemZipPath !== undefined && systemManifestSigned === true && systemManifestVersion !== undefined) {
+    if (bestVersion === undefined || compareRuntimeVersion(systemManifestVersion, bestVersion) > 0) {
+      bestSource = 'import-system'
+      bestVersion = systemManifestVersion
+      bestExpectedSha = undefined
+    }
+  }
+
+  if (bestSource === 'none') {
+    if (installedCorrupted && builtinZipExists) {
+      return { action: 'import-builtin', expectedSha256: normalizePinnedSha256(pinPkg?.sha256), requireSigned: true }
+    }
+    return { action: 'none', requireSigned: true }
+  }
+
+  return {
+    action: bestSource,
+    ...bestExpectedSha !== undefined && { expectedSha256: bestExpectedSha },
+    requireSigned: true,
+  }
+}
+
+export async function sha256File(filePath: string): Promise<string> {
+  const hash = createHash('sha256')
+  const stream = createReadStream(filePath)
+  for await (const chunk of stream) {
+    hash.update(chunk as Buffer)
+  }
+  return hash.digest('hex')
+}
+
+export async function inspectZipManifestHeader(
+  zipPath: string,
+  platform: AgentRuntimePlatform,
+  publicKeys: readonly PublicKeyRecord[] = AGENT_RUNTIME_PUBLIC_KEYS,
+): Promise<{
+  ok: true
+  signed: boolean
+  manifest: AgentRuntimeManifest
+  manifestSha256: string
+} | { ok: false; reason: string }> {
+  let archive: Awaited<ReturnType<typeof openZipArchive>> | undefined
+  try {
+    archive = await openZipArchive(zipPath)
+    const entry = archive.entries.find(item => item.name === 'runtime.json')
+    if (entry === undefined) return { ok: false, reason: 'zip is missing runtime.json' }
+    const buf = await archive.readEntryBuffer(entry, MAX_MANIFEST_JSON_BYTES)
+    const manifestSha256 = createHash('sha256').update(buf).digest('hex')
+    const raw = JSON.parse(buf.toString('utf8')) as unknown
+    let signed = false
+    let payload = raw
+    if (isSignedDocument(raw)) {
+      const verified = verifyDocument(raw, publicKeys)
+      if (verified.ok) {
+        signed = true
+        payload = verified.value
+      } else {
+        payload = raw.payload
+      }
+    }
+    const checked = validateAgentRuntimeManifest(payload, platform)
+    if (!checked.ok) return { ok: false, reason: checked.reason }
+    return { ok: true, signed, manifest: checked.value, manifestSha256 }
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+  } finally {
+    await archive?.close().catch(() => undefined)
+  }
+}
+
+export async function downloadRuntimeZip(options: {
+  url: string
+  downloadDir: string
+  expectedSha256: string
+  fetchImpl?: RuntimeFetch
+  onProgress?: (percent: number) => void
+  signal?: AbortSignal
+}): Promise<{ filePath: string; sha256: string; size: number }> {
+  const { url, downloadDir, expectedSha256, fetchImpl = fetch, onProgress, signal } = options
+  await mkdir(downloadDir, { recursive: true })
+  const dest = join(downloadDir, 'runtime-' + randomBytes(8).toString('hex') + '.zip')
+  const response = await fetchImpl(url, { credentials: 'omit', redirect: 'follow', signal })
+  if (!response.ok || response.body === null) {
+    throw new Error(`HTTP ${String(response.status)} downloading runtime pack`)
+  }
+  const contentLength = Number(response.headers.get('content-length') ?? '0')
+  if (Number.isFinite(contentLength) && contentLength > MAX_DOWNLOAD_ZIP_BYTES) {
+    throw new Error('runtime pack download exceeds 1 GB size limit')
+  }
+
+  const out = createWriteStream(dest, { flags: 'w', mode: 0o600 })
+  const sha = createHash('sha256')
+  let bytes = 0
+  const reader = response.body.getReader()
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value === undefined) continue
+      const chunk = Buffer.from(value)
+      bytes += chunk.length
+      if (bytes > MAX_DOWNLOAD_ZIP_BYTES) {
+        throw new Error('runtime pack download exceeded 1 GB limit')
+      }
+      sha.update(chunk)
+      await new Promise<void>((resolve, reject) => {
+        const onErr = (err: Error): void => { reject(err) }
+        out.once('error', onErr)
+        if (!out.write(chunk)) {
+          out.once('drain', () => { out.off('error', onErr); resolve() })
+        } else {
+          out.off('error', onErr)
+          resolve()
+        }
+      })
+      if (contentLength > 0) {
+        onProgress?.(Math.min(45, Math.round((bytes / contentLength) * 45)))
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      out.once('error', reject)
+      out.end(() => { resolve() })
+    })
+    const digest = sha.digest('hex')
+    if (digest.toLowerCase() !== expectedSha256.toLowerCase()) {
+      throw new Error(`downloaded zip sha256 mismatch (expected ${expectedSha256.slice(0, 12)}…, got ${digest.slice(0, 12)}…)`)
+    }
+    return { filePath: dest, sha256: digest, size: bytes }
+  } catch (err) {
+    out.destroy()
+    await rm(dest, { force: true }).catch(() => undefined)
+    throw err
+  }
+}
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      await rename(from, to)
+      return
+    } catch (err) {
+      lastError = err
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw err
+      await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)))
+    }
+  }
+  throw lastError
+}
+
+/** Atomically point `<agentRoot>/current` to `targetVersionDir`. */
+export async function switchCurrentLink(
+  agentRoot: string,
+  targetVersionDir: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  const currentLink = join(agentRoot, 'current')
+  const stagingLink = join(agentRoot, '.current-next-' + randomBytes(6).toString('hex'))
+  const linkType = platform === 'win32' ? 'junction' : 'dir'
+  await symlink(targetVersionDir, stagingLink, linkType)
+  try {
+    await renameWithRetry(stagingLink, currentLink)
+  } catch {
+    // Windows NTFS cannot rename a junction over an existing junction; swap via backup.
+    const backup = join(agentRoot, '.current-prev-' + randomBytes(6).toString('hex'))
+    let movedOld = false
+    try {
+      try {
+        await renameWithRetry(currentLink, backup)
+        movedOld = true
+      } catch {
+        // currentLink may not exist yet
+      }
+      await renameWithRetry(stagingLink, currentLink)
+    } catch (err) {
+      if (movedOld && !existsSync(currentLink)) {
+        await renameWithRetry(backup, currentLink).catch(() => undefined)
+      }
+      await rm(stagingLink, { recursive: true, force: true }).catch(() => undefined)
+      throw err
+    }
+    if (movedOld) await rm(backup, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+export async function clearCurrentLink(agentRoot: string): Promise<void> {
+  const currentLink = join(agentRoot, 'current')
+  try {
+    const stat = await lstat(currentLink)
+    if (stat.isSymbolicLink() || stat.isDirectory()) {
+      await rm(currentLink, { recursive: true, force: true })
+    } else {
+      await rm(currentLink, { force: true })
+    }
+  } catch {
+    // Already absent
+  }
+}
+
+export async function cleanupStaleRuntimeArtifacts(clientHome: string): Promise<void> {
+  const runtimesDir = join(clientHome, 'runtimes')
+  const agentRoot = join(runtimesDir, 'agent')
+  const downloadDir = join(runtimesDir, '.download')
+
+  for (const dir of [agentRoot, downloadDir]) {
+    if (!existsSync(dir)) continue
+    try {
+      const entries = await readdir(dir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (dir === downloadDir || entry.name.startsWith('.staging-') || entry.name.startsWith('.current-')) {
+          await rm(join(dir, entry.name), { recursive: true, force: true }).catch(() => undefined)
+        }
+      }
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+}
+
+async function setReadOnlyTree(rootDir: string, entries: readonly AgentRuntimeManifestEntry[], platform: NodeJS.Platform): Promise<void> {
+  if (platform === 'win32') {
+    for (const entry of entries) {
+      if (entry.kind === 'file') {
+        await chmod(join(rootDir, entry.path), 0o444).catch(() => undefined)
+      }
+    }
+    return
+  }
+  const dirs = new Set<string>([rootDir])
+  for (const entry of entries) {
+    let cur = dirname(join(rootDir, entry.path))
+    while (cur.startsWith(rootDir) && cur !== rootDir) {
+      dirs.add(cur)
+      cur = dirname(cur)
+    }
+    if (entry.kind === 'file') {
+      await chmod(join(rootDir, entry.path), entry.executable === true ? 0o555 : 0o444).catch(() => undefined)
+    }
+  }
+  const sortedDirs = [...dirs].sort((a, b) => b.length - a.length)
+  for (const dir of sortedDirs) {
+    await chmod(dir, 0o555).catch(() => undefined)
+  }
+}
+
+async function setWritableTree(rootDir: string, platform: NodeJS.Platform): Promise<void> {
+  if (!existsSync(rootDir)) return
+  try {
+    if (platform !== 'win32') await chmod(rootDir, 0o755).catch(() => undefined)
+    const entries = await readdir(rootDir, { withFileTypes: true })
+    for (const entry of entries) {
+      const full = join(rootDir, entry.name)
+      if (entry.isSymbolicLink()) continue
+      if (entry.isDirectory()) {
+        await setWritableTree(full, platform)
+      } else if (entry.isFile()) {
+        await chmod(full, platform === 'win32' ? 0o666 : 0o644).catch(() => undefined)
+      }
+    }
+  } catch {
+    // Best-effort
+  }
+}
+
+export interface ImportRuntimeZipOptions {
+  zipPath: string
+  clientHome: string
+  platform: AgentRuntimePlatform
+  hostPlatform?: NodeJS.Platform
+  sourceKind: InstalledRuntimeRecord['sourceKind']
+  sourceHint?: string
+  expectedSha256?: string
+  minAllowedVersion?: string
+  publicKeys?: readonly PublicKeyRecord[]
+  allowOrgPinnedUnsigned?: boolean
+  onProgress?: (percent: number) => void
+  baseProgress?: number
+}
+
+export async function importRuntimeZip(options: ImportRuntimeZipOptions): Promise<InstalledRuntimeRecord> {
+  const {
+    zipPath, clientHome, platform, hostPlatform = process.platform,
+    sourceKind, sourceHint, expectedSha256, minAllowedVersion,
+    publicKeys = AGENT_RUNTIME_PUBLIC_KEYS, allowOrgPinnedUnsigned = false,
+    onProgress, baseProgress = 0,
+  } = options
+
+  const agentRoot = join(clientHome, 'runtimes', 'agent')
+  await mkdir(agentRoot, { recursive: true })
+  const stagingDir = join(agentRoot, '.staging-' + randomBytes(8).toString('hex'))
+  let archive: Awaited<ReturnType<typeof openZipArchive>> | undefined
+
+  try {
+    onProgress?.(Math.max(baseProgress, 5))
+    const zipSha256 = await sha256File(zipPath)
+    if (expectedSha256 !== undefined && zipSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+      throw new Error(`runtime zip sha256 mismatch (expected ${expectedSha256.slice(0, 12)}…, got ${zipSha256.slice(0, 12)}…)`)
+    }
+
+    archive = await openZipArchive(zipPath)
+    const manifestEntry = archive.entries.find(e => e.name === 'runtime.json')
+    if (manifestEntry === undefined) throw new Error('runtime pack is missing runtime.json')
+
+    const manifestBuf = await archive.readEntryBuffer(manifestEntry, MAX_MANIFEST_JSON_BYTES)
+    const manifestSha256 = createHash('sha256').update(manifestBuf).digest('hex')
+    const rawDoc = JSON.parse(manifestBuf.toString('utf8')) as unknown
+
+    let trust: RuntimeTrustKind
+    let manifestPayload: unknown
+    if (isSignedDocument(rawDoc)) {
+      const verified = verifyDocument(rawDoc, publicKeys)
+      if (verified.ok) {
+        trust = 'official-signed'
+        manifestPayload = verified.value
+      } else if (allowOrgPinnedUnsigned && expectedSha256 !== undefined) {
+        trust = 'org-pinned'
+        manifestPayload = rawDoc.payload
+      } else {
+        throw new Error(`runtime manifest signature verification failed: ${verified.path} ${verified.reason}`)
+      }
+    } else if (allowOrgPinnedUnsigned && expectedSha256 !== undefined) {
+      trust = 'org-pinned'
+      manifestPayload = rawDoc
+    } else {
+      throw new Error('runtime manifest is unsigned')
+    }
+
+    const validated = validateAgentRuntimeManifest(manifestPayload, platform)
+    if (!validated.ok) throw new Error(`invalid runtime manifest: ${validated.reason}`)
+    const manifest = validated.value
+
+    const belowMinAllowed = minAllowedVersion !== undefined
+      && compareRuntimeVersion(manifest.runtimeVersion, minAllowedVersion) < 0
+    if (belowMinAllowed && trust !== 'org-pinned') {
+      throw new Error(`runtime version ${manifest.runtimeVersion} is below minimum allowed ${minAllowedVersion}`)
+    }
+
+    // Verify the zip entry set matches the manifest exactly (besides runtime.json and directory entries).
+    const manifestMap = new Map(manifest.entries.map(e => [e.path, e]))
+    const zipFileEntries = new Map<string, typeof archive.entries[number]>()
+    for (const zEntry of archive.entries) {
+      if (zEntry.name === 'runtime.json' || zEntry.isDirectory) continue
+      if (!manifestMap.has(zEntry.name)) {
+        throw new Error(`unexpected zip entry not listed in manifest: ${zEntry.name}`)
+      }
+      zipFileEntries.set(zEntry.name, zEntry)
+    }
+    for (const mEntry of manifest.entries) {
+      if (!zipFileEntries.has(mEntry.path)) {
+        throw new Error(`zip is missing manifest entry: ${mEntry.path}`)
+      }
+    }
+
+    // Check available disk space (~2x uncompressed size).
+    try {
+      const fsStat = statfsSync(agentRoot)
+      const available = Number(fsStat.bavail) * Number(fsStat.bsize)
+      if (Number.isFinite(available) && available < validated.totalBytes * 2) {
+        throw new Error(`insufficient disk space: need at least ${String(Math.ceil((validated.totalBytes * 2) / (1024 * 1024)))} MB free`)
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('insufficient disk space')) throw err
+    }
+
+    await mkdir(stagingDir, { recursive: true })
+    await writeFile(join(stagingDir, 'runtime.json'), manifestBuf, { mode: 0o644 })
+
+    const createdDirs = new Set<string>([stagingDir])
+    const ensureParent = async (filePath: string): Promise<void> => {
+      const dir = dirname(filePath)
+      if (createdDirs.has(dir)) return
+      await mkdir(dir, { recursive: true })
+      createdDirs.add(dir)
+    }
+
+    let processedBytes = 0
+    const totalBytes = Math.max(1, validated.totalBytes)
+    const symlinks: AgentRuntimeManifestEntry[] = []
+
+    for (const mEntry of manifest.entries) {
+      if (mEntry.kind === 'symlink') {
+        symlinks.push(mEntry)
+        continue
+      }
+      const zEntry = zipFileEntries.get(mEntry.path)
+      if (zEntry === undefined || zEntry.isSymlink) {
+        throw new Error(`zip entry type mismatch for ${mEntry.path}`)
+      }
+      const destPath = join(stagingDir, mEntry.path)
+      await ensureParent(destPath)
+      const extracted = await archive.extractEntryToFile(zEntry, destPath, mEntry.size)
+      if (extracted.size !== mEntry.size || extracted.sha256 !== mEntry.sha256) {
+        throw new Error(`extracted file integrity mismatch for ${mEntry.path}`)
+      }
+      if (hostPlatform !== 'win32') {
+        await chmod(destPath, mEntry.executable === true ? 0o755 : 0o644)
+      }
+      processedBytes += mEntry.size
+      if (onProgress !== undefined) {
+        const pct = baseProgress + Math.round(((100 - baseProgress) * processedBytes) / totalBytes)
+        onProgress(Math.min(99, pct))
+      }
+    }
+
+    for (const linkEntry of symlinks) {
+      const target = linkEntry.target
+      if (target === undefined) throw new Error(`missing target for symlink ${linkEntry.path}`)
+      const destPath = join(stagingDir, linkEntry.path)
+      await ensureParent(destPath)
+      const linkSha = createHash('sha256').update(target, 'utf8').digest('hex')
+      if (linkSha !== linkEntry.sha256 || Buffer.byteLength(target, 'utf8') !== linkEntry.size) {
+        throw new Error(`symlink metadata mismatch for ${linkEntry.path}`)
+      }
+      await symlink(target, destPath)
+    }
+
+    await archive.close()
+    archive = undefined
+
+    const versionDir = join(agentRoot, manifest.runtimeVersion)
+    if (existsSync(versionDir)) {
+      await setWritableTree(versionDir, hostPlatform)
+      await rm(versionDir, { recursive: true, force: true })
+    }
+    await setReadOnlyTree(stagingDir, manifest.entries, hostPlatform)
+    await renameWithRetry(stagingDir, versionDir)
+    await switchCurrentLink(agentRoot, versionDir, hostPlatform)
+
+    const record: InstalledRuntimeRecord = {
+      runtimeVersion: manifest.runtimeVersion,
+      pythonVersion: manifest.pythonVersion,
+      platform,
+      zipSha256,
+      manifestSha256,
+      trust,
+      sourceKind,
+      ...sourceHint !== undefined && { sourceHint },
+      installedAt: new Date().toISOString(),
+      ...belowMinAllowed && { belowMinAllowed: true },
+    }
+    const installedPath = join(agentRoot, 'installed.json')
+    const tmpInstalled = installedPath + '.' + String(process.pid) + '.tmp'
+    await writeFile(tmpInstalled, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 })
+    await renameWithRetry(tmpInstalled, installedPath)
+
+    // Keep only current and previous version directories; clean older ones best-effort.
+    try {
+      const dirs = (await readdir(agentRoot, { withFileTypes: true }))
+        .filter(d => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'current' && d.name !== manifest.runtimeVersion)
+        .map(d => d.name)
+        .sort((a, b) => compareRuntimeVersion(b, a))
+      for (const oldDir of dirs.slice(1)) {
+        const oldPath = join(agentRoot, oldDir)
+        await setWritableTree(oldPath, hostPlatform)
+        await rm(oldPath, { recursive: true, force: true }).catch(() => undefined)
+      }
+    } catch {
+      // Retry next launch
+    }
+
+    onProgress?.(100)
+    return record
+  } finally {
+    await archive?.close().catch(() => undefined)
+    if (existsSync(stagingDir)) {
+      await setWritableTree(stagingDir, hostPlatform)
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
+}
+
+const VERIFY_TREE_WORKER_SOURCE = `
+'use strict';
+const { createHash } = require('node:crypto');
+const { createReadStream } = require('node:fs');
+const { lstat, readdir, readlink } = require('node:fs/promises');
+const { join } = require('node:path');
+const { parentPort, workerData } = require('node:worker_threads');
+
+async function sha256File(filePath) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(filePath)) {
+    hash.update(chunk);
+  }
+  return hash.digest('hex');
+}
+
+async function run() {
+  const { versionDir, entries } = workerData;
+  const expectedMap = new Map(entries.map((e) => [e.path, e]));
+  const seen = new Set();
+
+  const walk = async (dir, relBase) => {
+    const dirEntries = await readdir(dir, { withFileTypes: true });
+    for (const item of dirEntries) {
+      const rel = relBase === '' ? item.name : relBase + '/' + item.name;
+      if (rel === 'runtime.json') continue;
+      const full = join(dir, item.name);
+      const stat = await lstat(full);
+      if (stat.isDirectory()) {
+        const err = await walk(full, rel);
+        if (err !== undefined) return err;
+        continue;
+      }
+      const expected = expectedMap.get(rel);
+      if (expected === undefined) return 'unexpected extra file: ' + rel;
+      seen.add(rel);
+
+      if (expected.kind === 'symlink') {
+        if (!stat.isSymbolicLink()) return 'expected symlink at ' + rel;
+        const target = await readlink(full);
+        if (target !== expected.target) return 'symlink target modified at ' + rel;
+      } else {
+        if (stat.isSymbolicLink() || !stat.isFile()) return 'expected regular file at ' + rel;
+        if (stat.size !== expected.size) return 'size mismatch at ' + rel;
+        const actualSha = await sha256File(full);
+        if (actualSha !== expected.sha256) return 'content hash mismatch at ' + rel;
+      }
+    }
+    return undefined;
+  };
+
+  const walkErr = await walk(versionDir, '');
+  if (walkErr !== undefined) {
+    parentPort.postMessage({ ok: false, reason: walkErr });
+    return;
+  }
+  if (seen.size !== expectedMap.size) {
+    for (const key of expectedMap.keys()) {
+      if (!seen.has(key)) {
+        parentPort.postMessage({ ok: false, reason: 'missing file: ' + key });
+        return;
+      }
+    }
+  }
+  parentPort.postMessage({ ok: true });
+}
+
+run().catch((err) => {
+  parentPort.postMessage({ ok: false, reason: err instanceof Error ? err.message : String(err) });
+});
+`
+
+async function verifyExtractedTreeInProcess(
+  versionDir: string,
+  entries: readonly AgentRuntimeManifestEntry[],
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const expectedMap = new Map(entries.map(e => [e.path, e]))
+  const seen = new Set<string>()
+
+  const walk = async (dir: string, relBase: string): Promise<string | undefined> => {
+    const dirEntries = await readdir(dir, { withFileTypes: true })
+    for (const item of dirEntries) {
+      const rel = relBase === '' ? item.name : relBase + '/' + item.name
+      if (rel === 'runtime.json') continue
+      const full = join(dir, item.name)
+      const stat = await lstat(full)
+      if (stat.isDirectory()) {
+        const err = await walk(full, rel)
+        if (err !== undefined) return err
+        continue
+      }
+      const expected = expectedMap.get(rel)
+      if (expected === undefined) return 'unexpected extra file: ' + rel
+      seen.add(rel)
+
+      if (expected.kind === 'symlink') {
+        if (!stat.isSymbolicLink()) return 'expected symlink at ' + rel
+        const target = await readlink(full)
+        if (target !== expected.target) return 'symlink target modified at ' + rel
+      } else {
+        if (stat.isSymbolicLink() || !stat.isFile()) return 'expected regular file at ' + rel
+        if (stat.size !== expected.size) return 'size mismatch at ' + rel
+        const actualSha = await sha256File(full)
+        if (actualSha !== expected.sha256) return 'content hash mismatch at ' + rel
+      }
+    }
+    return undefined
+  }
+
+  const walkErr = await walk(versionDir, '')
+  if (walkErr !== undefined) return { ok: false, reason: walkErr }
+  if (seen.size !== expectedMap.size) {
+    for (const key of expectedMap.keys()) {
+      if (!seen.has(key)) return { ok: false, reason: 'missing file: ' + key }
+    }
+  }
+  return { ok: true }
+}
+
+function verifyExtractedTreeInWorker(
+  versionDir: string,
+  entries: readonly AgentRuntimeManifestEntry[],
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return new Promise((resolvePromise) => {
+    let worker: Worker
+    try {
+      worker = new Worker(VERIFY_TREE_WORKER_SOURCE, {
+        eval: true,
+        workerData: { versionDir, entries },
+      })
+    } catch {
+      void verifyExtractedTreeInProcess(versionDir, entries).then(resolvePromise, (err: unknown) => {
+        resolvePromise({ ok: false, reason: err instanceof Error ? err.message : String(err) })
+      })
+      return
+    }
+    let settled = false
+    const finish = (res: { ok: true } | { ok: false; reason: string }): void => {
+      if (settled) return
+      settled = true
+      void worker.terminate().catch(() => undefined)
+      resolvePromise(res)
+    }
+    worker.once('message', (msg: { ok: true } | { ok: false; reason: string }) => {
+      finish(msg)
+    })
+    worker.once('error', (err) => {
+      finish({ ok: false, reason: err.message })
+    })
+    worker.once('exit', (code) => {
+      finish({ ok: false, reason: `integrity worker exited unexpectedly (code=${String(code)})` })
+    })
+  })
+}
+
+export async function verifyInstalledRuntime(options: {
+  versionDir: string
+  record: InstalledRuntimeRecord
+  platform: AgentRuntimePlatform
+  publicKeys?: readonly PublicKeyRecord[]
+  expectedOrgSha256?: string
+  orgZipManifestSha256?: string
+}): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const {
+    versionDir,
+    record,
+    platform,
+    publicKeys = AGENT_RUNTIME_PUBLIC_KEYS,
+    expectedOrgSha256,
+    orgZipManifestSha256,
+  } = options
+  const manifestPath = join(versionDir, 'runtime.json')
+  if (!existsSync(manifestPath)) return { ok: false, reason: 'missing runtime.json' }
+
+  const manifestRaw = readFileSync(manifestPath)
+  const actualManifestSha = createHash('sha256').update(manifestRaw).digest('hex')
+  if (record.manifestSha256 !== undefined && actualManifestSha !== record.manifestSha256.toLowerCase()) {
+    return { ok: false, reason: 'runtime.json hash mismatch' }
+  }
+
+  let rawDoc: unknown
+  try {
+    rawDoc = JSON.parse(manifestRaw.toString('utf8')) as unknown
+  } catch {
+    return { ok: false, reason: 'invalid runtime.json' }
+  }
+
+  const orgPinnedMatches = record.trust === 'org-pinned'
+    && expectedOrgSha256 !== undefined
+    && record.zipSha256.toLowerCase() === expectedOrgSha256.toLowerCase()
+    && (orgZipManifestSha256 === undefined || actualManifestSha === orgZipManifestSha256.toLowerCase())
+
+  let payload: unknown
+  if (isSignedDocument(rawDoc)) {
+    const verified = verifyDocument(rawDoc, publicKeys)
+    if (verified.ok) {
+      payload = verified.value
+    } else if (orgPinnedMatches) {
+      payload = rawDoc.payload
+    } else {
+      return { ok: false, reason: `manifest signature invalid (${verified.reason})` }
+    }
+  } else if (orgPinnedMatches) {
+    payload = rawDoc
+  } else {
+    return { ok: false, reason: 'manifest is unsigned' }
+  }
+
+  const validated = validateAgentRuntimeManifest(payload, platform)
+  if (!validated.ok) return { ok: false, reason: validated.reason }
+  return verifyExtractedTreeInWorker(versionDir, validated.value.entries)
+}
+
+export function isDirectoryReadOnlyForCurrentUser(dirPath: string): boolean {
+  if (!existsSync(dirPath)) return false
+  const probe = join(dirPath, '.dsh-write-probe-' + String(process.pid) + '-' + randomBytes(4).toString('hex'))
+  try {
+    const fd = openSync(probe, 'wx')
+    closeSync(fd)
+    try { unlinkSync(probe) } catch {}
+    return false
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return true
+    return false
+  }
+}
+
+export interface HardenedRuntimeCandidate {
+  dir: string
+  manifest: AgentRuntimeManifest
+  manifestSha256: string
+  zipSha256: string
+  trust: RuntimeTrustKind
+  belowMinAllowed: boolean
+  orgZipManifestSha256?: string
+}
+
+export function findHardenedSystemRuntime(options: {
+  managedDir: string
+  platform: AgentRuntimePlatform
+  publicKeys?: readonly PublicKeyRecord[]
+  expectedOrgSha256?: string
+  orgZipManifestSha256?: string
+  minAllowedVersion?: string
+  isDirReadOnly?: (dir: string) => boolean
+  log?: (line: string) => void
+}): HardenedRuntimeCandidate | undefined {
+  const {
+    managedDir,
+    platform,
+    publicKeys = AGENT_RUNTIME_PUBLIC_KEYS,
+    expectedOrgSha256,
+    orgZipManifestSha256,
+    minAllowedVersion,
+    isDirReadOnly = isDirectoryReadOnlyForCurrentUser,
+    log,
+  } = options
+  const agentDir = join(managedDir, 'runtimes', 'agent')
+  if (!existsSync(agentDir)) return undefined
+
+  let dirNames: string[]
+  try {
+    dirNames = readdirSync(agentDir, { withFileTypes: true })
+      .filter(d => d.isDirectory() && parseRuntimeVersion(d.name) !== undefined)
+      .map(d => d.name)
+      .sort((a, b) => compareRuntimeVersion(b, a))
+  } catch {
+    return undefined
+  }
+
+  const normalizedOrgSha = normalizePinnedSha256(expectedOrgSha256)
+  const normalizedOrgManifestSha = normalizePinnedSha256(orgZipManifestSha256)
+
+  for (const name of dirNames) {
+    const dir = join(agentDir, name)
+    const manifestPath = join(dir, 'runtime.json')
+    if (!existsSync(manifestPath)) continue
+
+    if (!isDirReadOnly(dir)) {
+      log?.(`[desktop] agent python: ignoring writable system runtime dir (${dir}), falling back to normal channel`)
+      continue
+    }
+
+    let manifestRaw: Buffer
+    let rawDoc: unknown
+    try {
+      manifestRaw = readFileSync(manifestPath)
+      rawDoc = JSON.parse(manifestRaw.toString('utf8')) as unknown
+    } catch {
+      continue
+    }
+    const manifestSha256 = createHash('sha256').update(manifestRaw).digest('hex')
+
+    let trust: RuntimeTrustKind | undefined
+    let payload: unknown
+    let zipSha256 = manifestSha256
+
+    const verified = isSignedDocument(rawDoc) ? verifyDocument(rawDoc, publicKeys) : undefined
+
+    if (normalizedOrgSha !== undefined) {
+      const matchesManifestPin = manifestSha256 === normalizedOrgSha
+        || (normalizedOrgManifestSha !== undefined && manifestSha256 === normalizedOrgManifestSha)
+      if (!matchesManifestPin) continue
+      trust = verified?.ok === true ? 'official-signed' : 'org-pinned'
+      payload = isSignedDocument(rawDoc) ? (verified?.ok === true ? verified.value : rawDoc.payload) : rawDoc
+      zipSha256 = normalizedOrgSha
+    } else {
+      if (verified?.ok !== true) continue
+      trust = 'official-signed'
+      payload = verified.value
+    }
+
+    const validated = validateAgentRuntimeManifest(payload, platform)
+    if (!validated.ok) continue
+    const belowMinAllowed = minAllowedVersion !== undefined
+      && compareRuntimeVersion(validated.value.runtimeVersion, minAllowedVersion) < 0
+    if (belowMinAllowed && trust !== 'org-pinned') continue
+
+    return {
+      dir,
+      manifest: validated.value,
+      manifestSha256,
+      zipSha256,
+      trust,
+      belowMinAllowed,
+      ...(normalizedOrgManifestSha !== undefined && { orgZipManifestSha256: normalizedOrgManifestSha }),
+    }
+  }
+
+  return undefined
+}
+
+export interface AgentRuntimeControllerOptions {
+  appDir: string
+  clientHome: () => string
+  resourcesPath: string
+  isPackaged: boolean
+  managedDir: () => string
+  enterpriseActive: () => boolean
+  enterprisePythonMode: () => AgentRuntimePythonMode
+  enterpriseRuntimePolicy: () => AgentRuntimePolicy | undefined
+  personalPythonSource: () => 'auto' | 'bundled'
+  setPersonalPythonSource: (source: 'auto' | 'bundled') => void
+  autoImportDisabled: () => boolean
+  setAutoImportDisabled: (disabled: boolean) => void
+  chinese: () => boolean
+  publicKeys?: readonly PublicKeyRecord[]
+  fetchImpl?: RuntimeFetch
+  isDirReadOnly?: (dir: string) => boolean
+  onStatusChanged?: () => void
+  onRuntimeActivated?: () => void
+  log?: (line: string) => void
+}
+
+export function createAgentRuntimeController(options: AgentRuntimeControllerOptions) {
+  const {
+    appDir, clientHome, resourcesPath, isPackaged, managedDir, enterpriseActive,
+    enterprisePythonMode, enterpriseRuntimePolicy, personalPythonSource,
+    setPersonalPythonSource, autoImportDisabled, setAutoImportDisabled, chinese,
+    publicKeys = AGENT_RUNTIME_PUBLIC_KEYS, fetchImpl = fetch,
+    isDirReadOnly = isDirectoryReadOnlyForCurrentUser,
+    onStatusChanged, onRuntimeActivated, log = (line: string) => { console.log(line) },
+  } = options
+
+  const platform = currentAgentPlatform()
+  const pin = loadPinManifest(join(appDir, 'runtime-packs', 'agent', 'pin.json'))
+    ?? loadPinManifest(join(resourcesPath, 'agent-runtime', 'pin.json'))
+
+  let localPythonMemo: LocalPythonProbe | undefined
+  let localOfficeMemo: { path: string; ready: boolean } | undefined
+  let installingProgress: number | undefined
+  let integrityState: AgentRuntimeDiagnostics['integrity'] = 'none'
+  let corruptReason: string | undefined
+  let repairing = false
+  let lastError: string | undefined
+  let syncChain: Promise<void> = Promise.resolve()
+  let lastLoggedKey = ''
+  let pendingActivationRestart = false
+
+  function agentRoot(): string { return join(clientHome(), 'runtimes', 'agent') }
+  function currentDir(): string { return join(agentRoot(), 'current') }
+  function missingDir(): string { return join(clientHome(), 'runtimes', 'agent-missing') }
+  function downloadDir(): string { return join(clientHome(), 'runtimes', '.download') }
+  function installedJsonPath(): string { return join(agentRoot(), 'installed.json') }
+
+  function findBuiltinZip(): string | undefined {
+    if (platform === undefined) return undefined
+    const dirs = isPackaged
+      ? [join(resourcesPath, 'agent-runtime')]
+      : [join(appDir, '.agent-runtime', platform), join(resourcesPath, 'agent-runtime')]
+    for (const dir of dirs) {
+      if (!existsSync(dir)) continue
+      try {
+        const zip = readdirSync(dir).filter(n => n.endsWith('.zip')).sort()[0]
+        if (zip !== undefined) return join(dir, zip)
+      } catch {
+        // Ignore unreadable dir
+      }
+    }
+    return undefined
+  }
+
+  function findSystemZip(): string | undefined {
+    if (platform === undefined) return undefined
+    const dir = join(managedDir(), 'runtimes')
+    if (!existsSync(dir)) return undefined
+    try {
+      const files = readdirSync(dir).filter(n => n.endsWith('.zip')).sort()
+      const matched = files.find(n => n.includes(platform)) ?? files[0]
+      return matched !== undefined ? join(dir, matched) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  function readInstalledRecordRaw(): InstalledRuntimeRecord | undefined {
+    try {
+      const raw = JSON.parse(readFileSync(installedJsonPath(), 'utf8')) as Partial<InstalledRuntimeRecord>
+      if (typeof raw.runtimeVersion !== 'string' || typeof raw.pythonVersion !== 'string') return undefined
+      if (typeof raw.zipSha256 !== 'string' || raw.platform !== platform) return undefined
+      return raw as InstalledRuntimeRecord
+    } catch {
+      return undefined
+    }
+  }
+
+  function readInstalled(): InstalledRuntimeRecord | undefined {
+    const raw = readInstalledRecordRaw()
+    if (raw === undefined) return undefined
+    const verDir = raw.hardened === true && typeof raw.hardenedDir === 'string'
+      ? raw.hardenedDir
+      : join(agentRoot(), raw.runtimeVersion)
+    if (!existsSync(verDir) || !existsSync(currentDir())) return undefined
+    return raw
+  }
+
+  function effectiveMode(): AgentRuntimePythonMode {
+    if (enterpriseActive()) return enterprisePythonMode()
+    return personalPythonSource() === 'bundled' ? 'bundled' : 'local-first'
+  }
+
+  function getLocalPython(): LocalPythonProbe {
+    if (localPythonMemo !== undefined) return localPythonMemo
+    localPythonMemo = detectLocalPython({
+      excludeDirs: [
+        runtimeBinDir(currentDir()),
+        missingDir(),
+        join(clientHome(), 'bin'),
+      ],
+    })
+    return localPythonMemo
+  }
+
+  function getToolEnv(): AgentToolEnv {
+    const installed = readInstalled()
+    const policy = enterpriseActive() ? enterpriseRuntimePolicy() : undefined
+    const builtinZip = findBuiltinZip()
+    const hasOrgPackage = platform !== undefined && policy?.packages?.[platform] !== undefined
+    const mode = effectiveMode()
+    const usable = installed !== undefined && integrityState !== 'corrupted'
+
+    const envResult = computeAgentToolEnv({
+      platform: process.platform,
+      arch: process.arch,
+      currentDir: currentDir(),
+      missingDir: missingDir(),
+      mode,
+      enterpriseActive: enterpriseActive(),
+      enterpriseEnforced: enterpriseActive() && mode === 'bundled',
+      hasBundledPack: builtinZip !== undefined,
+      hasOrgPackage,
+      installed: installed !== undefined
+        ? { version: installed.runtimeVersion, pythonVersion: installed.pythonVersion, dir: currentDir(), usable }
+        : undefined,
+      installingProgress,
+      localPython: getLocalPython(),
+    })
+
+    if (enterpriseActive() && mode === 'bundled' && envResult.python.kind !== 'bundled') {
+      try {
+        writeMissingPythonShims(missingDir(), process.platform, chinese())
+      } catch {
+        // Best-effort
+      }
+    }
+
+    const logKey = JSON.stringify(envResult.python)
+    if (logKey !== lastLoggedKey) {
+      lastLoggedKey = logKey
+      logStatus(envResult.python)
+    }
+    return envResult
+  }
+
+  function logStatus(status: PythonStatus): void {
+    switch (status.kind) {
+      case 'bundled':
+        log(`[desktop] agent python: bundled ${status.version} (${status.dir})`)
+        break
+      case 'local':
+        log(`[desktop] agent python: local ${status.version} (${status.path})`)
+        break
+      case 'placeholder':
+        log('[desktop] agent python: placeholder only')
+        break
+      case 'installing':
+        log(`[desktop] agent python: installing (${String(status.progress)}%)`)
+        break
+      case 'missing':
+        log(`[desktop] agent python: missing${status.enforced ? ' (enforced)' : ''}`)
+        break
+      case 'unsupported':
+        log('[desktop] agent python: unsupported on this platform')
+        break
+    }
+  }
+
+  function needsMacPythonFallback(): boolean {
+    if (process.platform !== 'darwin') return false
+    const env = getToolEnv()
+    if (env.python.kind !== 'local') return false
+    return !hasSystemPythonCommandOnPath(
+      process.env['PATH'] ?? '',
+      [join(clientHome(), 'bin'), runtimeBinDir(currentDir()), missingDir()],
+      process.platform,
+    )
+  }
+
+  async function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const task = syncChain.then(fn, fn)
+    syncChain = task.then(() => undefined, () => undefined)
+    return task
+  }
+
+  async function executeImport(opts: {
+    zipPath: string
+    sourceKind: InstalledRuntimeRecord['sourceKind']
+    sourceHint?: string
+    expectedSha256?: string
+    allowOrgPinnedUnsigned: boolean
+    baseProgress?: number
+  }): Promise<InstalledRuntimeRecord> {
+    if (platform === undefined) throw new Error('unsupported platform for Agent runtime pack')
+    const shouldRestartForActivation = pendingActivationRestart
+      || (opts.sourceKind === 'manual' && getLocalPython().kind === 'found')
+    pendingActivationRestart = false
+    installingProgress = opts.baseProgress ?? 5
+    onStatusChanged?.()
+    try {
+      log(`[desktop] agent python: importing ${opts.sourceKind} (${basename(opts.zipPath)})`)
+      const record = await importRuntimeZip({
+        zipPath: opts.zipPath,
+        clientHome: clientHome(),
+        platform,
+        sourceKind: opts.sourceKind,
+        sourceHint: opts.sourceHint,
+        expectedSha256: opts.expectedSha256,
+        minAllowedVersion: pin?.minAllowedVersion,
+        publicKeys,
+        allowOrgPinnedUnsigned: opts.allowOrgPinnedUnsigned,
+        baseProgress: opts.baseProgress ?? 5,
+        onProgress: (pct) => {
+          installingProgress = pct
+          onStatusChanged?.()
+        },
+      })
+      integrityState = 'ok'
+      corruptReason = undefined
+      lastError = undefined
+      installingProgress = undefined
+      lastLoggedKey = ''
+      log(`[desktop] agent python: imported ${record.runtimeVersion} (${record.trust})`)
+      if (record.belowMinAllowed === true) {
+        log(`[desktop] agent python: warning — installed ${record.runtimeVersion} is below minimum allowed ${pin?.minAllowedVersion ?? 'unknown'} (allowed by organisation pin)`)
+      }
+      if (shouldRestartForActivation) {
+        onRuntimeActivated?.()
+      }
+      onStatusChanged?.()
+      return record
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      lastError = msg
+      installingProgress = undefined
+      log(`[desktop] agent python: import rejected (${msg})`)
+      onStatusChanged?.()
+      throw err
+    }
+  }
+
+  async function syncAndVerify(): Promise<void> {
+    if (platform === undefined) return
+    await cleanupStaleRuntimeArtifacts(clientHome())
+
+    const builtinZip = findBuiltinZip()
+    const builtinSha = builtinZip !== undefined ? await sha256File(builtinZip).catch(() => undefined) : undefined
+    const systemZip = findSystemZip()
+    const systemSha = systemZip !== undefined ? await sha256File(systemZip).catch(() => undefined) : undefined
+    const policy = enterpriseActive() ? enterpriseRuntimePolicy() : undefined
+    const expectedOrgSha = enterpriseActive() ? policy?.packages?.[platform]?.sha256 : undefined
+
+    let orgZipManifestSha256: string | undefined
+    if (expectedOrgSha !== undefined) {
+      const matchingSourceZip = builtinSha?.toLowerCase() === expectedOrgSha.toLowerCase()
+        ? builtinZip
+        : systemSha?.toLowerCase() === expectedOrgSha.toLowerCase()
+          ? systemZip
+          : undefined
+      if (matchingSourceZip !== undefined) {
+        const sourceHeader = await inspectZipManifestHeader(matchingSourceZip, platform, publicKeys)
+        if (sourceHeader.ok) orgZipManifestSha256 = sourceHeader.manifestSha256
+      }
+    }
+
+    // 1. Startup integrity verification if something is already installed.
+    let installed = readInstalled()
+    if (installed !== undefined) {
+      integrityState = 'checking'
+      onStatusChanged?.()
+      const versionDir = installed.hardened === true && typeof installed.hardenedDir === 'string'
+        ? installed.hardenedDir
+        : join(agentRoot(), installed.runtimeVersion)
+      const result = await verifyInstalledRuntime({
+        versionDir,
+        record: installed,
+        platform,
+        publicKeys,
+        expectedOrgSha256: expectedOrgSha,
+        orgZipManifestSha256,
+      })
+      if (!result.ok) {
+        integrityState = 'corrupted'
+        corruptReason = result.reason
+        await clearCurrentLink(agentRoot())
+        lastLoggedKey = ''
+        if (installed.hardened === true) {
+          repairing = false
+          log(`[desktop] agent python: hardened runtime integrity check failed (${result.reason}), disabled without auto-repair`)
+          onStatusChanged?.()
+          return
+        }
+        repairing = true
+        log(`[desktop] agent python: integrity check failed (${result.reason}), repairing`)
+        onStatusChanged?.()
+        installed = undefined
+      } else {
+        integrityState = 'ok'
+        corruptReason = undefined
+        onStatusChanged?.()
+      }
+    }
+
+    // 2. Check Section 5.7 Hardened Deployment (administrator-only writable dir under managedDir/runtimes/agent/<ver>).
+    const hardened = findHardenedSystemRuntime({
+      managedDir: managedDir(),
+      platform,
+      publicKeys,
+      expectedOrgSha256: expectedOrgSha,
+      orgZipManifestSha256,
+      minAllowedVersion: pin?.minAllowedVersion,
+      isDirReadOnly,
+      log,
+    })
+    if (hardened !== undefined) {
+      const shouldActivateHardened = installed === undefined
+        || (installed.hardened === true && (
+          installed.hardenedDir !== hardened.dir
+          || (expectedOrgSha !== undefined && installed.zipSha256.toLowerCase() !== expectedOrgSha.toLowerCase())
+          || compareRuntimeVersion(hardened.manifest.runtimeVersion, installed.runtimeVersion) > 0
+        ))
+        || (installed.hardened !== true && (
+          expectedOrgSha !== undefined
+          || compareRuntimeVersion(hardened.manifest.runtimeVersion, installed.runtimeVersion) >= 0
+        ))
+      if (shouldActivateHardened) {
+        integrityState = 'checking'
+        onStatusChanged?.()
+        const treeCheck = await verifyExtractedTreeInWorker(hardened.dir, hardened.manifest.entries)
+        const hardenedRecord: InstalledRuntimeRecord = {
+          runtimeVersion: hardened.manifest.runtimeVersion,
+          pythonVersion: hardened.manifest.pythonVersion,
+          platform,
+          zipSha256: hardened.zipSha256,
+          manifestSha256: hardened.manifestSha256,
+          trust: hardened.trust,
+          sourceKind: 'system',
+          sourceHint: hardened.dir,
+          installedAt: new Date().toISOString(),
+          ...hardened.belowMinAllowed && { belowMinAllowed: true },
+          hardened: true,
+          hardenedDir: hardened.dir,
+        }
+        await mkdir(agentRoot(), { recursive: true })
+        const installedPath = installedJsonPath()
+        const tmpInstalled = installedPath + '.' + String(process.pid) + '.tmp'
+        await writeFile(tmpInstalled, JSON.stringify(hardenedRecord, null, 2) + '\n', { mode: 0o600 })
+        await renameWithRetry(tmpInstalled, installedPath)
+
+        if (!treeCheck.ok) {
+          integrityState = 'corrupted'
+          corruptReason = treeCheck.reason
+          repairing = false
+          await clearCurrentLink(agentRoot())
+          lastLoggedKey = ''
+          log(`[desktop] agent python: hardened runtime integrity check failed (${treeCheck.reason}), disabled without auto-repair`)
+          onStatusChanged?.()
+          return
+        }
+
+        await switchCurrentLink(agentRoot(), hardened.dir, process.platform)
+        integrityState = 'ok'
+        corruptReason = undefined
+        lastError = undefined
+        lastLoggedKey = ''
+        log(`[desktop] agent python: activated hardened runtime ${hardened.manifest.runtimeVersion} (${hardened.dir})`)
+        if (hardened.belowMinAllowed) {
+          log(`[desktop] agent python: warning — hardened ${hardened.manifest.runtimeVersion} is below minimum allowed ${pin?.minAllowedVersion ?? 'unknown'} (allowed by organisation pin)`)
+        }
+        onStatusChanged?.()
+        return
+      }
+    }
+
+    // 3. Plan sync / upgrade / repair.
+    const systemInfo = systemZip !== undefined ? await inspectZipManifestHeader(systemZip, platform, publicKeys) : undefined
+    const plan = planRuntimeSync({
+      platform,
+      mode: effectiveMode(),
+      enterpriseActive: enterpriseActive(),
+      policy: enterpriseActive() ? enterpriseRuntimePolicy() : undefined,
+      pin,
+      builtinZipExists: builtinZip !== undefined,
+      builtinZipSha256: builtinSha,
+      systemZipPath: systemZip,
+      systemZipSha256: systemSha,
+      systemManifestVersion: systemInfo?.ok === true ? systemInfo.manifest.runtimeVersion : undefined,
+      systemManifestSigned: systemInfo?.ok === true ? systemInfo.signed : undefined,
+      installed,
+      installedCorrupted: integrityState === 'corrupted',
+      localPython: getLocalPython(),
+      autoImportDisabled: autoImportDisabled(),
+    })
+
+    if (plan.action === 'none') {
+      repairing = false
+      onStatusChanged?.()
+      return
+    }
+    if (plan.action === 'error') {
+      repairing = false
+      lastError = plan.reason
+      log(`[desktop] agent python: ${plan.reason ?? 'sync failed'}`)
+      onStatusChanged?.()
+      return
+    }
+
+    try {
+      if (plan.action === 'import-builtin' && builtinZip !== undefined) {
+        await executeImport({
+          zipPath: builtinZip,
+          sourceKind: 'builtin',
+          expectedSha256: plan.expectedSha256,
+          allowOrgPinnedUnsigned: !plan.requireSigned,
+        })
+      } else if (plan.action === 'import-system' && systemZip !== undefined) {
+        await executeImport({
+          zipPath: systemZip,
+          sourceKind: 'system',
+          sourceHint: systemZip,
+          expectedSha256: plan.expectedSha256,
+          allowOrgPinnedUnsigned: !plan.requireSigned,
+        })
+      } else if (plan.action === 'download' && plan.url !== undefined && plan.expectedSha256 !== undefined) {
+        installingProgress = 1
+        onStatusChanged?.()
+        const dl = await downloadRuntimeZip({
+          url: plan.url,
+          downloadDir: downloadDir(),
+          expectedSha256: plan.expectedSha256,
+          fetchImpl,
+          onProgress: (pct) => {
+            installingProgress = pct
+            onStatusChanged?.()
+          },
+        })
+        try {
+          await executeImport({
+            zipPath: dl.filePath,
+            sourceKind: 'download',
+            sourceHint: plan.url,
+            expectedSha256: plan.expectedSha256,
+            allowOrgPinnedUnsigned: true,
+            baseProgress: 45,
+          })
+        } finally {
+          await rm(dl.filePath, { force: true }).catch(() => undefined)
+        }
+      }
+    } catch {
+      // Error already recorded and logged by executeImport / downloadRuntimeZip
+    } finally {
+      repairing = false
+      installingProgress = undefined
+      onStatusChanged?.()
+    }
+  }
+
+  function startBackgroundMaintenance(): void {
+    void runSerialized(syncAndVerify)
+  }
+
+  function onEnterprisePolicyChanged(): void {
+    void runSerialized(syncAndVerify)
+  }
+
+  async function manualImport(zipPath: string): Promise<{ ok: boolean; error?: string; version?: string }> {
+    return runSerialized(async () => {
+      if (platform === undefined) {
+        return { ok: false, error: chinese() ? '本平台暂不支持离线运行时包' : 'Offline runtime packs are not supported on this platform' }
+      }
+      try {
+        const record = await executeImport({
+          zipPath,
+          sourceKind: 'manual',
+          sourceHint: zipPath,
+          allowOrgPinnedUnsigned: false,
+        })
+        return { ok: true, version: record.runtimeVersion }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    })
+  }
+
+  async function repair(): Promise<{ ok: boolean; error?: string }> {
+    return runSerialized(async () => {
+      if (platform === undefined) return { ok: false, error: 'unsupported platform' }
+      const rawRecord = readInstalledRecordRaw()
+      if (rawRecord?.hardened === true) {
+        const msg = chinese()
+          ? '加固部署的运行时位于管理员只读系统目录，客户端无权限修复，请联系 IT'
+          : 'Hardened runtime lives in an administrator read-only system directory and cannot be repaired by the client; contact IT'
+        lastError = msg
+        onStatusChanged?.()
+        return { ok: false, error: msg }
+      }
+      repairing = true
+      onStatusChanged?.()
+      const installed = readInstalled()
+      const policy = enterpriseActive() ? enterpriseRuntimePolicy() : undefined
+      const orgPkg = enterpriseActive() ? policy?.packages?.[platform] : undefined
+
+      // Try re-importing from the matching source
+      try {
+        const builtinZip = findBuiltinZip()
+        const builtinSha = builtinZip !== undefined ? await sha256File(builtinZip).catch(() => undefined) : undefined
+        const systemZip = findSystemZip()
+        const systemSha = systemZip !== undefined ? await sha256File(systemZip).catch(() => undefined) : undefined
+
+        if (orgPkg !== undefined) {
+          if (builtinZip !== undefined && builtinSha === orgPkg.sha256.toLowerCase()) {
+            await executeImport({ zipPath: builtinZip, sourceKind: 'builtin', expectedSha256: orgPkg.sha256, allowOrgPinnedUnsigned: true })
+            return { ok: true }
+          }
+          if (systemZip !== undefined && systemSha === orgPkg.sha256.toLowerCase()) {
+            await executeImport({ zipPath: systemZip, sourceKind: 'system', sourceHint: systemZip, expectedSha256: orgPkg.sha256, allowOrgPinnedUnsigned: true })
+            return { ok: true }
+          }
+          if (orgPkg.url !== undefined) {
+            const dl = await downloadRuntimeZip({ url: orgPkg.url, downloadDir: downloadDir(), expectedSha256: orgPkg.sha256, fetchImpl })
+            try {
+              await executeImport({ zipPath: dl.filePath, sourceKind: 'download', sourceHint: orgPkg.url, expectedSha256: orgPkg.sha256, allowOrgPinnedUnsigned: true, baseProgress: 45 })
+              return { ok: true }
+            } finally {
+              await rm(dl.filePath, { force: true }).catch(() => undefined)
+            }
+          }
+          throw new Error('organisation-pinned package source unavailable')
+        }
+
+        if (installed?.sourceKind === 'manual' && installed.sourceHint !== undefined && existsSync(installed.sourceHint)) {
+          await executeImport({ zipPath: installed.sourceHint, sourceKind: 'manual', sourceHint: installed.sourceHint, allowOrgPinnedUnsigned: false })
+          return { ok: true }
+        }
+        if (systemZip !== undefined) {
+          const info = await inspectZipManifestHeader(systemZip, platform, publicKeys)
+          if (info.ok && info.signed) {
+            await executeImport({ zipPath: systemZip, sourceKind: 'system', sourceHint: systemZip, allowOrgPinnedUnsigned: false })
+            return { ok: true }
+          }
+        }
+        if (builtinZip !== undefined) {
+          await executeImport({ zipPath: builtinZip, sourceKind: 'builtin', expectedSha256: normalizePinnedSha256(pin?.packages[platform]?.sha256), allowOrgPinnedUnsigned: false })
+          return { ok: true }
+        }
+        throw new Error(chinese() ? '找不到可用的运行时安装包进行修复' : 'No valid runtime archive is available to repair from')
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        lastError = msg
+        return { ok: false, error: msg }
+      } finally {
+        repairing = false
+        onStatusChanged?.()
+      }
+    })
+  }
+
+  async function remove(): Promise<{ ok: boolean; error?: string }> {
+    return runSerialized(async () => {
+      if (enterpriseActive()) {
+        return { ok: false, error: chinese() ? '企业模式下不可移除内置运行时' : 'Cannot remove runtime in enterprise mode' }
+      }
+      pendingActivationRestart = false
+      setAutoImportDisabled(true)
+      setPersonalPythonSource('auto')
+      await clearCurrentLink(agentRoot())
+      await setWritableTree(agentRoot(), process.platform)
+      await rm(agentRoot(), { recursive: true, force: true }).catch(() => undefined)
+      integrityState = 'none'
+      corruptReason = undefined
+      lastError = undefined
+      lastLoggedKey = ''
+      log('[desktop] agent python: removed installed runtime and disabled auto-import')
+      onStatusChanged?.()
+      onRuntimeActivated?.()
+      return { ok: true }
+    })
+  }
+
+  function setPersonalSource(source: 'auto' | 'bundled'): { ok: boolean; needsInstall: boolean; error?: string } {
+    if (enterpriseActive()) {
+      return { ok: false, needsInstall: false, error: chinese() ? 'Python 来源由组织管理' : 'Managed by your organisation' }
+    }
+    setPersonalPythonSource(source)
+    if (source === 'bundled') setAutoImportDisabled(false)
+    lastLoggedKey = ''
+    onStatusChanged?.()
+    if (source === 'bundled' && readInstalled() === undefined) {
+      pendingActivationRestart = true
+      startBackgroundMaintenance()
+      return { ok: true, needsInstall: true }
+    }
+    pendingActivationRestart = false
+    onRuntimeActivated?.()
+    return { ok: true, needsInstall: false }
+  }
+
+  function getDiagnostics(includeLocalDetail = true): AgentRuntimeDiagnostics {
+    const env = getToolEnv()
+    const installed = readInstalled()
+    const rawInstalled = installed ?? readInstalledRecordRaw()
+    const mode = effectiveMode()
+    const policy = enterpriseActive() ? enterpriseRuntimePolicy() : undefined
+    const orgPkg = platform !== undefined ? policy?.packages?.[platform] : undefined
+
+    let officeLibraries: AgentRuntimeDiagnostics['officeLibraries'] = 'unknown'
+    if (env.python.kind === 'bundled') {
+      officeLibraries = 'ready'
+    } else if (env.python.kind === 'local') {
+      if (localOfficeMemo === undefined || localOfficeMemo.path !== env.python.path) {
+        localOfficeMemo = { path: env.python.path, ready: probeLocalOfficeLibraries(env.python.path) }
+      }
+      officeLibraries = localOfficeMemo.ready ? 'ready' : 'unavailable'
+    } else if (env.python.kind === 'placeholder' || env.python.kind === 'missing' || env.python.kind === 'unsupported') {
+      officeLibraries = 'unavailable'
+    }
+
+    const python = includeLocalDetail || env.python.kind !== 'local'
+      ? env.python
+      : { kind: 'local' as const, version: env.python.version, path: basename(env.python.path) }
+
+    const reportRecord = installed ?? (integrityState === 'corrupted' ? rawInstalled : undefined)
+
+    return {
+      ...platform !== undefined && { platform },
+      supportedPlatform: platform !== undefined && (findBuiltinZip() !== undefined || orgPkg !== undefined || pin?.packages[platform] !== undefined),
+      mode,
+      enterpriseActive: enterpriseActive(),
+      enterpriseEnforced: enterpriseActive() && mode === 'bundled',
+      personalPythonSource: personalPythonSource(),
+      autoImportDisabled: autoImportDisabled(),
+      python,
+      officeLibraries,
+      ...pin !== undefined && { bundledVersion: pin.runtimeVersion, minAllowedVersion: pin.minAllowedVersion },
+      ...reportRecord !== undefined && {
+        installedVersion: reportRecord.runtimeVersion,
+        installedPythonVersion: reportRecord.pythonVersion,
+        trust: reportRecord.trust,
+        ...reportRecord.belowMinAllowed === true && { belowMinAllowed: true },
+        ...reportRecord.hardened === true && { hardened: true },
+      },
+      ...orgPkg !== undefined && { pinnedSha256: orgPkg.sha256 },
+      integrity: integrityState,
+      ...corruptReason !== undefined && { corruptReason },
+      repairing,
+      ...lastError !== undefined && { lastError },
+      ...includeLocalDetail && existsSync(currentDir()) && { currentDir: currentDir() },
+      ...includeLocalDetail && env.env['NODE_PATH'] !== undefined && { nodePath: env.env['NODE_PATH'] },
+    }
+  }
+
+  function toStatusReport(): DeviceAgentRuntimeReport {
+    const d = getDiagnostics(false)
+    const pythonVersion = d.python.kind === 'bundled' || d.python.kind === 'local'
+      ? d.python.version
+      : d.installedPythonVersion
+    return {
+      pythonKind: d.python.kind,
+      ...pythonVersion !== undefined && { pythonVersion },
+      ...d.installedVersion !== undefined && { installedVersion: d.installedVersion },
+      ...d.bundledVersion !== undefined && { bundledVersion: d.bundledVersion },
+      mode: d.mode,
+      ...d.trust !== undefined && { trust: d.trust },
+      integrity: d.integrity,
+      ...d.corruptReason !== undefined && { corruptReason: d.corruptReason },
+      officeLibraries: d.officeLibraries,
+      ...d.belowMinAllowed === true && { belowMinAllowed: true },
+      ...d.hardened === true && { hardened: true },
+    }
+  }
+
+  function formatEnvironmentInfo(): string {
+    const d = getDiagnostics(true)
+    const lines = [
+      `Platform: ${process.platform}/${process.arch} (${d.platform ?? 'unsupported'})`,
+      `Mode: ${d.mode}${d.enterpriseEnforced ? ' (enterprise enforced)' : ''}${d.hardened === true ? ' (hardened)' : ''}`,
+      `Python: ${d.python.kind}${d.python.kind === 'bundled' ? ` ${d.python.version} (${d.python.dir})` : d.python.kind === 'local' ? ` ${d.python.version} (${d.python.path})` : ''}`,
+      `Office libraries: ${d.officeLibraries}`,
+      `Bundled pack version: ${d.bundledVersion ?? 'none'}`,
+      `Installed pack version: ${d.installedVersion ?? 'none'}`,
+      `Deployment: ${d.hardened === true ? 'hardened (read-only system dir)' : 'user data dir'}`,
+      `Trust: ${d.trust ?? 'none'}`,
+      `Integrity: ${d.integrity}${d.corruptReason !== undefined ? ` (${d.corruptReason})` : ''}`,
+      ...d.pinnedSha256 !== undefined ? [`Enterprise pinned SHA-256: ${d.pinnedSha256}`] : [],
+      ...d.nodePath !== undefined ? [`NODE_PATH: ${d.nodePath}`] : [],
+      ...d.lastError !== undefined ? [`Last error: ${d.lastError}`] : [],
+    ]
+    return lines.join('\n')
+  }
+
+  return {
+    getToolEnv,
+    needsMacPythonFallback,
+    startBackgroundMaintenance,
+    onEnterprisePolicyChanged,
+    manualImport,
+    repair,
+    remove,
+    setPersonalSource,
+    getDiagnostics,
+    toStatusReport,
+    formatEnvironmentInfo,
+    resetLocalProbeForTest: () => { localPythonMemo = undefined; localOfficeMemo = undefined },
+  }
+}
+
+export type AgentRuntimeController = ReturnType<typeof createAgentRuntimeController>

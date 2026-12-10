@@ -14,6 +14,7 @@ const GLYPH: Record<string, string> = {
   connection: '<path d="M8.6 11.4l2.8-2.8M7.2 8.8l-1.9 1.9a2.7 2.7 0 0 0 3.8 3.8l1.9-1.9M12.8 11.2l1.9-1.9a2.7 2.7 0 0 0-3.8-3.8L9 7.4"/>',
   data: '<ellipse cx="10" cy="5.6" rx="5.4" ry="2.2"/><path d="M4.6 5.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V5.6M4.6 10c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/>',
   skills: '<path d="M4 15.4V4.6A1.6 1.6 0 0 1 5.6 3H16v11.4H5.6A1.6 1.6 0 0 0 4 16a1.6 1.6 0 0 0 1.6 1.6H16M7.5 6.5h5M7.5 9.5h3.5"/>',
+  runtime: '<rect x="3.2" y="4" width="13.6" height="12" rx="2.2"/><path d="M6.6 8.2 8.8 10 6.6 11.8M10.4 11.8h3"/>',
   updates: '<circle cx="10" cy="10" r="6.6"/><path d="M10 6.6v6.4M7.3 10.4 10 13.1l2.7-2.7"/>',
 }
 
@@ -175,6 +176,7 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     + nav('skills', h('公司 Skill', 'Company skills'), true)
     + nav('mcp', h('公司 MCP', 'Company MCP'), true)
     + nav('connection', h('连接', 'Connection'))
+    + nav('runtime', h('Agent 运行环境', 'Agent runtime'))
     + nav('data', h('数据环境', 'Data environment'))
     + nav('updates', h('应用更新', 'App updates'))
     + '</nav></aside>'
@@ -273,6 +275,41 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     + '<p class="caption" style="margin:10px 0 0">' + h('直连指定 Web UI，断开时不自动回退本地运行时', 'Connect directly to this Web UI without falling back to a local runtime.') + '</p>'
     + '</div>'
     + '<p class="caption" style="margin:10px 0 0" id="note"></p>'
+    + '</section>'
+    // Agent runtime pane: Python + office library diagnostics, source selector and pack management.
+    + '<section class="pane" data-pane="runtime" hidden>'
+    + '<div class="pane-head"><h1 class="pane-title">' + h('Agent 运行环境', 'Agent runtime') + '<span class="tag" id="ar-badge" hidden></span></h1></div>'
+    + '<p class="lead">' + h('离线 Python 与办公库（Word / Excel / PPT / PDF）供 Agent 运行脚本使用，不需要管理员权限。', 'Offline Python and office libraries (Word / Excel / PPT / PDF) used by Agent scripts without administrator privileges.') + '</p>'
+    + '<div class="group">'
+    + '<div class="row"><div class="row-text"><div class="row-label">Python</div><div class="row-help path-text" id="ar-python-detail"></div></div>'
+    + '<span class="state" id="ar-python-state"></span></div>'
+    + '<div class="row stack" id="ar-progress-row" hidden><p class="status-text" id="ar-progress-text"></p>'
+    + '<div class="progress" id="ar-progress-bar" style="margin-top:8px"><span></span></div></div>'
+    + '<div class="row"><div class="row-text"><div class="row-label">' + h('办公库', 'Office libraries') + '</div><div class="row-help">' + h('openpyxl、python-docx、python-pptx 等办公处理库', 'openpyxl, python-docx, python-pptx and related document libraries') + '</div></div>'
+    + '<span class="state" id="ar-office-state"></span></div>'
+    + '<div class="row"><div class="row-text"><div class="row-label">' + h('版本与来源', 'Version & trust') + '</div><div class="row-help" id="ar-version-detail"></div></div>'
+    + '<div class="row-value" id="ar-trust-label"></div></div>'
+    + '</div>'
+    + '<div id="ar-source-block" style="margin-top:20px">'
+    + '<div class="subhead">' + h('Python 来源', 'Python source') + '</div>'
+    + '<div class="runtime-picks" role="radiogroup" aria-label="' + h('Python 来源', 'Python source') + '">'
+    + '<button type="button" id="ar-src-auto" class="primary">' + h('自动', 'Automatic') + '</button>'
+    + '<button type="button" id="ar-src-bundled">' + h('内置优先', 'Prefer built-in') + '</button>'
+    + '</div>'
+    + '<p class="caption" id="ar-source-note" style="margin:8px 0 0"></p>'
+    + '</div>'
+    + '<h2 class="group-title">' + h('操作', 'Actions') + '</h2>'
+    + '<div class="group">'
+    + actionRow(h('导入运行时包', 'Import runtime pack'), h('从本地选择带官方签名的运行时 zip 文件导入', 'Import a signed offline runtime zip file from disk'),
+      '<button type="button" id="ar-import">' + h('导入运行时包', 'Import runtime pack') + '</button>')
+    + actionRow(h('完整性修复', 'Integrity repair'), h('重新校验并修复已导入的内置运行时', 'Re-verify and repair the installed runtime pack'),
+      '<button type="button" id="ar-repair">' + h('修复', 'Repair') + '</button>')
+    + actionRow(h('移除内置运行时', 'Remove built-in runtime'), h('释放磁盘空间并关闭自动导入（仅个人模式）', 'Free disk space and disable auto-import (personal mode only)'),
+      '<button type="button" id="ar-remove" class="danger">' + h('移除', 'Remove') + '</button>')
+    + actionRow(h('环境信息', 'Environment info'), h('复制当前 Agent 运行环境摘要以便排查问题', 'Copy Agent runtime environment summary for troubleshooting'),
+      '<button type="button" id="ar-copy">' + h('复制环境信息', 'Copy environment info') + '</button>')
+    + '</div>'
+    + '<p class="caption status-text" id="ar-action-status" role="status" aria-live="polite"></p>'
     + '</section>'
     // Data environment pane: matches the DSH host settings flow.
     + '<section class="pane" data-pane="data" hidden>'

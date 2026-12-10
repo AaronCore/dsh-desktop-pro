@@ -83,6 +83,14 @@ try {
   assert.equal(store.loadSettings().onboardingCompleted, true, 'onboardingCompleted: true persists in settings.json')
   assert.match(readFileSync('src/main/index.ts', 'utf8'), /if \(leaving\) patchSettings\(\{ onboardingCompleted: false \}\)/)
 
+  // Agent Python runtime source and auto-import opt-out persist cleanly.
+  store.patchSettings({ agentPythonSource: 'bundled', agentRuntimeAutoImportDisabled: true })
+  assert.equal(store.loadSettings().agentPythonSource, 'bundled')
+  assert.equal(store.loadSettings().agentRuntimeAutoImportDisabled, true)
+  store.patchSettings({ agentPythonSource: 'auto' }, ['agentRuntimeAutoImportDisabled'])
+  assert.equal(store.loadSettings().agentPythonSource, 'auto')
+  assert.equal(store.loadSettings().agentRuntimeAutoImportDisabled, undefined)
+
   // FIX-034: managed discover notice is wired into settings observer.
   const noticeSource = readFileSync('src/main/preload/managed-discover-notice.ts', 'utf8')
   assert.ok(noticeSource.includes('由公司统一管理') && noticeSource.includes('managed by your organisation'))

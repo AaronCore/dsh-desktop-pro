@@ -30,7 +30,7 @@ Paths are relative to this skill's directory. Everything else is plain Python, `
 
 ## Creating with pptxgenjs — gotchas
 
-`pptxgenjs` is preinstalled — do not run `npm install` first; write the script and `require('pptxgenjs')` directly. Only if that require fails: `npm install pptxgenjs`. The model knows the API; these are the footguns:
+`pptxgenjs` is preinstalled — do not run `npm install` first; write the script and `require('pptxgenjs')` directly. Only if that require fails: `npm install pptxgenjs`. Required Python packages (`python-pptx`, `Pillow`, `defusedxml`, `lxml`) are also preinstalled — if `pip install` fails because the machine is offline, do not retry and tell the user which package is missing. If you start a temporary local HTTP server, always bind to `127.0.0.1` (never `0.0.0.0`). The model knows the API; these are the footguns:
 
 - **Set `pres.layout` before adding slides.** The default canvas is `LAYOUT_16x9` = **10" × 5.625"**, not 13.3" wide. Coordinates past the edge are written, not clamped — the shape just isn't on the slide. (`LAYOUT_WIDE` is 13.3" × 7.5".)
 - **Hex colors: never `#`, never 8 digits.** `color: "FF0000"`. Both `"#FF0000"` and alpha baked into the hex (`"00000020"`) **corrupt the file**. For translucency: `transparency: 0-100` on fills and images, `opacity: 0.0-1.0` on shadows — each is silently ignored on the other.
@@ -253,7 +253,7 @@ Convert the slides to images (see [Converting to Images](#converting-to-images))
 
 ## Converting to Images
 
-Convert presentations to individual slide images for visual inspection:
+Convert presentations to individual slide images for visual inspection (if `soffice` or `pdftoppm` is missing on this machine, skip thumbnail/image rendering and tell the user rather than repeatedly attempting to install LibreOffice or Poppler):
 
 ```bash
 python scripts/office/soffice.py --headless --convert-to pdf output.pptx
@@ -268,4 +268,4 @@ ls -1 "$PWD"/slide-*.jpg
 
 ## Dependencies
 
-`pptxgenjs` (npm, preinstalled — install only if `require('pptxgenjs')` fails) · `python-pptx`, `Pillow`, `defusedxml`, `lxml` (pip — slide_text, thumbnail, clean, validate) · LibreOffice (`soffice`, auto-configured for sandboxed environments via `scripts/office/soffice.py`) · `pdftoppm` (Poppler)
+`pptxgenjs`, `react`, `react-dom`, `react-icons`, `sharp` (npm, preinstalled — install only if `require(...)` fails) · `python-pptx`, `Pillow`, `defusedxml`, `lxml` (preinstalled in the offline runtime; do not retry `pip install` on offline errors) · LibreOffice (`soffice`, skip and inform the user if unavailable) · `pdftoppm` (Poppler, skip and inform the user if unavailable)

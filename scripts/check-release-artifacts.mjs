@@ -77,6 +77,8 @@ for (const target of RELEASE_TARGETS.filter(target => target.os === 'linux')) {
   assert.equal(target.arch, getArtifactArchName(Arch.x64, target.ext))
 }
 const config = load(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
+assert.ok(Array.isArray(config.files) && config.files.includes('runtime-packs/agent/pin.json'),
+  'electron-builder.yml files includes runtime-packs/agent/pin.json')
 assert.ok(config.linux.target.some(target => target.target === 'deb' && target.arch.includes('x64')))
 assert.ok(config.deb.maintainer)
 assert.ok(config.deb.depends.includes('apparmor'))
@@ -86,3 +88,20 @@ for (const hook of [config.deb.afterInstall, config.deb.afterRemove, config.deb.
   assert.ok(readFileSync(new URL('../' + hook, import.meta.url), 'utf8').includes('dsh-desktop-deb'))
 }
 console.log('✓ DEB configuration agrees with builder architecture naming and package-owned format marker')
+
+// Validate Agent runtime pin manifest schema and platform filenames.
+const pin = JSON.parse(readFileSync(new URL('../runtime-packs/agent/pin.json', import.meta.url), 'utf8'))
+assert.equal(pin.schema, 'dsh-desktop-pro/agent-runtime-pin')
+assert.equal(pin.version, 1)
+assert.match(pin.runtimeVersion, /^\d+\.\d+\.\d+-r\d+$/)
+assert.match(pin.minAllowedVersion, /^\d+\.\d+\.\d+-r\d+$/)
+assert.equal(pin.releaseTag, 'agent-runtime-v' + pin.runtimeVersion)
+for (const plat of ['win-x64', 'mac-arm64']) {
+  const pkg = pin.packages[plat]
+  assert.ok(pkg, 'pin.json includes ' + plat)
+  assert.equal(pkg.fileName, `dsh-agent-runtime-${pin.runtimeVersion}-${plat}.zip`)
+  assert.ok(pkg.sha256 === '' || /^[0-9a-f]{64}$/.test(pkg.sha256))
+  assert.match(pkg.pythonInterpreter.url, /^https:\/\//)
+  assert.match(pkg.pythonInterpreter.sha256, /^[0-9a-f]{64}$/)
+}
+console.log('✓ runtime-packs/agent/pin.json conforms to naming and interpreter pin invariants')
