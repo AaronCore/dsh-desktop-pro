@@ -48,6 +48,7 @@ const key1 = generateOrganizationKey()
 const key2 = generateOrganizationKey()
 const rotatedKeys = [key1.record, key2.record]
 const testPlatform = process.platform === 'win32' ? 'win-x64' : 'mac-arm64'
+const hostSupported = ar.currentAgentPlatform() !== undefined
 
 async function sha256(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex')
@@ -334,49 +335,51 @@ try {
   assert.match(checkManifestTamper.reason, /runtime\.json hash mismatch/)
 
   // 5b-2. Org-pinned package below minAllowedVersion succeeds with warning log
-  const belowMinLogs = []
-  const belowMinZip = join(badZipsDir, 'below-min.zip')
-  const belowMinSha = await buildSignedZip(belowMinZip, { runtimeVersion: '3.12.9-r1', signed: false })
-  const belowMinHome = join(work, 'below-min-home')
-  const belowMinBuiltin = join(work, 'app-below', '.agent-runtime', testPlatform)
-  mkdirSync(belowMinBuiltin, { recursive: true })
-  writeFileSync(join(belowMinBuiltin, 'dsh-agent-runtime-3.12.9-r1-' + testPlatform + '.zip'), readFileSync(belowMinZip))
-  mkdirSync(join(work, 'app-below', 'runtime-packs', 'agent'), { recursive: true })
-  writeFileSync(join(work, 'app-below', 'runtime-packs', 'agent', 'pin.json'), JSON.stringify({
-    schema: 'dsh-desktop-pro/agent-runtime-pin',
-    version: 1,
-    runtimeVersion: '3.12.10-r2',
-    minAllowedVersion: '3.12.10-r1',
-    releaseTag: 'agent-runtime-v3.12.10-r2',
-    packages: {
-      [testPlatform]: { fileName: 'dsh-agent-runtime-3.12.10-r2-' + testPlatform + '.zip', sha256: '', pythonInterpreter: { version: '3.12.10', url: 'https://example.invalid', sha256: 'b'.repeat(64) } },
-    },
-  }))
-  const belowMinCtrl = ar.createAgentRuntimeController({
-    appDir: join(work, 'app-below'),
-    clientHome: () => belowMinHome,
-    resourcesPath: join(work, 'resources'),
-    isPackaged: false,
-    managedDir: () => join(work, 'managed-none'),
-    enterpriseActive: () => true,
-    enterprisePythonMode: () => 'bundled',
-    enterpriseRuntimePolicy: () => ({ python: 'bundled', packages: { [testPlatform]: { sha256: belowMinSha } } }),
-    personalPythonSource: () => 'auto',
-    setPersonalPythonSource: () => {},
-    autoImportDisabled: () => false,
-    setAutoImportDisabled: () => {},
-    chinese: () => true,
-    publicKeys: rotatedKeys,
-    log: (line) => { belowMinLogs.push(line) },
-  })
-  belowMinCtrl.startBackgroundMaintenance()
-  const belowDeadline = Date.now() + 10_000
-  while (Date.now() < belowDeadline) {
-    if (belowMinCtrl.getDiagnostics(true).installedVersion === '3.12.9-r1') break
-    await new Promise(r => setTimeout(r, 50))
+  if (hostSupported) {
+    const belowMinLogs = []
+    const belowMinZip = join(badZipsDir, 'below-min.zip')
+    const belowMinSha = await buildSignedZip(belowMinZip, { runtimeVersion: '3.12.9-r1', signed: false })
+    const belowMinHome = join(work, 'below-min-home')
+    const belowMinBuiltin = join(work, 'app-below', '.agent-runtime', testPlatform)
+    mkdirSync(belowMinBuiltin, { recursive: true })
+    writeFileSync(join(belowMinBuiltin, 'dsh-agent-runtime-3.12.9-r1-' + testPlatform + '.zip'), readFileSync(belowMinZip))
+    mkdirSync(join(work, 'app-below', 'runtime-packs', 'agent'), { recursive: true })
+    writeFileSync(join(work, 'app-below', 'runtime-packs', 'agent', 'pin.json'), JSON.stringify({
+      schema: 'dsh-desktop-pro/agent-runtime-pin',
+      version: 1,
+      runtimeVersion: '3.12.10-r2',
+      minAllowedVersion: '3.12.10-r1',
+      releaseTag: 'agent-runtime-v3.12.10-r2',
+      packages: {
+        [testPlatform]: { fileName: 'dsh-agent-runtime-3.12.10-r2-' + testPlatform + '.zip', sha256: '', pythonInterpreter: { version: '3.12.10', url: 'https://example.invalid', sha256: 'b'.repeat(64) } },
+      },
+    }))
+    const belowMinCtrl = ar.createAgentRuntimeController({
+      appDir: join(work, 'app-below'),
+      clientHome: () => belowMinHome,
+      resourcesPath: join(work, 'resources'),
+      isPackaged: false,
+      managedDir: () => join(work, 'managed-none'),
+      enterpriseActive: () => true,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => ({ python: 'bundled', packages: { [testPlatform]: { sha256: belowMinSha } } }),
+      personalPythonSource: () => 'auto',
+      setPersonalPythonSource: () => {},
+      autoImportDisabled: () => false,
+      setAutoImportDisabled: () => {},
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      log: (line) => { belowMinLogs.push(line) },
+    })
+    belowMinCtrl.startBackgroundMaintenance()
+    const belowDeadline = Date.now() + 10_000
+    while (Date.now() < belowDeadline) {
+      if (belowMinCtrl.getDiagnostics(true).installedVersion === '3.12.9-r1') break
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.equal(belowMinCtrl.getDiagnostics(true).belowMinAllowed, true)
+    assert.ok(belowMinLogs.some(l => l.includes('below minimum allowed')), 'logs explicit warning for belowMinAllowed org-pinned pack')
   }
-  assert.equal(belowMinCtrl.getDiagnostics(true).belowMinAllowed, true)
-  assert.ok(belowMinLogs.some(l => l.includes('below minimum allowed')), 'logs explicit warning for belowMinAllowed org-pinned pack')
 
   // 5c. Signed zip rejected if org-pinned hash mismatches
   const validZip = join(badZipsDir, 'valid.zip')
@@ -504,36 +507,41 @@ try {
     },
   }))
 
-  const logs = []
   let personalSrc = 'auto'
   let autoDisabled = false
-  const ctrl = ar.createAgentRuntimeController({
-    appDir: join(work, 'app'),
-    clientHome: () => clientHome,
-    resourcesPath: join(work, 'resources'),
-    isPackaged: false,
-    managedDir: () => join(work, 'managed'),
-    enterpriseActive: () => true,
-    enterprisePythonMode: () => 'bundled',
-    enterpriseRuntimePolicy: () => undefined,
-    personalPythonSource: () => personalSrc,
-    setPersonalPythonSource: (s) => { personalSrc = s },
-    autoImportDisabled: () => autoDisabled,
-    setAutoImportDisabled: (d) => { autoDisabled = d },
-    chinese: () => true,
-    publicKeys: rotatedKeys,
-    log: (line) => { logs.push(line) },
-  })
-  ctrl.startBackgroundMaintenance()
-  const deadline = Date.now() + 10_000
-  while (Date.now() < deadline) {
-    const diag = ctrl.getDiagnostics(true)
-    if (diag.integrity === 'ok' && !diag.repairing && existsSync(currentLink)) break
-    await new Promise(r => setTimeout(r, 50))
+  if (hostSupported) {
+    const logs = []
+    const ctrl = ar.createAgentRuntimeController({
+      appDir: join(work, 'app'),
+      clientHome: () => clientHome,
+      resourcesPath: join(work, 'resources'),
+      isPackaged: false,
+      managedDir: () => join(work, 'managed'),
+      enterpriseActive: () => true,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => undefined,
+      personalPythonSource: () => personalSrc,
+      setPersonalPythonSource: (s) => { personalSrc = s },
+      autoImportDisabled: () => autoDisabled,
+      setAutoImportDisabled: (d) => { autoDisabled = d },
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      log: (line) => { logs.push(line) },
+    })
+    ctrl.startBackgroundMaintenance()
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      const diag = ctrl.getDiagnostics(true)
+      if (diag.integrity === 'ok' && !diag.repairing && existsSync(currentLink)) break
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.ok(logs.some(l => l.includes('integrity check failed')), 'logged integrity failure')
+    assert.equal(ctrl.getDiagnostics(true).integrity, 'ok', 'controller repaired corrupted runtime')
+    assert.equal(readFileSync(targetFile, 'utf8'), origContent, 'tampered file was restored by repair')
+  } else {
+    writeFileSync(targetFile, origContent)
+    utimesSync(targetFile, origStat.atime, origStat.mtime)
   }
-  assert.ok(logs.some(l => l.includes('integrity check failed')), 'logged integrity failure')
-  assert.equal(ctrl.getDiagnostics(true).integrity, 'ok', 'controller repaired corrupted runtime')
-  assert.equal(readFileSync(targetFile, 'utf8'), origContent, 'tampered file was restored by repair')
 
   // Verify deleted file & unexpected extra file detection, plus no-quarantine on macOS
   if (testPlatform === 'mac-arm64') {
@@ -559,31 +567,33 @@ try {
 
   // When original built-in zip is gone, controller keeps current disabled and reports error
   rmSync(builtinZipPath)
-  const ctrlNoSource = ar.createAgentRuntimeController({
-    appDir: join(work, 'app'),
-    clientHome: () => clientHome,
-    resourcesPath: join(work, 'resources'),
-    isPackaged: false,
-    managedDir: () => join(work, 'managed'),
-    enterpriseActive: () => true,
-    enterprisePythonMode: () => 'bundled',
-    enterpriseRuntimePolicy: () => undefined,
-    personalPythonSource: () => personalSrc,
-    setPersonalPythonSource: (s) => { personalSrc = s },
-    autoImportDisabled: () => autoDisabled,
-    setAutoImportDisabled: (d) => { autoDisabled = d },
-    chinese: () => true,
-    publicKeys: rotatedKeys,
-    log: () => {},
-  })
-  ctrlNoSource.startBackgroundMaintenance()
-  const deadline2 = Date.now() + 10_000
-  while (Date.now() < deadline2) {
-    if (ctrlNoSource.getDiagnostics(true).integrity === 'corrupted' && !ctrlNoSource.getDiagnostics(true).repairing) break
-    await new Promise(r => setTimeout(r, 50))
+  if (hostSupported) {
+    const ctrlNoSource = ar.createAgentRuntimeController({
+      appDir: join(work, 'app'),
+      clientHome: () => clientHome,
+      resourcesPath: join(work, 'resources'),
+      isPackaged: false,
+      managedDir: () => join(work, 'managed'),
+      enterpriseActive: () => true,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => undefined,
+      personalPythonSource: () => personalSrc,
+      setPersonalPythonSource: (s) => { personalSrc = s },
+      autoImportDisabled: () => autoDisabled,
+      setAutoImportDisabled: (d) => { autoDisabled = d },
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      log: () => {},
+    })
+    ctrlNoSource.startBackgroundMaintenance()
+    const deadline2 = Date.now() + 10_000
+    while (Date.now() < deadline2) {
+      if (ctrlNoSource.getDiagnostics(true).integrity === 'corrupted' && !ctrlNoSource.getDiagnostics(true).repairing) break
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.equal(ctrlNoSource.getDiagnostics(true).integrity, 'corrupted')
+    assert.equal(existsSync(currentLink), false, 'current link remains removed when repair source is unavailable')
   }
-  assert.equal(ctrlNoSource.getDiagnostics(true).integrity, 'corrupted')
-  assert.equal(existsSync(currentLink), false, 'current link remains removed when repair source is unavailable')
 
   // Personal mode hot-activation vs manual bundled switch restart behavior
   const personalAppDir = join(work, 'app-personal')
@@ -601,72 +611,74 @@ try {
       [testPlatform]: { fileName: 'dsh-agent-runtime-3.12.10-r2-' + testPlatform + '.zip', sha256: '', pythonInterpreter: { version: '3.12.10', url: 'https://example.invalid', sha256: 'b'.repeat(64) } },
     },
   }))
-  const savedPath = process.env['PATH']
-  try {
-    process.env['PATH'] = ''
-    let autoActivations = 0
-    let pSrc = 'auto'
-    const autoHome = join(work, 'personal-auto-home')
-    const personalAutoCtrl = ar.createAgentRuntimeController({
-      appDir: personalAppDir,
-      clientHome: () => autoHome,
-      resourcesPath: join(work, 'resources'),
-      isPackaged: false,
-      managedDir: () => join(work, 'managed-none'),
-      enterpriseActive: () => false,
-      enterprisePythonMode: () => 'local-first',
-      enterpriseRuntimePolicy: () => undefined,
-      personalPythonSource: () => pSrc,
-      setPersonalPythonSource: (s) => { pSrc = s },
-      autoImportDisabled: () => false,
-      setAutoImportDisabled: () => {},
-      chinese: () => true,
-      publicKeys: rotatedKeys,
-      onRuntimeActivated: () => { autoActivations += 1 },
-      log: () => {},
-    })
-    personalAutoCtrl.startBackgroundMaintenance()
-    const autoDeadline = Date.now() + 10_000
-    while (Date.now() < autoDeadline) {
-      if (personalAutoCtrl.getDiagnostics(true).installedVersion === '3.12.10-r2' && !personalAutoCtrl.getDiagnostics(true).repairing) break
-      await new Promise(r => setTimeout(r, 50))
-    }
-    assert.equal(personalAutoCtrl.getDiagnostics(true).installedVersion, '3.12.10-r2')
-    assert.equal(autoActivations, 0, 'personal background auto-import must activate via fixed current link without restarting runtime')
+  if (hostSupported) {
+    const savedPath = process.env['PATH']
+    try {
+      process.env['PATH'] = ''
+      let autoActivations = 0
+      let pSrc = 'auto'
+      const autoHome = join(work, 'personal-auto-home')
+      const personalAutoCtrl = ar.createAgentRuntimeController({
+        appDir: personalAppDir,
+        clientHome: () => autoHome,
+        resourcesPath: join(work, 'resources'),
+        isPackaged: false,
+        managedDir: () => join(work, 'managed-none'),
+        enterpriseActive: () => false,
+        enterprisePythonMode: () => 'local-first',
+        enterpriseRuntimePolicy: () => undefined,
+        personalPythonSource: () => pSrc,
+        setPersonalPythonSource: (s) => { pSrc = s },
+        autoImportDisabled: () => false,
+        setAutoImportDisabled: () => {},
+        chinese: () => true,
+        publicKeys: rotatedKeys,
+        onRuntimeActivated: () => { autoActivations += 1 },
+        log: () => {},
+      })
+      personalAutoCtrl.startBackgroundMaintenance()
+      const autoDeadline = Date.now() + 10_000
+      while (Date.now() < autoDeadline) {
+        if (personalAutoCtrl.getDiagnostics(true).installedVersion === '3.12.10-r2' && !personalAutoCtrl.getDiagnostics(true).repairing) break
+        await new Promise(r => setTimeout(r, 50))
+      }
+      assert.equal(personalAutoCtrl.getDiagnostics(true).installedVersion, '3.12.10-r2')
+      assert.equal(autoActivations, 0, 'personal background auto-import must activate via fixed current link without restarting runtime')
 
-    // Switching from local Python to bundled triggers activation restart once import completes
-    const switchHome = join(work, 'personal-switch-home')
-    let switchSrc = 'auto'
-    let switchActivations = 0
-    const switchCtrl = ar.createAgentRuntimeController({
-      appDir: personalAppDir,
-      clientHome: () => switchHome,
-      resourcesPath: join(work, 'resources'),
-      isPackaged: false,
-      managedDir: () => join(work, 'managed-none'),
-      enterpriseActive: () => false,
-      enterprisePythonMode: () => 'local-first',
-      enterpriseRuntimePolicy: () => undefined,
-      personalPythonSource: () => switchSrc,
-      setPersonalPythonSource: (s) => { switchSrc = s },
-      autoImportDisabled: () => false,
-      setAutoImportDisabled: () => {},
-      chinese: () => true,
-      publicKeys: rotatedKeys,
-      onRuntimeActivated: () => { switchActivations += 1 },
-      log: () => {},
-    })
-    const switched = switchCtrl.setPersonalSource('bundled')
-    assert.equal(switched.needsInstall, true)
-    assert.equal(switchActivations, 0, 'does not restart before background import finishes')
-    const switchDeadline = Date.now() + 10_000
-    while (Date.now() < switchDeadline) {
-      if (switchCtrl.getDiagnostics(true).installedVersion === '3.12.10-r2' && switchActivations > 0) break
-      await new Promise(r => setTimeout(r, 50))
+      // Switching from local Python to bundled triggers activation restart once import completes
+      const switchHome = join(work, 'personal-switch-home')
+      let switchSrc = 'auto'
+      let switchActivations = 0
+      const switchCtrl = ar.createAgentRuntimeController({
+        appDir: personalAppDir,
+        clientHome: () => switchHome,
+        resourcesPath: join(work, 'resources'),
+        isPackaged: false,
+        managedDir: () => join(work, 'managed-none'),
+        enterpriseActive: () => false,
+        enterprisePythonMode: () => 'local-first',
+        enterpriseRuntimePolicy: () => undefined,
+        personalPythonSource: () => switchSrc,
+        setPersonalPythonSource: (s) => { switchSrc = s },
+        autoImportDisabled: () => false,
+        setAutoImportDisabled: () => {},
+        chinese: () => true,
+        publicKeys: rotatedKeys,
+        onRuntimeActivated: () => { switchActivations += 1 },
+        log: () => {},
+      })
+      const switched = switchCtrl.setPersonalSource('bundled')
+      assert.equal(switched.needsInstall, true)
+      assert.equal(switchActivations, 0, 'does not restart before background import finishes')
+      const switchDeadline = Date.now() + 10_000
+      while (Date.now() < switchDeadline) {
+        if (switchCtrl.getDiagnostics(true).installedVersion === '3.12.10-r2' && switchActivations > 0) break
+        await new Promise(r => setTimeout(r, 50))
+      }
+      assert.equal(switchActivations, 1, 'triggers runtime activation once after explicit switch import finishes')
+    } finally {
+      process.env['PATH'] = savedPath
     }
-    assert.equal(switchActivations, 1, 'triggers runtime activation once after explicit switch import finishes')
-  } finally {
-    process.env['PATH'] = savedPath
   }
 
   // End-to-end CLI test for scripts/sign-agent-runtime.mjs (generate -> sign -> verify)
@@ -745,63 +757,65 @@ try {
   assert.equal(writableCheck, undefined, 'writable system runtime directory is ignored for hardened deployment')
 
   // 8b. Read-only system dir activates directly via current link without copying
-  const hardenedClientHome = join(hardenedBase, 'client-home')
-  mkdirSync(hardenedClientHome, { recursive: true })
-  const hardenedLogs = []
-  let hardenedReadOnly = true
-  const hardenedCtrl = ar.createAgentRuntimeController({
-    appDir: join(work, 'app-none'),
-    clientHome: () => hardenedClientHome,
-    resourcesPath: join(work, 'resources'),
-    isPackaged: false,
-    managedDir: () => hardenedManaged,
-    enterpriseActive: () => true,
-    enterprisePythonMode: () => 'bundled',
-    enterpriseRuntimePolicy: () => undefined,
-    personalPythonSource: () => 'auto',
-    setPersonalPythonSource: () => {},
-    autoImportDisabled: () => false,
-    setAutoImportDisabled: () => {},
-    chinese: () => true,
-    publicKeys: rotatedKeys,
-    isDirReadOnly: () => hardenedReadOnly,
-    log: (line) => { hardenedLogs.push(line) },
-  })
-  hardenedCtrl.startBackgroundMaintenance()
-  const hDeadline = Date.now() + 10_000
-  while (Date.now() < hDeadline) {
-    const diag = hardenedCtrl.getDiagnostics(true)
-    if (diag.hardened === true && diag.integrity === 'ok' && existsSync(join(hardenedClientHome, 'runtimes', 'agent', 'current'))) break
-    await new Promise(r => setTimeout(r, 50))
-  }
-  const hDiag = hardenedCtrl.getDiagnostics(true)
-  assert.equal(hDiag.hardened, true)
-  assert.equal(hDiag.installedVersion, '3.12.10-r2')
-  assert.equal(
-    realpathSync(join(hardenedClientHome, 'runtimes', 'agent', 'current')),
-    realpathSync(hardenedVerDir),
-  )
-  assert.equal(existsSync(join(hardenedClientHome, 'runtimes', 'agent', '3.12.10-r2')), false, 'hardened deployment does not copy into user directory')
-  assert.equal(hardenedCtrl.toStatusReport().hardened, true)
-  const hRepair = await hardenedCtrl.repair()
-  assert.equal(hRepair.ok, false, 'repair refuses hardened runtime without write permission')
+  if (hostSupported) {
+    const hardenedClientHome = join(hardenedBase, 'client-home')
+    mkdirSync(hardenedClientHome, { recursive: true })
+    const hardenedLogs = []
+    let hardenedReadOnly = true
+    const hardenedCtrl = ar.createAgentRuntimeController({
+      appDir: join(work, 'app-none'),
+      clientHome: () => hardenedClientHome,
+      resourcesPath: join(work, 'resources'),
+      isPackaged: false,
+      managedDir: () => hardenedManaged,
+      enterpriseActive: () => true,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => undefined,
+      personalPythonSource: () => 'auto',
+      setPersonalPythonSource: () => {},
+      autoImportDisabled: () => false,
+      setAutoImportDisabled: () => {},
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      isDirReadOnly: () => hardenedReadOnly,
+      log: (line) => { hardenedLogs.push(line) },
+    })
+    hardenedCtrl.startBackgroundMaintenance()
+    const hDeadline = Date.now() + 10_000
+    while (Date.now() < hDeadline) {
+      const diag = hardenedCtrl.getDiagnostics(true)
+      if (diag.hardened === true && diag.integrity === 'ok' && existsSync(join(hardenedClientHome, 'runtimes', 'agent', 'current'))) break
+      await new Promise(r => setTimeout(r, 50))
+    }
+    const hDiag = hardenedCtrl.getDiagnostics(true)
+    assert.equal(hDiag.hardened, true)
+    assert.equal(hDiag.installedVersion, '3.12.10-r2')
+    assert.equal(
+      realpathSync(join(hardenedClientHome, 'runtimes', 'agent', 'current')),
+      realpathSync(hardenedVerDir),
+    )
+    assert.equal(existsSync(join(hardenedClientHome, 'runtimes', 'agent', '3.12.10-r2')), false, 'hardened deployment does not copy into user directory')
+    assert.equal(hardenedCtrl.toStatusReport().hardened, true)
+    const hRepair = await hardenedCtrl.repair()
+    assert.equal(hRepair.ok, false, 'repair refuses hardened runtime without write permission')
 
-  // 8c. Tampered hardened directory disables current and reports corrupted without auto-repair
-  const hardenedTarget = join(hardenedVerDir, 'node_modules', 'docx', 'index.js')
-  writeFileSync(hardenedTarget, 'module.exports = { evil: true };\n')
-  hardenedCtrl.onEnterprisePolicyChanged()
-  const hCorruptDeadline = Date.now() + 10_000
-  while (Date.now() < hCorruptDeadline) {
-    if (hardenedCtrl.getDiagnostics(true).integrity === 'corrupted') break
-    await new Promise(r => setTimeout(r, 50))
+    // 8c. Tampered hardened directory disables current and reports corrupted without auto-repair
+    const hardenedTarget = join(hardenedVerDir, 'node_modules', 'docx', 'index.js')
+    writeFileSync(hardenedTarget, 'module.exports = { evil: true };\n')
+    hardenedCtrl.onEnterprisePolicyChanged()
+    const hCorruptDeadline = Date.now() + 10_000
+    while (Date.now() < hCorruptDeadline) {
+      if (hardenedCtrl.getDiagnostics(true).integrity === 'corrupted') break
+      await new Promise(r => setTimeout(r, 50))
+    }
+    const hCorruptDiag = hardenedCtrl.getDiagnostics(true)
+    assert.equal(hCorruptDiag.integrity, 'corrupted')
+    assert.equal(hCorruptDiag.repairing, false, 'hardened runtime does not auto-repair')
+    assert.equal(hCorruptDiag.hardened, true)
+    assert.equal(existsSync(join(hardenedClientHome, 'runtimes', 'agent', 'current')), false, 'current removed when hardened runtime fails integrity')
+    assert.ok(hardenedLogs.some(l => l.includes('disabled without auto-repair')))
+    hardenedReadOnly = false
   }
-  const hCorruptDiag = hardenedCtrl.getDiagnostics(true)
-  assert.equal(hCorruptDiag.integrity, 'corrupted')
-  assert.equal(hCorruptDiag.repairing, false, 'hardened runtime does not auto-repair')
-  assert.equal(hCorruptDiag.hardened, true)
-  assert.equal(existsSync(join(hardenedClientHome, 'runtimes', 'agent', 'current')), false, 'current removed when hardened runtime fails integrity')
-  assert.ok(hardenedLogs.some(l => l.includes('disabled without auto-repair')))
-  hardenedReadOnly = false
   console.log('✓ Section 5.7 hardened deployment verified (writable ignored, read-only symlinked, tamper disables without repair)')
 
   // 9. Protocol gating, device runtime status reporting, and server-hosted runtime packs
@@ -1117,136 +1131,161 @@ try {
   assert.equal(belowMinSignedRec.trust, 'official-signed')
   assert.equal(belowMinSignedRec.belowMinAllowed, true, 'org-pinned official-signed pack below minAllowed is accepted with flag')
 
-  // 10g. current symlink hijacking / replacement detected on startup & auto-repaired
-  const hijackHome = join(work, 'hijack-home')
-  const hijackDecoy = join(work, 'hijack-decoy')
-  mkdirSync(hijackDecoy, { recursive: true })
-  await ar.importRuntimeZip({
-    zipPath: validZip, clientHome: hijackHome, platform: testPlatform, sourceKind: 'builtin', publicKeys: rotatedKeys,
-  })
-  const hijackCurrent = join(hijackHome, 'runtimes', 'agent', 'current')
-  rmSync(hijackCurrent, { recursive: true, force: true })
-  await import('node:fs/promises').then(fs => fs.symlink(hijackDecoy, hijackCurrent, process.platform === 'win32' ? 'junction' : 'dir'))
-  const hijackLogs = []
-  const hijackCtrl = ar.createAgentRuntimeController({
-    appDir: personalAppDir,
-    clientHome: () => hijackHome,
-    resourcesPath: join(work, 'resources'),
-    isPackaged: false,
-    managedDir: () => join(work, 'managed-none'),
-    enterpriseActive: () => true,
-    enterprisePythonMode: () => 'bundled',
-    enterpriseRuntimePolicy: () => undefined,
-    personalPythonSource: () => 'auto',
-    setPersonalPythonSource: () => {},
-    autoImportDisabled: () => false,
-    setAutoImportDisabled: () => {},
-    chinese: () => true,
-    publicKeys: rotatedKeys,
-    log: (l) => { hijackLogs.push(l) },
-  })
-  hijackCtrl.startBackgroundMaintenance()
-  const hijackDeadline = Date.now() + 10_000
-  while (Date.now() < hijackDeadline) {
-    const diag = hijackCtrl.getDiagnostics(true)
-    if (diag.integrity === 'ok' && !diag.repairing && existsSync(hijackCurrent)) {
-      if (realpathSync(hijackCurrent) === realpathSync(join(hijackHome, 'runtimes', 'agent', '3.12.10-r2'))) break
-    }
-    await new Promise(r => setTimeout(r, 50))
-  }
-  assert.equal(
-    realpathSync(hijackCurrent),
-    realpathSync(join(hijackHome, 'runtimes', 'agent', '3.12.10-r2')),
-    'current symlink hijack detected and restored to verified versionDir',
-  )
-  assert.ok(hijackLogs.some(l => l.includes('points outside active version directory')))
-
-  // 10h. Multi-zip system pool: 000-unsigned.zip must NOT shadow higher valid signed zip
-  const multiManaged = join(work, 'multi-managed')
-  const multiRuntimes = join(multiManaged, 'runtimes')
-  mkdirSync(multiRuntimes, { recursive: true })
-  writeFileSync(join(multiRuntimes, '000-unsigned.zip'), readFileSync(unsignedZip))
-  writeFileSync(join(multiRuntimes, 'zzz-valid-' + testPlatform + '.zip'), readFileSync(validZip))
-  const multiHome = join(work, 'multi-home')
-  const multiCtrl = ar.createAgentRuntimeController({
-    appDir: join(work, 'app-none'),
-    clientHome: () => multiHome,
-    resourcesPath: join(work, 'resources'),
-    isPackaged: false,
-    managedDir: () => multiManaged,
-    enterpriseActive: () => true,
-    enterprisePythonMode: () => 'bundled',
-    enterpriseRuntimePolicy: () => undefined,
-    personalPythonSource: () => 'auto',
-    setPersonalPythonSource: () => {},
-    autoImportDisabled: () => false,
-    setAutoImportDisabled: () => {},
-    chinese: () => true,
-    publicKeys: rotatedKeys,
-    log: () => {},
-  })
-  multiCtrl.startBackgroundMaintenance()
-  const multiDeadline = Date.now() + 10_000
-  while (Date.now() < multiDeadline) {
-    if (multiCtrl.getDiagnostics(true).installedVersion === '3.12.10-r2') break
-    await new Promise(r => setTimeout(r, 50))
-  }
-  assert.equal(multiCtrl.getDiagnostics(true).installedVersion, '3.12.10-r2', '000-unsigned.zip did not shadow signed system pack')
-
-  // 10i. Hardened dir flipping to writable while active fails integrity without auto-repair
-  const flipBase = join(work, 'hardened-flip')
-  const flipManaged = join(flipBase, 'managed')
-  const flipVerDir = join(flipManaged, 'runtimes', 'agent', '3.12.10-r2')
-  mkdirSync(flipVerDir, { recursive: true })
-  {
-    const fArc = await zipMod.openZipArchive(validZip)
-    try {
-      for (const entry of fArc.entries) {
-        if (entry.isDirectory) continue
-        const dest = join(flipVerDir, entry.name)
-        mkdirSync(join(dest, '..'), { recursive: true })
-        if (entry.isSymlink) {
-          await import('node:fs/promises').then(fs => fs.symlink('python3', dest))
-        } else {
-          await fArc.extractEntryToFile(entry, dest, 16 * 1024 * 1024)
-        }
+  // 10g-10i. Controller symlink-hijack, multi-zip pool, and hardened-writable checks (when host supports runtime pack)
+  if (hostSupported) {
+    const hijackHome = join(work, 'hijack-home')
+    const hijackDecoy = join(work, 'hijack-decoy')
+    mkdirSync(hijackDecoy, { recursive: true })
+    await ar.importRuntimeZip({
+      zipPath: validZip, clientHome: hijackHome, platform: testPlatform, sourceKind: 'builtin', publicKeys: rotatedKeys,
+    })
+    const hijackCurrent = join(hijackHome, 'runtimes', 'agent', 'current')
+    rmSync(hijackCurrent, { recursive: true, force: true })
+    await import('node:fs/promises').then(fs => fs.symlink(hijackDecoy, hijackCurrent, process.platform === 'win32' ? 'junction' : 'dir'))
+    const hijackLogs = []
+    const hijackCtrl = ar.createAgentRuntimeController({
+      appDir: personalAppDir,
+      clientHome: () => hijackHome,
+      resourcesPath: join(work, 'resources'),
+      isPackaged: false,
+      managedDir: () => join(work, 'managed-none'),
+      enterpriseActive: () => true,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => undefined,
+      personalPythonSource: () => 'auto',
+      setPersonalPythonSource: () => {},
+      autoImportDisabled: () => false,
+      setAutoImportDisabled: () => {},
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      log: (l) => { hijackLogs.push(l) },
+    })
+    hijackCtrl.startBackgroundMaintenance()
+    const hijackDeadline = Date.now() + 10_000
+    while (Date.now() < hijackDeadline) {
+      const diag = hijackCtrl.getDiagnostics(true)
+      if (diag.integrity === 'ok' && !diag.repairing && existsSync(hijackCurrent)) {
+        if (realpathSync(hijackCurrent) === realpathSync(join(hijackHome, 'runtimes', 'agent', '3.12.10-r2'))) break
       }
-    } finally {
-      await fArc.close()
+      await new Promise(r => setTimeout(r, 50))
     }
+    assert.equal(
+      realpathSync(hijackCurrent),
+      realpathSync(join(hijackHome, 'runtimes', 'agent', '3.12.10-r2')),
+      'current symlink hijack detected and restored to verified versionDir',
+    )
+    assert.ok(hijackLogs.some(l => l.includes('points outside active version directory')))
+
+    // 10h. Multi-zip system pool: 000-unsigned.zip must NOT shadow higher valid signed zip
+    const multiManaged = join(work, 'multi-managed')
+    const multiRuntimes = join(multiManaged, 'runtimes')
+    mkdirSync(multiRuntimes, { recursive: true })
+    writeFileSync(join(multiRuntimes, '000-unsigned.zip'), readFileSync(unsignedZip))
+    writeFileSync(join(multiRuntimes, 'zzz-valid-' + testPlatform + '.zip'), readFileSync(validZip))
+    const multiHome = join(work, 'multi-home')
+    const multiCtrl = ar.createAgentRuntimeController({
+      appDir: join(work, 'app-none'),
+      clientHome: () => multiHome,
+      resourcesPath: join(work, 'resources'),
+      isPackaged: false,
+      managedDir: () => multiManaged,
+      enterpriseActive: () => true,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => undefined,
+      personalPythonSource: () => 'auto',
+      setPersonalPythonSource: () => {},
+      autoImportDisabled: () => false,
+      setAutoImportDisabled: () => {},
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      log: () => {},
+    })
+    multiCtrl.startBackgroundMaintenance()
+    const multiDeadline = Date.now() + 10_000
+    while (Date.now() < multiDeadline) {
+      if (multiCtrl.getDiagnostics(true).installedVersion === '3.12.10-r2') break
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.equal(multiCtrl.getDiagnostics(true).installedVersion, '3.12.10-r2', '000-unsigned.zip did not shadow signed system pack')
+
+    // 10i. Hardened dir flipping to writable while active fails integrity without auto-repair
+    const flipBase = join(work, 'hardened-flip')
+    const flipManaged = join(flipBase, 'managed')
+    const flipVerDir = join(flipManaged, 'runtimes', 'agent', '3.12.10-r2')
+    mkdirSync(flipVerDir, { recursive: true })
+    {
+      const fArc = await zipMod.openZipArchive(validZip)
+      try {
+        for (const entry of fArc.entries) {
+          if (entry.isDirectory) continue
+          const dest = join(flipVerDir, entry.name)
+          mkdirSync(join(dest, '..'), { recursive: true })
+          if (entry.isSymlink) {
+            await import('node:fs/promises').then(fs => fs.symlink('python3', dest))
+          } else {
+            await fArc.extractEntryToFile(entry, dest, 16 * 1024 * 1024)
+          }
+        }
+      } finally {
+        await fArc.close()
+      }
+    }
+    const flipClientHome = join(flipBase, 'client')
+    let flipReadOnly = true
+    const flipCtrl = ar.createAgentRuntimeController({
+      appDir: join(work, 'app-none'),
+      clientHome: () => flipClientHome,
+      resourcesPath: join(work, 'resources'),
+      isPackaged: false,
+      managedDir: () => flipManaged,
+      enterpriseActive: () => true,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => undefined,
+      personalPythonSource: () => 'auto',
+      setPersonalPythonSource: () => {},
+      autoImportDisabled: () => false,
+      setAutoImportDisabled: () => {},
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      isDirReadOnly: () => flipReadOnly,
+      log: () => {},
+    })
+    flipCtrl.startBackgroundMaintenance()
+    for (let i = 0; i < 100 && flipCtrl.getDiagnostics(true).integrity !== 'ok'; i++) {
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.equal(flipCtrl.getDiagnostics(true).hardened, true)
+    flipReadOnly = false
+    flipCtrl.onEnterprisePolicyChanged()
+    for (let i = 0; i < 100 && flipCtrl.getDiagnostics(true).integrity !== 'corrupted'; i++) {
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.equal(flipCtrl.getDiagnostics(true).integrity, 'corrupted')
+    assert.equal(existsSync(join(flipClientHome, 'runtimes', 'agent', 'current')), false, 'current removed when hardened dir becomes writable')
+  } else {
+    const unsupportedHome = join(work, 'unsupported-home')
+    const unsupportedCtrl = ar.createAgentRuntimeController({
+      appDir: personalAppDir,
+      clientHome: () => unsupportedHome,
+      resourcesPath: join(work, 'resources'),
+      isPackaged: false,
+      managedDir: () => join(work, 'managed-none'),
+      enterpriseActive: () => true,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => undefined,
+      personalPythonSource: () => 'auto',
+      setPersonalPythonSource: () => {},
+      autoImportDisabled: () => false,
+      setAutoImportDisabled: () => {},
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      log: () => {},
+    })
+    assert.equal(unsupportedCtrl.getDiagnostics(true).supportedPlatform, false)
+    unsupportedCtrl.startBackgroundMaintenance()
+    await new Promise(r => setTimeout(r, 150))
+    assert.equal(existsSync(join(unsupportedHome, 'runtimes', 'agent', 'current')), false)
   }
-  const flipClientHome = join(flipBase, 'client')
-  let flipReadOnly = true
-  const flipCtrl = ar.createAgentRuntimeController({
-    appDir: join(work, 'app-none'),
-    clientHome: () => flipClientHome,
-    resourcesPath: join(work, 'resources'),
-    isPackaged: false,
-    managedDir: () => flipManaged,
-    enterpriseActive: () => true,
-    enterprisePythonMode: () => 'bundled',
-    enterpriseRuntimePolicy: () => undefined,
-    personalPythonSource: () => 'auto',
-    setPersonalPythonSource: () => {},
-    autoImportDisabled: () => false,
-    setAutoImportDisabled: () => {},
-    chinese: () => true,
-    publicKeys: rotatedKeys,
-    isDirReadOnly: () => flipReadOnly,
-    log: () => {},
-  })
-  flipCtrl.startBackgroundMaintenance()
-  for (let i = 0; i < 100 && flipCtrl.getDiagnostics(true).integrity !== 'ok'; i++) {
-    await new Promise(r => setTimeout(r, 50))
-  }
-  assert.equal(flipCtrl.getDiagnostics(true).hardened, true)
-  flipReadOnly = false
-  flipCtrl.onEnterprisePolicyChanged()
-  for (let i = 0; i < 100 && flipCtrl.getDiagnostics(true).integrity !== 'corrupted'; i++) {
-    await new Promise(r => setTimeout(r, 50))
-  }
-  assert.equal(flipCtrl.getDiagnostics(true).integrity, 'corrupted')
-  assert.equal(existsSync(join(flipClientHome, 'runtimes', 'agent', 'current')), false, 'current removed when hardened dir becomes writable')
 
   // 10j. loadConfig rejects invalid DSH_TENANT_ID traversal
   assert.throws(() => loadConfig({
