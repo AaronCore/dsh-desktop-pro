@@ -370,7 +370,7 @@ dialog.drawer dl.props dt:last-of-type, dialog.drawer dl.props dd:last-of-type {
 
 /* ---------- rollout bar ---------- */
 .rollout { padding: 18px 20px; }
-.panel-body .rollout { padding: 0; }
+.panel-body:not(.flush) .rollout { padding: 0; }
 .rollout-top { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
 .rollout-figure { font-size: 24px; line-height: 32px; font-weight: 500; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .rollout-figure small { font-size: 16px; line-height: 24px; font-weight: 500; color: var(--console-ink-secondary); margin-left: 2px; }
@@ -392,7 +392,7 @@ dialog.drawer dl.props dt:last-of-type, dialog.drawer dl.props dd:last-of-type {
   .legend a:hover .legend-label { text-decoration-line: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
 }
 .rollout.compact { padding: 14px 20px; }
-.panel-body .rollout.compact { padding: 0; }
+.panel-body:not(.flush) .rollout.compact { padding: 0; }
 .rollout.compact .rollout-bar { height: 7px; margin: 10px 0 10px; }
 
 .stat-list { margin: 0; padding: 0; list-style: none; }
