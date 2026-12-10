@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-11
+
+- **内置离线 Agent Python 与办公库运行时（Windows x64 / macOS arm64）**：安装包离线内置签名 `Python 3.12.16`（`agent-runtime-v3.12.16-r1`）及常用办公/数据处理库（Python `pandas`/`openpyxl`/`python-docx`/`python-pptx`/`pypdf`/`pdfplumber`/`reportlab`/`Pillow`/`matplotlib` 与 Node `docx`/`pptxgenjs`/`exceljs`/`pdf-lib`），按需导入免装 Python 与 Xcode CLT；内置 Ed25519 签名校验、启动全量完整性校验与自动修复、设置面板个人/企业来源切换以及管理员只读加固部署模式。
+- **企业运行时策略与设备状态同步（协议 v6）**：搭配 `console-v1.6.0`，支持组织下发运行时模式（`bundled` / `local-first`）、固定包 SHA-256 校验与内网托管流式下载，并向服务端上报终端 Agent Python 版本、来源与完整性状态。
+- **企业生命周期与设备恢复加固**：补齐托管插件/MCP/Skill 生命周期同步缺口，退出组织后自动回到引导页，并提升设备同步与桌面异常恢复稳定性。
+
 ## [0.9.1] - 2026-12-09
 
 - **企业模型管理**：仅提供组织下发的模型，移除个人 API Key 引导和模型编辑入口。管理员撤回最后一个模型后，已打开的会话会更新模型列表，无需重启。
