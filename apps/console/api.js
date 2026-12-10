@@ -23,6 +23,7 @@ export async function api(method, path, body) {
     error.status = response.status
     error.code = data?.error
     if (data !== null && typeof data === 'object' && 'currentVersion' in data) error.currentVersion = data.currentVersion
+    if (data !== null && typeof data === 'object' && Array.isArray(data.profiles)) error.profiles = data.profiles
     throw error
   }
   return data
@@ -61,6 +62,7 @@ const KNOWN_ERRORS = {
   package_too_large: t('安装包体积超过服务端允许的上限'),
   body_too_large: t('上传文件体积超过服务端允许的上限'),
   package_name_mismatch: t('上传的插件包名与当前更新的插件不一致'),
+  plugin_in_use: t('该插件仍被场景包设为必装，请先从相关场景包移除，或确认同步移除后下架'),
 }
 
 function describeError(code, status) {
@@ -104,6 +106,7 @@ function describeError(code, status) {
     invalid_plugin_version: t('请填写精确版本号（如 1.2.0）；Git 来源需填写 https 仓库地址与 40 位 Commit 哈希'),
     invalid_homepage: t('主页地址请以 http:// 或 https:// 开头'),
     plugin_not_found: t('未找到该插件'),
+    plugin_in_use: t('该插件仍被场景包设为必装，请先从相关场景包移除，或确认同步移除后下架'),
     invalid_package: t('安装包格式无效，请上传通过 npm pack 或 pnpm pack 打包的 .tgz 文件'),
     not_dsh_plugin: t('该安装包不是有效的 DSH 插件（package.json 缺少 dsh.bundle 声明）'),
     package_too_large: t('安装包体积超过服务端允许的上限'),

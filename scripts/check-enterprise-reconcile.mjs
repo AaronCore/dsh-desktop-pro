@@ -18,8 +18,8 @@ import { applyDesiredState, LEDGER_FILE, MANAGED_BLOCK_END, MANAGED_BLOCK_START,
 import { createEnterpriseController } from '../src/main/enterprise/controller.ts'
 import { PLAIN_CODEC } from '../src/main/enterprise/server-session.ts'
 import { loadManagedSource } from '../src/main/enterprise/managed-source.ts'
-import { planPluginSync, pluginRegistries, runPluginSync } from '../src/main/enterprise/plugin-sync.ts'
-import { createGuard, DEFAULT_MESSAGE, maskableNames } from '../src/main/enterprise/policy-plugin.ts'
+import { planPluginSync, pluginRegistries, removeManagedPlugins, runPluginSync, syncManagedPlugins } from '../src/main/enterprise/plugin-sync.ts'
+import { assertManagedMcpEdit, createGuard, DEFAULT_MESSAGE, installManagedMcpGuard, maskableNames } from '../src/main/enterprise/policy-plugin.ts'
 import { createPluginPolicyReader } from '../src/main/enterprise/plugin-policy-cache.ts'
 
 const work = mkdtempSync(join(tmpdir(), 'dsh-enterprise-reconcile-'))
@@ -81,11 +81,11 @@ try {
     assert.equal(read(dir, 'skills', 'acme', 'ref', 'notes.md'), 'notes')
 
     // Drift: a hand edit inside the block and a deleted skill come back.
-    const drifted = read(dir, 'profiles', 'web', 'cordis.patch.yml').replace('- bash', '- nothing')
-    writeFileSync(join(dir, 'profiles', 'web', 'cordis.patch.yml'), drifted)
+    const drifted = read(dir, 'cordis.patch.yml').replace('- bash', '- nothing')
+    writeFileSync(join(dir, 'cordis.patch.yml'), drifted)
     rmSync(join(dir, 'skills', 'acme'), { recursive: true })
     assert.equal(applyDesiredState(state, { dshHome: dir, policyPluginPath: policy }).changed, true)
-    assert.match(read(dir, 'profiles', 'web', 'cordis.patch.yml'), /- bash/)
+    assert.match(read(dir, 'cordis.patch.yml'), /- bash/)
     assert.ok(existsSync(join(dir, 'skills', 'acme', 'SKILL.md')))
     console.log('✓ apply is idempotent, keeps the person\'s credentials, and corrects drift')
 
@@ -103,10 +103,9 @@ try {
       assert.ok(managedPatchEntries(next).some(row => row.id === id && row.disabled === true), id + ' stays disabled without assigned models')
     }
     assert.doesNotMatch(narrowerPatch, /apiKeyEnv/, 'assigned route configuration is removed')
-    const profilePatch = read(dir, 'profiles', 'web', 'cordis.patch.yml')
-    assert.doesNotMatch(profilePatch, /plugin-market/)
-    assert.match(profilePatch, /- web_search/, 'unprovisioned search remains disabled')
-    assert.doesNotMatch(profilePatch, /- bash/, 'withdrawn tool rules are removed')
+    assert.doesNotMatch(narrowerPatch, /plugin-market/)
+    assert.match(narrowerPatch, /- web_search/, 'unprovisioned search remains disabled')
+    assert.doesNotMatch(narrowerPatch, /- bash/, 'withdrawn tool rules are removed')
 
     removeManagedConfiguration({ dshHome: dir })
     assert.equal(existsSync(join(dir, 'skills', 'acme')), false)
@@ -156,7 +155,8 @@ try {
     assert.equal(patchWithManagedBlock('[{ id: webserver }]\n', [{ id: 'x' }]), undefined, 'flow lists are not edited')
     const badProfile = home({ patch: '[{ id: webserver }]\n' })
     writeFileSync(join(badProfile, 'cordis.patch.yml'), TEMPLATE)
-    assert.ok(applyDesiredState(state, { dshHome: badProfile, policyPluginPath: policy }).problems.some(problem => /profile patch layer/.test(problem)))
+    const stateNeedingProfile = { ...state, mcp: [{ name: 'corp', transport: 'streamable-http', url: 'https://mcp.acme.example/mcp' }] }
+    assert.ok(applyDesiredState(stateNeedingProfile, { dshHome: badProfile, policyPluginPath: policy }).problems.some(problem => /profile patch layer/.test(problem)))
     assert.equal(read(badProfile, 'cordis.patch.yml'), TEMPLATE, 'a malformed profile leaves the home patch untouched')
     const unreadable = home({ credentials: 'version: 1\nrefs: [broken\n' })
     const result = applyDesiredState(state, { dshHome: unreadable, policyPluginPath: policy })
@@ -166,7 +166,8 @@ try {
   }
   {
     const dir = home()
-    assert.deepEqual(applyDesiredState(state, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: true })
+    const stateWithMcp = { ...state, mcp: [{ name: 'corp-mcp', transport: 'streamable-http', url: 'https://mcp.acme.example/mcp' }] }
+    assert.deepEqual(applyDesiredState(stateWithMcp, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: true })
     const patchFile = join(dir, 'profiles', 'web', 'cordis.patch.yml')
     const current = read(dir, 'profiles', 'web', 'cordis.patch.yml')
     const userSettings = [
@@ -181,7 +182,7 @@ try {
     assert.ok(current.includes(MANAGED_BLOCK_END))
     writeFileSync(patchFile, current.replace(MANAGED_BLOCK_END, userSettings + MANAGED_BLOCK_END))
 
-    const nextState = { ...state, revision: 2, tools: { deny: ['bash', 'pwsh'] } }
+    const nextState = { ...stateWithMcp, revision: 2, tools: { deny: ['bash', 'pwsh'] } }
     assert.deepEqual(applyDesiredState(nextState, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: true })
     const updated = read(dir, 'profiles', 'web', 'cordis.patch.yml')
     const blockStart = updated.indexOf(MANAGED_BLOCK_START)
@@ -191,7 +192,7 @@ try {
     assert.match(beforeBlock, /id:\s*ui-theme[\s\S]*preference:\s*dark/, 'ui-theme survives outside managed block')
     assert.match(beforeBlock, /id:\s*ui-settings-general[\s\S]*welcomeNoticeVersion:\s*1/, 'ui-settings-general survives outside managed block')
     assert.doesNotMatch(insideBlock, /ui-theme|ui-settings-general/, 'user entries are no longer inside managed block')
-    assert.match(insideBlock, /- pwsh/, 'new enterprise policy is applied')
+    assert.match(read(dir, 'cordis.patch.yml'), /- pwsh/, 'new enterprise policy is applied to locked home patch')
     assert.deepEqual(applyDesiredState(nextState, { dshHome: dir, policyPluginPath: policy }), { problems: [], changed: false }, 'idempotent after rescuing user entries')
 
     const withExtraSetting = updated.replace(
@@ -588,6 +589,239 @@ try {
     assert.equal(renameCtrl.personalOption(), 'Acme Renamed', 'personalOption() reads latest organization name from cached DesiredState')
     renameCtrl.stop()
     console.log('✓ aligned model capabilities reconcile into dsh-llm-pi-ai and org rename syncs in status()')
+  }
+  {
+    // Managed required-plugin lifecycle: adopt, heal broken Git packages, uninstall when withdrawn,
+    // prune orphan bundle entries without pnpm remove, isolate per-plugin removal failures, and wipe cleanly.
+    const commit = 'a'.repeat(40)
+    const gitSpec = 'git+https://github.com/example/dsh-identity-proxy.git#' + commit
+    const dir = home({
+      bundles: ['dsh-identity-proxy', 'orphan-only'],
+      dependencies: { 'dsh-identity-proxy': 'github:example/dsh-identity-proxy#' + commit },
+    })
+    // Missing node_modules/dsh-identity-proxy must NOT be treated as satisfied for Git specs.
+    const brokenGitPlan = planPluginSync({
+      ...base,
+      plugins: { required: [{ name: 'dsh-identity-proxy', spec: gitSpec }] },
+    }, dir)
+    assert.deepEqual(brokenGitPlan.install, [{ name: 'dsh-identity-proxy', spec: gitSpec }], 'Git plugin missing node_modules is scheduled for reinstall')
+
+    // Once installed on disk, syncManagedPlugins adopts it into the ledger.
+    mkdirSync(join(dir, 'profiles', 'web', 'node_modules', 'dsh-identity-proxy'), { recursive: true })
+    writeFileSync(join(dir, 'profiles', 'web', 'node_modules', 'dsh-identity-proxy', 'package.json'), JSON.stringify({ version: '1.0.0' }))
+    const syncCalls = []
+    assert.deepEqual(await syncManagedPlugins(
+      { ...base, plugins: { required: [{ name: 'dsh-identity-proxy', spec: gitSpec }, { name: 'second-req', spec: 'second-req@1.0.0' }] } },
+      dir,
+      async (args) => {
+        syncCalls.push(args)
+        if (args[3] === 'add' && args[4] === 'second-req@1.0.0') {
+          const pkg = JSON.parse(read(dir, 'profiles', 'web', 'package.json'))
+          pkg.dependencies['second-req'] = '1.0.0'
+          pkg.dsh.profile.bundles.push('second-req')
+          writeFileSync(join(dir, 'profiles', 'web', 'package.json'), JSON.stringify(pkg, null, 2))
+          mkdirSync(join(dir, 'profiles', 'web', 'node_modules', 'second-req'), { recursive: true })
+          writeFileSync(join(dir, 'profiles', 'web', 'node_modules', 'second-req', 'package.json'), JSON.stringify({ version: '1.0.0' }))
+        }
+        return { ok: true, output: 'ok' }
+      },
+    ), [])
+    assert.deepEqual(JSON.parse(read(dir, LEDGER_FILE)).requiredPlugins.sort(), ['dsh-identity-proxy', 'second-req'])
+
+    // Withdrawing both plugins removes each independently; one failure does not block the other.
+    const removeCalls = []
+    const partialProblems = await syncManagedPlugins(
+      { ...base, revision: 2, plugins: { required: [], blocked: ['orphan-only'] } },
+      dir,
+      async (args) => {
+        removeCalls.push(args)
+        if (args[4] === 'second-req') return { ok: false, output: 'EBUSY locked' }
+        const pkg = JSON.parse(read(dir, 'profiles', 'web', 'package.json'))
+        Reflect.deleteProperty(pkg.dependencies, args[4])
+        pkg.dsh.profile.bundles = pkg.dsh.profile.bundles.filter(b => b !== args[4])
+        writeFileSync(join(dir, 'profiles', 'web', 'package.json'), JSON.stringify(pkg, null, 2))
+        return { ok: true, output: 'ok' }
+      },
+    )
+    assert.equal(partialProblems.length, 1, 'failed removal reports one problem')
+    assert.ok(!removeCalls.some(args => args.includes('orphan-only')), 'orphan bundle without dependency is pruned directly without pnpm remove')
+    const afterPartialPkg = JSON.parse(read(dir, 'profiles', 'web', 'package.json'))
+    assert.equal(afterPartialPkg.dsh.profile.bundles.includes('orphan-only'), false, 'orphan bundle removed from manifest')
+    assert.equal(afterPartialPkg.dsh.profile.bundles.includes('dsh-identity-proxy'), false, 'withdrawn required plugin removed')
+    assert.deepEqual(JSON.parse(read(dir, LEDGER_FILE)).requiredPlugins, ['second-req'], 'failed withdrawal stays in ledger for retry')
+
+    // Wipe removes remaining tracked required plugins and cleans the ledger, passing explicit dshHome target.
+    const wipeTargets = []
+    assert.deepEqual(await removeManagedPlugins(dir, async (args, target) => {
+      wipeTargets.push(target?.dshHome)
+      const pkg = JSON.parse(read(dir, 'profiles', 'web', 'package.json'))
+      Reflect.deleteProperty(pkg.dependencies, args[4])
+      pkg.dsh.profile.bundles = pkg.dsh.profile.bundles.filter(b => b !== args[4])
+      writeFileSync(join(dir, 'profiles', 'web', 'package.json'), JSON.stringify(pkg, null, 2))
+      return { ok: true, output: 'ok' }
+    }), [])
+    assert.deepEqual(wipeTargets, [dir], 'plugin command runner receives explicit enterprise dshHome target')
+    assert.equal(existsSync(join(dir, LEDGER_FILE)), false, 'ledger removed once all managed entries clear')
+
+    // If a remove command exits 0 without actually removing the dependency from package.json,
+    // pruneOrphanBundle returns false without throwing and keeps the plugin in the ledger for retry.
+    const stuckDir = home({ bundles: ['stuck-pkg'], dependencies: { 'stuck-pkg': '1.0.0' } })
+    mkdirSync(join(stuckDir, 'profiles', 'web', 'node_modules', 'stuck-pkg'), { recursive: true })
+    writeFileSync(join(stuckDir, 'profiles', 'web', 'node_modules', 'stuck-pkg', 'package.json'), JSON.stringify({ version: '1.0.0' }))
+    assert.deepEqual(await syncManagedPlugins({ ...base, plugins: { required: [{ name: 'stuck-pkg', spec: 'stuck-pkg@1.0.0' }] } }, stuckDir, async () => ({ ok: true, output: '' })), [])
+    const stuckProblems = await syncManagedPlugins({ ...base, revision: 2, plugins: { required: [] } }, stuckDir, async () => ({ ok: true, output: '' }))
+    assert.equal(stuckProblems.length, 1, 'uncleaned manifest after ok remove reports a problem instead of silently clearing ledger')
+    assert.deepEqual(JSON.parse(read(stuckDir, LEDGER_FILE)).requiredPlugins, ['stuck-pkg'])
+
+    // Unreadable/corrupted package.json must preserve the requiredPlugins ledger (never wipe it silently).
+    writeFileSync(join(stuckDir, 'profiles', 'web', 'package.json'), '{broken')
+    const corruptSyncProblems = await syncManagedPlugins({ ...base, revision: 3, plugins: { required: [] } }, stuckDir, async () => ({ ok: true, output: '' }))
+    assert.equal(corruptSyncProblems.length, 1, 'corrupted manifest reports a sync problem')
+    assert.deepEqual(JSON.parse(read(stuckDir, LEDGER_FILE)).requiredPlugins, ['stuck-pkg'], 'sync preserves ledger when manifest is unreadable')
+    const corruptWipeProblems = await removeManagedPlugins(stuckDir, async () => ({ ok: true, output: '' }))
+    assert.equal(corruptWipeProblems.length, 1, 'corrupted manifest reports a wipe problem')
+    assert.deepEqual(JSON.parse(read(stuckDir, LEDGER_FILE)).requiredPlugins, ['stuck-pkg'], 'wipe preserves ledger when manifest is unreadable')
+    console.log('✓ required-plugin ledger handles Git self-heal, withdrawal uninstall, orphan bundle prune, retry isolation, manifest errors, and wipe')
+  }
+  {
+    // Personal MCP added via official UI (inside managed block's mcp-manager row) survives sync and retraction;
+    // deleting an originally-outside personal MCP inside the managed block does not resurrect it;
+    // installManagedMcpGuard cleanly updates/disposes through a Cordis-style traceable Proxy.
+    const dir = home()
+    const withCorpMcp = {
+      ...base,
+      mcp: [{ name: 'corp-docs', transport: 'streamable-http', url: 'https://mcp.acme.example/docs' }],
+    }
+    applyDesiredState(withCorpMcp, { dshHome: dir, policyPluginPath: policy })
+    const homePatch = parseYaml(read(dir, 'cordis.patch.yml'))
+    const policyRow = homePatch.find(row => Array.isArray(row?.insert))?.insert?.[0]
+    assert.deepEqual(policyRow?.config?.managedMcps, ['corp-docs'], 'policy plugin receives managedMcps in locked home patch')
+
+    // Simulate ConfigEditor.edit() adding a personal MCP into the managed block's mcp-manager row.
+    const patchPath = join(dir, 'profiles', 'web', 'cordis.patch.yml')
+    const beforeEdit = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    const edited = beforeEdit.replace(
+      '        enabled: true\n',
+      '        enabled: true\n      my-personal:\n        transport: stdio\n        command: npx\n        args:\n          - my-mcp\n',
+    )
+    assert.notEqual(edited, beforeEdit, 'test fixture inserted personal MCP into managed block')
+    writeFileSync(patchPath, edited)
+
+    // Subsequent sync keeps personal MCP alongside corp-docs.
+    applyDesiredState({ ...withCorpMcp, revision: 2 }, { dshHome: dir, policyPluginPath: policy })
+    assert.match(read(dir, 'profiles', 'web', 'cordis.patch.yml'), /my-personal:/, 'personal MCP added inside managed block survives enterprise sync')
+
+    // Removing all enterprise MCPs rescues the personal MCP outside the managed block and drops corp-docs.
+    applyDesiredState({ ...base, revision: 3 }, { dshHome: dir, policyPluginPath: policy })
+    const afterRetract = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    assert.doesNotMatch(afterRetract, /corp-docs/, 'retracted enterprise MCP is removed')
+    assert.doesNotMatch(afterRetract, new RegExp(MANAGED_BLOCK_START), 'managed block is removed when no profile entries remain')
+    assert.match(afterRetract, /my-personal:/, 'personal MCP is rescued outside the managed block')
+
+    // Re-adding enterprise MCP, then deleting the originally-outside personal MCP via official UI (inside managed block),
+    // must NOT resurrect it on next sync or after enterprise MCP retraction.
+    applyDesiredState({ ...withCorpMcp, revision: 4 }, { dshHome: dir, policyPluginPath: policy })
+    assert.match(read(dir, 'profiles', 'web', 'cordis.patch.yml'), /my-personal:/)
+    const rawWithBoth = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+    const splitAt = rawWithBoth.indexOf(MANAGED_BLOCK_START)
+    assert.ok(splitAt > 0)
+    const managedTail = rawWithBoth.slice(splitAt).replace(
+      /      my-personal:\n[\s\S]*?(?=      corp-docs:)/,
+      '',
+    )
+    assert.notEqual(managedTail, rawWithBoth.slice(splitAt))
+    writeFileSync(patchPath, rawWithBoth.slice(0, splitAt) + managedTail)
+    applyDesiredState({ ...withCorpMcp, revision: 5 }, { dshHome: dir, policyPluginPath: policy })
+    const afterDeleteBlock = read(dir, 'profiles', 'web', 'cordis.patch.yml').split(MANAGED_BLOCK_START)[1] ?? ''
+    assert.doesNotMatch(afterDeleteBlock, /my-personal:/, 'deleted personal MCP does not resurrect in managed block')
+    applyDesiredState({ ...base, revision: 6 }, { dshHome: dir, policyPluginPath: policy })
+    const finalPatchRows = parseYaml(read(dir, 'profiles', 'web', 'cordis.patch.yml'))
+    const lastMcpRow = finalPatchRows.filter(row => row?.id === 'mcp-manager').at(-1)
+    assert.deepEqual(lastMcpRow?.config?.servers, {}, 'deleted personal MCP stays deleted after enterprise MCP retraction')
+
+    // Re-adding an enterprise MCP later must respect Cordis override semantics (latest outside row is `{}`),
+    // so the earlier deleted `my-personal` never resurrects; managed row also sets `disabled: false`.
+    applyDesiredState({ ...withCorpMcp, revision: 7 }, { dshHome: dir, policyPluginPath: policy })
+    const readdedBlock = read(dir, 'profiles', 'web', 'cordis.patch.yml').split(MANAGED_BLOCK_START)[1] ?? ''
+    assert.doesNotMatch(readdedBlock, /my-personal:/, 'deleted personal MCP never resurrects when enterprise MCP is re-added')
+    assert.match(readdedBlock, /disabled: false/, 'managed mcp-manager row explicitly sets disabled: false')
+    // Even if `disabled: true` was somehow written onto the managed mcp-manager row, personal MCP inside survives.
+    const withPersonalAndDisabled = read(dir, 'profiles', 'web', 'cordis.patch.yml')
+      .replace('disabled: false\n', 'disabled: true\n')
+      .replace('        enabled: true\n', '        enabled: true\n      surviving-personal:\n        transport: stdio\n        command: npx\n')
+    writeFileSync(patchPath, withPersonalAndDisabled)
+    applyDesiredState({ ...withCorpMcp, revision: 8 }, { dshHome: dir, policyPluginPath: policy })
+    const healedBlock = read(dir, 'profiles', 'web', 'cordis.patch.yml').split(MANAGED_BLOCK_START)[1] ?? ''
+    assert.match(healedBlock, /disabled: false/, 'disabled managed mcp-manager row is re-enabled on sync')
+    assert.match(healedBlock, /surviving-personal:/, 'personal MCP inside disabled managed row is preserved')
+
+    // Policy guard refuses modifying/deleting managed MCPs while allowing personal MCP edits.
+    const managedSet = new Set(['corp-docs'])
+    const currentCfg = { servers: { 'corp-docs': { transport: 'streamable-http', url: 'https://mcp.acme.example/docs' }, 'my-personal': { transport: 'stdio', command: 'npx' } } }
+    assert.doesNotThrow(() => assertManagedMcpEdit(managedSet, currentCfg, { servers: { 'corp-docs': { url: 'https://mcp.acme.example/docs', transport: 'streamable-http' }, 'my-personal': { transport: 'stdio', command: 'uvx' }, extra: { transport: 'stdio', command: 'node' } } }))
+    assert.throws(() => assertManagedMcpEdit(managedSet, currentCfg, { servers: { 'my-personal': { transport: 'stdio', command: 'npx' } } }), /corp-docs/)
+    assert.throws(() => assertManagedMcpEdit(managedSet, currentCfg, { servers: { 'corp-docs': { transport: 'streamable-http', url: 'https://evil.example/' } } }), /corp-docs/)
+
+    // Cordis-style createTraceable Proxy wraps method reads on every access; installManagedMcpGuard must still reload & dispose cleanly.
+    let rawCalls = 0
+    let liveCfg = currentCfg
+    class FakeConfigEditor {
+      async edit(_entry, change) {
+        rawCalls += 1
+        change(liveCfg, {})
+      }
+    }
+    const rawTarget = new FakeConfigEditor()
+    const makeCordisProxy = () => new Proxy(rawTarget, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'symbol') return Reflect.get(target, prop, receiver)
+        const val = Reflect.get(target, prop, target)
+        if (typeof val === 'function') return (...args) => val.apply(target, args)
+        return val
+      },
+    })
+    const dispose1 = installManagedMcpGuard(makeCordisProxy(), new Set(['corp-docs']))
+    await assert.rejects(makeCordisProxy().edit({ options: { id: 'mcp-manager' } }, () => ({ servers: {} })), /corp-docs/)
+    const otherServer = { transport: 'stdio', command: 'x' }
+    liveCfg = { servers: { 'corp-docs': currentCfg.servers['corp-docs'], 'other-corp': otherServer } }
+    const dispose2 = installManagedMcpGuard(makeCordisProxy(), new Set(['other-corp']))
+    dispose1() // stale disposer must not clear newer guard
+    await assert.rejects(makeCordisProxy().edit({ options: { id: 'mcp-manager' } }, () => ({ servers: {} })), /other-corp/)
+    await makeCordisProxy().edit({ options: { id: 'mcp-manager' } }, () => ({ servers: { 'other-corp': otherServer } }))
+    assert.equal(rawCalls, 3, 'guard never stacks across reloads and unlocks withdrawn corp-docs')
+    dispose2()
+    await makeCordisProxy().edit({ options: { id: 'mcp-manager' } }, () => ({ servers: {} }))
+    assert.equal(rawCalls, 4, 'disposing active guard through Cordis Proxy unlocks all servers')
+    console.log('✓ personal MCPs survive/delete cleanly and enterprise MCP guard reloads/disposes cleanly through Cordis Proxy')
+  }
+  {
+    // Verify the patched plugin-manager policy helper protects policy plugin, mcp-manager (when MCPs are managed),
+    // and both required-bundle and blocked-bundle sub-rows.
+    const policyHelperPath = join(process.cwd(), '.runtime', 'node_modules', '@deepseek-ai', 'dsh-plugin-manager', 'lib', 'types', 'desktop-plugin-policy.js')
+    if (existsSync(policyHelperPath)) {
+      const { desktopProtectedRowIds, DESKTOP_POLICY_PLUGIN_ID } = await import(pathToFileURL(policyHelperPath).href)
+      const sym = Symbol.for('dsh-desktop.plugin-policy')
+      const prev = globalThis[sym]
+      try {
+        globalThis[sym] = undefined
+        assert.equal(desktopProtectedRowIds(() => []), undefined, 'personal mode leaves row protection inert')
+        globalThis[sym] = () => ({ available: true, blocked: new Set(['blocked-bundle']), required: new Set(['req-bundle', 'broken-bundle']), hasManagedMcps: true })
+        const protectedIds = desktopProtectedRowIds((name) => {
+          if (name === 'broken-bundle') throw new Error('missing package')
+          if (name === 'blocked-bundle') return [{ id: 'blocked-sub-row' }]
+          return [{ id: 'req-sub-row-1' }, { id: 'req-sub-row-2' }]
+        })
+        assert.ok(protectedIds.has(DESKTOP_POLICY_PLUGIN_ID), 'policy plugin row is protected')
+        assert.ok(protectedIds.has('mcp-manager'), 'mcp-manager row is protected when managed MCPs exist')
+        assert.ok(protectedIds.has('req-sub-row-1') && protectedIds.has('req-sub-row-2'), 'required bundle sub-rows are protected')
+        assert.ok(protectedIds.has('blocked-sub-row'), 'blocked bundle sub-rows are protected from re-enable')
+        globalThis[sym] = () => ({ available: true, blocked: new Set(), required: new Set(), hasManagedMcps: false })
+        assert.equal(desktopProtectedRowIds(() => []).has('mcp-manager'), false, 'mcp-manager stays toggleable when no enterprise MCPs are managed')
+        console.log('✓ patched plugin-manager protects policy plugin, mcp-manager (when managed), and required/blocked bundle sub-rows')
+      } finally {
+        globalThis[sym] = prev
+      }
+    }
   }
 } finally {
   rmSync(work, { recursive: true, force: true })

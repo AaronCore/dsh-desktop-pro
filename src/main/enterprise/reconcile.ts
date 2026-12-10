@@ -35,14 +35,14 @@ const LOCKED_PATCH_IDS = new Set([
   'ui-settings-account', 'ui-account-notifications', 'deepseek-account',
   'ui-settings-models', 'llm-pi-ai', 'llm-deepseek', 'llm-deepseek-account', 'agent-default-model',
   'ui-settings-web-search', 'web-search-deepseek', 'web-deepseek-api', 'web',
+  'plugin-market',
+  'plugin-manager',
+  POLICY_PLUGIN_ID,
 ])
 /** Top-level patch entry IDs written by `managedPatchEntries`, used to distinguish managed rows from user rows appended inside the block. */
 const MANAGED_PATCH_IDS: ReadonlySet<string> = new Set([
   ...LOCKED_PATCH_IDS,
-  'plugin-market',
-  'plugin-manager',
   'mcp-manager',
-  POLICY_PLUGIN_ID,
 ])
 /** Where the policy plugin records refused calls until the client uploads them. */
 export const DENIAL_LOG_FILE = '.dsh-desktop-pro-denials.jsonl'
@@ -74,19 +74,50 @@ interface Ledger {
   credentials: string[]
   skills: string[]
   bundles: string[]
+  mcps: string[]
+  requiredPlugins: string[]
 }
 
 function profileDir(dshHome: string): string {
   return join(dshHome, 'profiles', WEB_PROFILE)
 }
 
-function readLedger(dshHome: string): Ledger {
+function readLedgerState(dshHome: string): { ledger: Ledger; hasMcpsLedger: boolean } {
   try {
     const parsed = JSON.parse(readFileSync(join(dshHome, LEDGER_FILE), 'utf8')) as Partial<Ledger> | null
     const list = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
-    return { credentials: list(parsed?.credentials), skills: list(parsed?.skills), bundles: list(parsed?.bundles) }
+    return {
+      ledger: {
+        credentials: list(parsed?.credentials),
+        skills: list(parsed?.skills),
+        bundles: list(parsed?.bundles),
+        mcps: list(parsed?.mcps),
+        requiredPlugins: list(parsed?.requiredPlugins),
+      },
+      hasMcpsLedger: Array.isArray(parsed?.mcps),
+    }
   } catch {
-    return { credentials: [], skills: [], bundles: [] }
+    return {
+      ledger: { credentials: [], skills: [], bundles: [], mcps: [], requiredPlugins: [] },
+      hasMcpsLedger: false,
+    }
+  }
+}
+
+export function readManagedRequiredPlugins(dshHome: string): string[] {
+  return readLedgerState(dshHome).ledger.requiredPlugins
+}
+
+export function writeManagedRequiredPlugins(dshHome: string, names: readonly string[]): void {
+  if (!existsSync(dshHome)) return
+  const { ledger } = readLedgerState(dshHome)
+  const next = [...new Set(names)]
+  if (JSON.stringify(ledger.requiredPlugins) === JSON.stringify(next)) return
+  ledger.requiredPlugins = next
+  if (ledger.credentials.length + ledger.skills.length + ledger.bundles.length + ledger.mcps.length + ledger.requiredPlugins.length === 0) {
+    rmSync(join(dshHome, LEDGER_FILE), { force: true })
+  } else {
+    writeLedger(dshHome, ledger)
   }
 }
 
@@ -200,10 +231,11 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
           enabled: server.enabled !== false,
         }
     }
-    entries.push({ id: 'mcp-manager', config: { servers } })
+    entries.push({ id: 'mcp-manager', disabled: false, config: { servers } })
   }
   // Search needs an enterprise-provisioned provider. Direct URL fetch is separate.
   const deny = [...new Set([...(state.tools?.deny ?? []), 'web_search'])]
+  const managedMcps = mcps.map(server => server.name)
   if (policyPluginPath !== undefined) {
     entries.push({ insert: [{
       id: POLICY_PLUGIN_ID,
@@ -211,6 +243,7 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
       config: {
         deny,
         ...state.tools?.message !== undefined && { message: state.tools.message },
+        ...managedMcps.length > 0 && { managedMcps },
         ...dshHome !== undefined && { log: join(dshHome, DENIAL_LOG_FILE) },
       },
     }] })
@@ -218,17 +251,17 @@ export function managedPatchEntries(state: DesiredState, policyPluginPath?: stri
   return entries
 }
 
-/** Static MCP servers from the person's own patch rows (everything outside the managed block), keyed by server name. */
-function inheritedStaticMcpServers(source: string): Record<string, unknown> {
+function parseStaticMcpServers(yamlSource: string, options: { includeDisabled?: boolean } = {}): Record<string, unknown> {
   try {
-    const normalised = source.replaceAll(String.fromCharCode(13, 10), String.fromCharCode(10))
-    const parsed = parsePatch(withoutManagedBlock(normalised))
+    const parsed = parsePatch(yamlSource)
     if (!Array.isArray(parsed)) return {}
-    const out: Record<string, unknown> = {}
+    let out: Record<string, unknown> = {}
     for (const entry of parsed) {
       if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
       const row = entry as { id?: unknown; disabled?: unknown; config?: unknown }
-      if (row.id !== 'mcp-manager' || row.disabled === true || row.config === null || typeof row.config !== 'object' || Array.isArray(row.config)) continue
+      if (row.id !== 'mcp-manager' || (!options.includeDisabled && row.disabled === true) || row.config === null || typeof row.config !== 'object' || Array.isArray(row.config)) continue
+      // Cordis replaces `target.config` wholesale on each subsequent row with `config`.
+      out = {}
       const servers = (row.config as { servers?: unknown }).servers
       if (servers === null || typeof servers !== 'object' || Array.isArray(servers)) continue
       for (const [name, value] of Object.entries(servers)) {
@@ -242,6 +275,61 @@ function inheritedStaticMcpServers(source: string): Record<string, unknown> {
   } catch {
     return {}
   }
+}
+
+function extractManagedBlockText(source: string): string | undefined {
+  const lines = source.split(/\r?\n/)
+  const start = lines.indexOf(MANAGED_BLOCK_START)
+  if (start < 0) return undefined
+  const endOffset = lines.slice(start).indexOf(MANAGED_BLOCK_END)
+  const blockLines = endOffset < 0 ? lines.slice(start + 1) : lines.slice(start + 1, start + endOffset)
+  return blockLines.join('\n')
+}
+
+function hasMcpManagerRow(yamlSource: string): boolean {
+  try {
+    const parsed = parsePatch(yamlSource)
+    if (!Array.isArray(parsed)) return false
+    return parsed.some((entry) => {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false
+      const row = entry as { id?: unknown }
+      return row.id === 'mcp-manager'
+    })
+  } catch {
+    return false
+  }
+}
+
+function sameMcpServerMap(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  return keysA.every(key => Object.hasOwn(b, key) && JSON.stringify(a[key]) === JSON.stringify(b[key]))
+}
+
+/** Static MCP servers from the person's own patch rows, respecting additions, edits, and deletions made inside the managed block. */
+function collectPersonalMcpServers(
+  source: string,
+  previousManagedMcps: ReadonlySet<string>,
+  hasMcpsLedger: boolean,
+): { outside: Record<string, unknown>; effective: Record<string, unknown>; hasManagedBlockMcp: boolean } {
+  const normalised = source.replaceAll(String.fromCharCode(13, 10), String.fromCharCode(10))
+  const outside = parseStaticMcpServers(withoutManagedBlock(normalised))
+  const blockText = extractManagedBlockText(normalised)
+  const hasManagedBlockMcp = hasMcpsLedger && blockText !== undefined && hasMcpManagerRow(blockText)
+  if (!hasManagedBlockMcp || blockText === undefined) {
+    return { outside, effective: outside, hasManagedBlockMcp: false }
+  }
+  // Keep any outside personal server that was previously shadowed by an enterprise MCP of the same name,
+  // while treating the managed block's non-managed entries as authoritative for additions, edits, and deletions.
+  const effective: Record<string, unknown> = {}
+  for (const [name, value] of Object.entries(outside)) {
+    if (previousManagedMcps.has(name)) effective[name] = value
+  }
+  for (const [name, value] of Object.entries(parseStaticMcpServers(blockText, { includeDisabled: true }))) {
+    if (!previousManagedMcps.has(name)) effective[name] = value
+  }
+  return { outside, effective, hasManagedBlockMcp: true }
 }
 
 function isManagedPatchEntry(entry: unknown, managedIds: ReadonlySet<string>): boolean {
@@ -315,7 +403,12 @@ function withoutManagedBlock(source: string): string {
 }
 
 /** The patch layer with exactly this block at its end, or undefined for a layer we cannot edit safely. */
-export function patchWithManagedBlock(source: string, entries: readonly unknown[], managedIds?: ReadonlySet<string>): string | undefined {
+export function patchWithManagedBlock(
+  source: string,
+  entries: readonly unknown[],
+  managedIds?: ReadonlySet<string>,
+  extraRescued: readonly string[] = [],
+): string | undefined {
   let knownManagedIds: Set<string> | undefined
   if (managedIds !== undefined) {
     knownManagedIds = new Set(managedIds)
@@ -323,7 +416,7 @@ export function patchWithManagedBlock(source: string, entries: readonly unknown[
   }
   const stripped = stripManagedBlock(source.replace(/\r\n/g, '\n'), knownManagedIds)
   let rest = stripped.rest
-  const rescued = stripped.rescued
+  const rescued = [...stripped.rescued, ...extraRescued]
   const content = rest.split('\n').map((line, index) => ({ line, index, text: line.trim() }))
     .filter(({ text }) => text !== '' && !text.startsWith('#'))
   const first = content[0]
@@ -359,14 +452,22 @@ export function patchWithManagedBlock(source: string, entries: readonly unknown[
   return next
 }
 
-function reconcilePatch(dshHome: string, state: DesiredState | undefined, options: ReconcileOptions, result: ReconcileResult): void {
+function reconcilePatch(
+  dshHome: string,
+  state: DesiredState | undefined,
+  ledger: Ledger,
+  hasMcpsLedger: boolean,
+  options: ReconcileOptions,
+  result: ReconcileResult,
+): void {
   const file = join(profileDir(dshHome), 'cordis.patch.yml')
   let source = ''
   try { source = readFileSync(file, 'utf8') } catch { source = '' }
-  const rows = state === undefined ? [] : managedPatchEntries(state, options.policyPluginPath, dshHome, inheritedStaticMcpServers(source))
+  const personalMcps = collectPersonalMcpServers(source, new Set(ledger.mcps), hasMcpsLedger)
+  const rows = state === undefined ? [] : managedPatchEntries(state, options.policyPluginPath, dshHome, personalMcps.effective)
   // DSH watches the home patch and applies it after the editable profile patch.
   const homePatch = join(dshHome, 'cordis.patch.yml')
-  const locked = rows.filter(row => LOCKED_PATCH_IDS.has((row as { id?: string }).id ?? ''))
+  const locked = rows.filter(row => isManagedPatchEntry(row, LOCKED_PATCH_IDS))
   let homeSource = ''
   try { homeSource = readFileSync(homePatch, 'utf8') } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -375,8 +476,13 @@ function reconcilePatch(dshHome: string, state: DesiredState | undefined, option
   const nextHomePatch = editHome ? patchWithManagedBlock(homeSource, locked, LOCKED_PATCH_IDS) : homeSource
   if (nextHomePatch === undefined) throw new Error('the home patch layer is not a YAML list')
   const entries = rows.filter(row => !locked.includes(row))
-  const editProfile = entries.length > 0 || source.includes(MANAGED_BLOCK_START)
-  const next = editProfile ? patchWithManagedBlock(source, entries, MANAGED_PATCH_IDS) : source
+  const hasManagedMcpRow = entries.some(row => isManagedPatchEntry(row, new Set(['mcp-manager'])))
+  const rescuedMcpRows: string[] = []
+  if (!hasManagedMcpRow && personalMcps.hasManagedBlockMcp && !sameMcpServerMap(personalMcps.outside, personalMcps.effective)) {
+    rescuedMcpRows.push(dump([{ id: 'mcp-manager', config: { servers: personalMcps.effective } }], { lineWidth: -1, noRefs: true, quotingType: '"' }).replace(/\n$/, ''))
+  }
+  const editProfile = entries.length > 0 || rescuedMcpRows.length > 0 || source.includes(MANAGED_BLOCK_START)
+  const next = editProfile ? patchWithManagedBlock(source, entries, MANAGED_PATCH_IDS, rescuedMcpRows) : source
   if (next === undefined) {
     result.problems.push(zh(options,
       '企业配置没有完全应用：本机 DSH 配置补丁的格式无法安全修改，已保留原样。请联系管理员/IT 重新下发或修复配置。（the profile patch layer is not a YAML list）',
@@ -387,6 +493,7 @@ function reconcilePatch(dshHome: string, state: DesiredState | undefined, option
   // and the next reconciliation retries both if an I/O failure interrupts the pair.
   if (editHome && writeAtomic(homePatch, nextHomePatch)) result.changed = true
   if (editProfile && writeAtomic(file, next)) result.changed = true
+  ledger.mcps = (state?.mcp ?? []).map(server => server.name)
   if (state !== undefined && options.policyPluginPath === undefined) {
     result.problems.push(zh(options,
       '企业工具限制没有生效：此客户端安装包缺少策略插件。请联系管理员/IT 重新安装或升级客户端。（the tool policy plugin is not available in this build）',
@@ -532,9 +639,9 @@ export function removeManagedConfiguration(options: ReconcileOptions): Reconcile
 
 function reconcile(state: DesiredState | undefined, options: ReconcileOptions): ReconcileResult {
   const result: ReconcileResult = { problems: [], changed: false }
-  const ledger = readLedger(options.dshHome)
+  const { ledger, hasMcpsLedger } = readLedgerState(options.dshHome)
   const steps: Array<[string, () => void]> = [
-    ['profile patch layer', () => { reconcilePatch(options.dshHome, state, options, result) }],
+    ['profile patch layer', () => { reconcilePatch(options.dshHome, state, ledger, hasMcpsLedger, options, result) }],
     ['profile bundles', () => { reconcileBundles(options.dshHome, state, ledger, result, options) }],
     ['credentials', () => { reconcileCredentials(options.dshHome, state, ledger, result, options) }],
     ['skills', () => { reconcileSkills(options.dshHome, state, ledger, result, options) }],
@@ -548,7 +655,7 @@ function reconcile(state: DesiredState | undefined, options: ReconcileOptions): 
         'Some organisation settings were not applied. The client will retry; if this keeps happening, contact your administrator/IT. (' + label + ': ' + errorDetail(error) + ')'))
     }
   }
-  if (state === undefined && ledger.credentials.length + ledger.skills.length + ledger.bundles.length === 0) {
+  if (state === undefined && ledger.credentials.length + ledger.skills.length + ledger.bundles.length + ledger.mcps.length + ledger.requiredPlugins.length === 0) {
     rmSync(join(options.dshHome, LEDGER_FILE), { force: true })
   } else {
     try {

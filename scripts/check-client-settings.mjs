@@ -11,7 +11,7 @@ const originalWarn = console.warn
 try {
   const outfile = join(home, 'store.mjs')
   await build({ entryPoints: ['src/main/client-settings.ts'], bundle: true, platform: 'node', format: 'esm', outfile })
-  const { createClientSettingsStore } = await import(pathToFileURL(outfile).href)
+  const { createClientSettingsStore, shouldShowOnboarding } = await import(pathToFileURL(outfile).href)
   const store = createClientSettingsStore(home)
   const warnings = []
   console.warn = (...parts) => { warnings.push(parts.join(' ')) }
@@ -67,6 +67,21 @@ try {
     assert.ok(content.includes('离开组织'), file + ' is missing unified copy 离开组织')
   }
   assert.match(readFileSync('src/main/index.ts', 'utf8'), /离开组织 ' \+ organization/)
+
+  // Leaving an organisation resets onboardingCompleted to false so next launch opens the mode chooser.
+  assert.equal(shouldShowOnboarding({ hasSettingsFile: false, enterpriseActive: false, joinable: true }), true, 'clean install shows onboarding')
+  assert.equal(shouldShowOnboarding({ hasSettingsFile: true, onboardingCompleted: undefined, enterpriseActive: false, joinable: true }), false, 'existing personal install skips onboarding')
+  assert.equal(shouldShowOnboarding({ hasSettingsFile: true, onboardingCompleted: true, enterpriseActive: false, joinable: true }), false, 'completed onboarding skips chooser')
+  assert.equal(shouldShowOnboarding({ hasSettingsFile: true, onboardingCompleted: false, enterpriseActive: false, joinable: true }), true, 'leaving an organisation re-opens onboarding even when settings.json exists')
+  assert.equal(shouldShowOnboarding({ hasSettingsFile: true, onboardingCompleted: false, enterpriseActive: true, joinable: false }), false, 'active enterprise mode skips onboarding')
+  assert.equal(shouldShowOnboarding({ hasSettingsFile: true, onboardingCompleted: false, enterpriseActive: false, joinable: false }), false, 'non-joinable enrolled machine skips onboarding')
+  assert.equal(shouldShowOnboarding({ hasSettingsFile: true, onboardingCompleted: false, enterpriseActive: false, joinable: true, skipOnboarding: true }), false, 'dev skip flag overrides onboarding')
+  rmSync(file, { recursive: true, force: true })
+  store.patchSettings({ onboardingCompleted: false })
+  assert.equal(store.loadSettings().onboardingCompleted, false, 'onboardingCompleted: false persists in settings.json')
+  store.patchSettings({ onboardingCompleted: true })
+  assert.equal(store.loadSettings().onboardingCompleted, true, 'onboardingCompleted: true persists in settings.json')
+  assert.match(readFileSync('src/main/index.ts', 'utf8'), /if \(leaving\) patchSettings\(\{ onboardingCompleted: false \}\)/)
 
   // FIX-034: managed discover notice is wired into settings observer.
   const noticeSource = readFileSync('src/main/preload/managed-discover-notice.ts', 'utf8')

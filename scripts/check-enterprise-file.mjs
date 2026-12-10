@@ -108,13 +108,13 @@ try {
   await page.waitForFunction(() => document.querySelector('#root')?.children.length > 0, null, { timeout: 90_000 })
     .catch(error => { throw new Error(String(error) + '\n' + log) })
 
-  const patch = readFileSync(join(enterpriseHome, 'profiles', 'web', 'cordis.patch.yml'), 'utf8')
-  assert.match(patch, /dsh-desktop-pro managed/, 'the managed block is in the enterprise profile')
+  const homePatch = readFileSync(join(enterpriseHome, 'cordis.patch.yml'), 'utf8')
+  assert.match(homePatch, /dsh-desktop-pro managed/, 'the managed block is in the enterprise home patch')
   if (!noModels) {
-    assert.match(readFileSync(join(enterpriseHome, 'cordis.patch.yml'), 'utf8'), /apiKeyEnv: DSH_ORG_GATEWAY_KEY/)
+    assert.match(homePatch, /apiKeyEnv: DSH_ORG_GATEWAY_KEY/)
     assert.match(readFileSync(join(enterpriseHome, '.credentials.yaml'), 'utf8'), /DSH_ORG_GATEWAY_KEY: sk-acme-file-mode/)
   }
-  assert.match(patch, /policy-plugin\.mjs/)
+  assert.match(homePatch, /policy-plugin\.mjs/)
   assert.ok(existsSync(join(enterpriseHome, 'skills', 'acme-invoice', 'SKILL.md')))
   assert.equal(existsSync(join(home, '.dsh')), false, 'the personal ~/.dsh is never touched')
   assert.match(log, /managed profile: revision 7 applied/)

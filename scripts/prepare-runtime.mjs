@@ -112,7 +112,7 @@ const pluginManager = join(runtimeModules, '@deepseek-ai', 'dsh-plugin-manager',
 await access(join(pluginManager, 'types', 'desktop-plugin-policy.js'))
 for (const entry of [join(pluginManager, 'index.js'), join(pluginManager, 'types', 'index.js')]) {
   const source = await readFile(entry, 'utf8')
-  if (!source.includes('const policy = desktopPluginPolicy();') || !source.includes('assertDesktopPluginChange(known,')) {
+  if (!source.includes('const policy = desktopPluginPolicy();') || !source.includes('assertDesktopPluginChange(known,') || !source.includes('desktopProtectedRowIds(')) {
     throw new Error('bundled plugin manager is missing the enterprise policy hooks: ' + relative(APP_DIR, entry))
   }
 }

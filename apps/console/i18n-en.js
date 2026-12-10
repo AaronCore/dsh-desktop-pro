@@ -2939,4 +2939,10 @@ export const EN = {
   '输入类型': 'Input modalities',
   '推理等级': 'Reasoning efforts',
   '支持推理（向客户端下发推理等级选项）': 'Enable reasoning (sync selectable reasoning efforts to clients)',
+  '该插件仍被场景包设为必装，请先从相关场景包移除，或确认同步移除后下架': 'This plugin is still required by one or more profiles. Remove it from those profiles first, or confirm removing it from them as part of withdrawal.',
+  '下架「{name}」并取消必装？': 'Withdraw "{name}" and remove from required plugins?',
+  '该插件当前在以下场景包中设为必装：{profiles}。下架后将自动从这些场景包移除必装并删除托管安装包，在线员工客户端会在下次同步时自动卸载该插件。': 'This plugin is currently required by: {profiles}. Withdrawing it will remove it from those profiles, delete the hosted package, and uninstall it from online employee devices on next sync.',
+  '该插件当前在以下场景包中设为必装：{profiles}。下架后将自动从这些场景包移除必装，在线员工客户端会在下次同步时自动卸载该插件。': 'This plugin is currently required by: {profiles}. Withdrawing it will remove it from those profiles and uninstall it from online employee devices on next sync.',
+  '下架并同步卸载': 'Withdraw & uninstall',
+  '已下架并从 {n} 个场景包移除必装，员工客户端将同步卸载': 'Withdrawn and removed from {n} profiles; employee devices will uninstall on next sync',
 }

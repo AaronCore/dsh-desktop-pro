@@ -41,7 +41,7 @@ import { createWindowTheme } from './window-theme.ts'
 import { createRuntimeEnvironment } from './runtime-environment.ts'
 import { installEmergencyRuntimeDisposal } from './runtime-process.ts'
 
-import { createClientSettingsStore,type ClientSettings } from './client-settings.ts'
+import { createClientSettingsStore, shouldShowOnboarding, type ClientSettings } from './client-settings.ts'
 import { validateDeepSeekApiKey } from './deepseek-key-check.ts'
 import { createConnectionController } from './connection-controller.ts'
 import { appOrigin, normalizeServerUrl, originIsLoopback, usesConfiguredServer } from './connection-policy.ts'
@@ -155,18 +155,21 @@ function secretCodec(): SecretCodec {
   }
 }
 
-/** `dsh <args>` with the runtime that serves this home, the way a person's own `dsh plugin` runs. */
-function runProfilePluginCommand(args: string[]): Promise<{ ok: boolean; output: string }> {
-  const command = webUi?.lastCommand ?? runtimeEnvironment.resolveBundledDsh()
+/** `dsh <args>` against the enterprise DSH home (never personal ~/.dsh even when leaving from personal mode). */
+function runProfilePluginCommand(args: string[], target?: { dshHome?: string }): Promise<{ ok: boolean; output: string }> {
+  const home = target?.dshHome ?? enterprise.dshHome()
+  const command = enterprise.active()
+    ? (webUi?.lastCommand ?? runtimeEnvironment.resolveBundledDsh())
+    : runtimeEnvironment.resolveBundledDsh()
   if (command === undefined) return Promise.resolve({ ok: false, output: 'no runtime command is available' })
   return new Promise((resolve) => {
     const pnpm = bundledPnpmEntry()
     const detached = process.platform !== 'win32'
     const child = spawn(command.command, [...command.args, ...args], {
-      cwd: childHome(),
+      cwd: home,
       env: {
         ...process.env,
-        DSH_HOME: childHome(),
+        DSH_HOME: home,
         PATH: childPath(),
         ...command.entry !== undefined && { DSH_DESKTOP_RUNTIME_ENTRY: command.entry },
         ...pnpm !== undefined && { [PNPM_ENTRY_VARIABLE]: pnpm },
@@ -1812,7 +1815,10 @@ function requestDshDataModeSave(value: unknown): { saved: boolean; dshDataMode: 
 function requestServerUrlSave(serverUrl: unknown, remoteCaller: boolean): Promise<{ saved: boolean; mode?: "smart" | "connect"; error?: string; }> {
   if (enterprise.active()) return Promise.resolve({ saved: false, error: managedRefusal() })
   return settingsCommands.requestServerUrlSave(serverUrl, remoteCaller).then(result => {
-    if (result.saved) onboardingPending = false
+    if (result.saved) {
+      onboardingPending = false
+      patchSettings({ onboardingCompleted: true })
+    }
     return result
   })
 }
@@ -1820,7 +1826,10 @@ function requestServerUrlSave(serverUrl: unknown, remoteCaller: boolean): Promis
 function switchConnectionMode(): Promise<{ switched: boolean; mode?: "smart" | "connect"; error?: string; }> {
   if (enterprise.active()) return Promise.resolve({ switched: false, error: managedRefusal() })
   return settingsCommands.switchConnectionMode().then(result => {
-    if (result.switched) onboardingPending = false
+    if (result.switched) {
+      onboardingPending = false
+      patchSettings({ onboardingCompleted: true })
+    }
     return result
   })
 }
@@ -2009,10 +2018,13 @@ function boot(): void {
     onExit: connection.onExit,
   })
 
-  onboardingPending = !devFlag('DSH_DESKTOP_SKIP_ONBOARDING')
-    && !hasSettingsFile()
-    && !enterprise.active()
-    && enterprise.status().joinable === true
+  onboardingPending = shouldShowOnboarding({
+    hasSettingsFile: hasSettingsFile(),
+    onboardingCompleted: settings.onboardingCompleted,
+    enterpriseActive: enterprise.active(),
+    joinable: enterprise.status().joinable === true,
+    skipOnboarding: devFlag('DSH_DESKTOP_SKIP_ONBOARDING'),
+  })
   if (onboardingPending) {
     if (mainWindowRequested) showOnboardingSurface()
     return
@@ -2205,6 +2217,8 @@ async function joinOrganisation(value: unknown): Promise<{ saved: boolean; error
     return answer === 1
   })
   if (!result.ok) return { saved: false, ...result.error !== undefined && { error: result.error } }
+  onboardingPending = false
+  patchSettings({ onboardingCompleted: true })
   restartApp()
   return { saved: true }
 }
@@ -2294,8 +2308,8 @@ async function signOutOfOrganisation(): Promise<void> {
     cancelId: 0,
     message: chinese ? '离开组织 ' + organization + '？' : 'Leave ' + organization + '?',
     detail: chinese
-      ? '会退出企业账号，移除组织下发的模型凭据、插件配置和 Skill，并重启客户端回到个人使用。组织的会话记录保留在这台电脑上；以后可以在桌面设置里重新加入。'
-      : 'This signs you out, removes the organisation\'s model credentials, plugin settings and skills, and restarts the client for personal use. The organisation\'s sessions stay on this computer; you can join again from Desktop settings.',
+      ? '会退出企业账号，移除组织下发的模型凭据、插件配置和 Skill，并重启客户端回到启动引导页，可重新选择个人使用或加入其他组织。组织的会话记录保留在这台电脑上。'
+      : 'This signs you out, removes the organisation\'s model credentials, plugin settings and skills, and restarts to the start guide so you can choose personal use or join an organisation. The organisation\'s sessions stay on this computer.',
   } : {
     type: 'warning',
     title: 'DSH Desktop Pro',
@@ -2307,6 +2321,7 @@ async function signOutOfOrganisation(): Promise<void> {
   }, chinese, { icon: WINDOW_ICON_PNG, backgroundColor: windowBackgroundColor() })
   if (answer !== 1) return
   await enterprise.signOut()
+  if (leaving) patchSettings({ onboardingCompleted: false })
   restartApp()
 }
 

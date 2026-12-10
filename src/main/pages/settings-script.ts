@@ -127,7 +127,7 @@ export function renderSettingsPageScript(chinese: boolean): string {
     + 'const out=$("ent-sign-out");const outRow=out.closest(".action-row");'
     + 'out.textContent=e&&e.joined?' + t('离开组织', 'Leave organisation') + ':' + t('退出企业账号', 'Sign out') + ';'
     + 'outRow.querySelector(".row-label").textContent=e&&e.joined?' + t('离开组织', 'Leave organisation') + ':' + t('退出登录', 'Sign out') + ';'
-    + 'outRow.querySelector(".row-help").textContent=offer&&e.joined?' + t('移除已保存的组织关联，仅保留个人使用。', 'Remove the saved organisation link and stay in personal mode.') + ':e&&e.joined?' + t('退出企业账号并回到个人使用，组织的对话记录保留在这台电脑上。', 'Sign out and return to personal use. The organisation\'s conversations stay on this computer.') + ':' + t('清除组织下发的配置，保留对话记录', 'Clear managed configuration while keeping conversations') + ';'
+    + 'outRow.querySelector(".row-help").textContent=offer&&e.joined?' + t('移除已保存的组织关联，并重启回到启动引导页。', 'Remove the saved organisation link and restart to the start guide.') + ':e&&e.joined?' + t('退出企业账号并回到启动引导页，可重新选择个人使用或加入其他组织；组织的对话记录保留在这台电脑上。', 'Sign out and return to the start guide to choose personal use or join another organisation. The organisation\'s conversations stay on this computer.') + ':' + t('清除组织下发的配置，保留对话记录', 'Clear managed configuration while keeping conversations') + ';'
     + '$("nav-skills").hidden=!(managed&&e.mode==="server"&&!!e.user);if($("nav-skills").hidden&&currentPane==="skills")showPane("connection");'
     + '$("nav-mcp").hidden=!(managed&&e.mode==="server"&&!!e.user);if($("nav-mcp").hidden&&currentPane==="mcp")showPane("connection");'
     + 'if(managed&&e.mode==="server"&&!!e.user){if(!quotasLoaded){quotasLoaded=true;void loadQuotas()}}else{$("ent-quotas-wrap").hidden=true}'

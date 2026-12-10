@@ -1844,11 +1844,71 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.delete('/admin/api/market/plugins/:name', async (ctx) => {
     const me = await admin(ctx)
     const name = ctx.params['name'] ?? ''
-    const previous = await market.plugin(name)
-    await market.remove(name)
-    await store.bumpRevision()
-    await store.audit({ actorType: 'admin', actorId: me.id, action: previous?.status === 'blocked' ? 'market.plugin.unblocked' : 'market.plugin.removed', target: name })
-    sendJson(ctx.res, 200, { ok: true })
+    const cascade = ctx.url.searchParams.get('cascade') === '1'
+    const outcome = await retryTransaction(db, async (tx) => {
+      const previous = await tx.get<{ status: string }>(
+        'SELECT status FROM market_plugins WHERE tenant_id = $1 AND name = $2',
+        [store.tenantId, name],
+      )
+      if (previous === undefined) throw new HttpError(404, 'plugin_not_found')
+      const updated: Array<{ id: string; name: string; version: number }> = []
+      const now = Date.now()
+      const note = 'removed market plugin ' + name
+      if (previous.status === 'approved') {
+        const activeProfiles = await tx.all<{ id: string; name: string; current_version: number; spec: string }>(
+          'SELECT p.id, p.name, p.current_version, v.spec FROM profiles p JOIN profile_versions v ON v.tenant_id = p.tenant_id AND v.profile_id = p.id AND v.version = p.current_version WHERE p.tenant_id = $1 AND p.archived_at IS NULL ORDER BY p.name',
+          [store.tenantId],
+        )
+        const affected = activeProfiles
+          .map(row => ({ ...row, parsed: JSON.parse(row.spec) as ProfileSpec }))
+          .filter(row => (row.parsed.plugins?.required ?? []).some(req => req.name === name))
+        if (affected.length > 0 && !cascade) {
+          throw new HttpError(409, 'plugin_in_use', 'plugin is still required by profiles', {
+            profiles: affected.map(profile => ({ id: profile.id, name: profile.name })),
+          })
+        }
+        for (const profile of affected) {
+          const remaining = (profile.parsed.plugins?.required ?? []).filter(req => req.name !== name)
+          const nextPlugins = { ...profile.parsed.plugins }
+          if (remaining.length > 0) nextPlugins.required = remaining
+          else delete nextPlugins.required
+          const nextSpec: ProfileSpec = { ...profile.parsed }
+          if (Object.keys(nextPlugins).length > 0) nextSpec.plugins = nextPlugins
+          else delete nextSpec.plugins
+          const nextVersion = profile.current_version + 1
+          const changed = await tx.run(
+            'UPDATE profiles SET current_version = $1, updated_at = $2 WHERE tenant_id = $3 AND id = $4 AND current_version = $5',
+            [nextVersion, now, store.tenantId, profile.id, profile.current_version],
+          )
+          if (changed !== 1) throw new HttpError(409, 'profile_conflict', 'profile was modified by another administrator')
+          await tx.run(
+            'INSERT INTO profile_versions (tenant_id, profile_id, version, spec, note, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+            [store.tenantId, profile.id, nextVersion, JSON.stringify(nextSpec), note, me.id, now],
+          )
+          updated.push({ id: profile.id, name: profile.name, version: nextVersion })
+        }
+      }
+      const removed = await tx.run('DELETE FROM market_plugins WHERE tenant_id = $1 AND name = $2', [store.tenantId, name])
+      if (removed === 0) throw new HttpError(404, 'plugin_not_found')
+      await tx.run('DELETE FROM market_package_blobs WHERE tenant_id = $1 AND name = $2', [store.tenantId, name])
+      await tx.run('DELETE FROM market_packages WHERE tenant_id = $1 AND name = $2', [store.tenantId, name])
+      await store.bumpRevision(tx)
+      for (const profile of updated) {
+        await appendAuditInTransaction(tx, store.tenantId, {
+          actorType: 'admin', actorId: me.id, action: 'profile.updated', target: profile.id,
+          detail: { version: profile.version, note },
+        })
+      }
+      await appendAuditInTransaction(tx, store.tenantId, {
+        actorType: 'admin',
+        actorId: me.id,
+        action: previous.status === 'blocked' ? 'market.plugin.unblocked' : 'market.plugin.removed',
+        target: name,
+        ...updated.length > 0 && { detail: { cascadedProfiles: updated.map(profile => profile.id) } },
+      })
+      return { updated }
+    })
+    sendJson(ctx.res, 200, cascade ? { ok: true, removedFromProfiles: outcome.updated } : { ok: true })
   })
 
   let skillsListCache: { revision: number; list: Promise<LibrarySkill[]> } | undefined

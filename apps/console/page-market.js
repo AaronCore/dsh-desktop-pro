@@ -64,10 +64,33 @@ export async function render(ctx, section = 'approved') {
     toast(plugin.featured ? t('已取消推荐') : t('已设为推荐'))
     ctx.refresh()
   })
+  const confirmCascadeRemove = (label, isHosted, referencing) => {
+    const names = referencing.map(profile => profile.name).join('、')
+    return confirmAction({
+      title: tf('下架「{name}」并取消必装？', { name: label }),
+      text: isHosted
+        ? tf('该插件当前在以下场景包中设为必装：{profiles}。下架后将自动从这些场景包移除必装并删除托管安装包，在线员工客户端会在下次同步时自动卸载该插件。', { profiles: names })
+        : tf('该插件当前在以下场景包中设为必装：{profiles}。下架后将自动从这些场景包移除必装，在线员工客户端会在下次同步时自动卸载该插件。', { profiles: names }),
+      confirmLabel: t('下架并同步卸载'),
+    })
+  }
   const remove = async (plugin, node) => {
     const unblock = plugin.status === 'blocked'
     const isHosted = plugin.version?.source?.type === 'hosted'
     const label = loc(plugin.title) || plugin.name
+    const referencing = unblock ? [] : (requiredBy.get(plugin.name) ?? [])
+    if (referencing.length > 0) {
+      if (!await confirmCascadeRemove(label, isHosted, referencing)) return
+      await busy(node, async () => {
+        const result = await api('DELETE', '/admin/api/market/plugins/' + encodeURIComponent(plugin.name) + '?cascade=1')
+        const count = Array.isArray(result?.removedFromProfiles) ? result.removedFromProfiles.length : 0
+        toast(count > 0
+          ? tf('已下架并从 {n} 个场景包移除必装，员工客户端将同步卸载', { n: count })
+          : t('已下架，已安装员工不受影响'))
+        ctx.refresh()
+      })
+      return
+    }
     if (!await confirmAction({
       title: unblock ? tf('解除禁用「{name}」？', { name: label }) : tf('下架「{name}」？', { name: label }),
       text: unblock
@@ -77,11 +100,30 @@ export async function render(ctx, section = 'approved') {
           : t('下架后将不再显示在员工发现页，已安装的员工不受影响。如需强制卸载，请使用「禁用插件」'),
       confirmLabel: unblock ? t('解除禁用') : t('下架'),
     })) return
+    let retryProfiles = null
     await busy(node, async () => {
-      await api('DELETE', '/admin/api/market/plugins/' + encodeURIComponent(plugin.name))
-      toast(unblock ? t('已解除禁用') : t('已下架，已安装员工不受影响'))
-      ctx.refresh()
+      try {
+        await api('DELETE', '/admin/api/market/plugins/' + encodeURIComponent(plugin.name))
+        toast(unblock ? t('已解除禁用') : t('已下架，已安装员工不受影响'))
+        ctx.refresh()
+      } catch (error) {
+        if (!unblock && error?.code === 'plugin_in_use' && Array.isArray(error.profiles) && error.profiles.length > 0) {
+          retryProfiles = error.profiles
+          return
+        }
+        throw error
+      }
     })
+    if (retryProfiles !== null && await confirmCascadeRemove(label, isHosted, retryProfiles)) {
+      await busy(node, async () => {
+        const result = await api('DELETE', '/admin/api/market/plugins/' + encodeURIComponent(plugin.name) + '?cascade=1')
+        const count = Array.isArray(result?.removedFromProfiles) ? result.removedFromProfiles.length : 0
+        toast(count > 0
+          ? tf('已下架并从 {n} 个场景包移除必装，员工客户端将同步卸载', { n: count })
+          : t('已下架，已安装员工不受影响'))
+        ctx.refresh()
+      })
+    }
   }
   const changeVersion = (plugin) => {
     if (plugin.version?.source?.type === 'hosted') return uploadPackageDialog(ctx, market, plugin)

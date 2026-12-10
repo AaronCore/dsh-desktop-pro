@@ -5,12 +5,13 @@ interface PluginPolicySnapshot {
   available: boolean
   blocked: ReadonlySet<string>
   required: ReadonlySet<string>
+  hasManagedMcps: boolean
 }
 
 /** Keep the last valid policy for display, but require a readable policy for changes. */
 export function createPluginPolicyReader(statePath: string): () => PluginPolicySnapshot {
   let fingerprint: string | undefined
-  let snapshot: PluginPolicySnapshot = { available: false, blocked: new Set(), required: new Set() }
+  let snapshot: PluginPolicySnapshot = { available: false, blocked: new Set(), required: new Set(), hasManagedMcps: false }
   return () => {
     try {
       const { ino, mtimeNs, size } = statSync(statePath, { bigint: true })
@@ -23,6 +24,7 @@ export function createPluginPolicyReader(statePath: string): () => PluginPolicyS
           available: true,
           blocked: new Set(state.value.plugins?.blocked),
           required: new Set(state.value.plugins?.required?.map(plugin => plugin.name)),
+          hasManagedMcps: (state.value.mcp?.length ?? 0) > 0,
         }
         fingerprint = current
         return snapshot

@@ -57,6 +57,19 @@ export interface ClientSettings {
   onboardingCompleted?: boolean
 }
 
+/** Decide whether launch should pause on the personal / organisation mode chooser. */
+export function shouldShowOnboarding(options: {
+  hasSettingsFile: boolean
+  onboardingCompleted?: boolean
+  enterpriseActive: boolean
+  joinable: boolean
+  skipOnboarding?: boolean
+}): boolean {
+  if (options.skipOnboarding === true) return false
+  if (options.enterpriseActive || !options.joinable) return false
+  return !options.hasSettingsFile || options.onboardingCompleted === false
+}
+
 export function createClientSettingsStore(home: string) {
   const clientHome = (): string => home
   /** The client's own settings document (connection configuration). */

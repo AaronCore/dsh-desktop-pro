@@ -22,7 +22,7 @@ import { ENROLLMENT_SCHEMA, keyFingerprint, normalizeKeyFingerprint, usableOffli
 import type { ClientSettings } from '../client-settings.ts'
 import { MANAGED_STATE_VARIABLE, type ManagedBootRequest } from './managed-boot.ts'
 import { ENROLLMENT_FILE, loadManagedSource, type ManagedSource } from './managed-source.ts'
-import { planPluginSync, pluginRegistries, redactMarketTokens, runPluginSync, type PluginCommandRunner } from './plugin-sync.ts'
+import { planPluginSync, pluginRegistries, redactMarketTokens, removeManagedPlugins, syncManagedPlugins, type PluginCommandRunner } from './plugin-sync.ts'
 import { WEB_PROFILE } from '../web-profile.ts'
 import { applyDesiredState, DENIAL_LOG_FILE, removeManagedConfiguration } from './reconcile.ts'
 import { discoverServer, ServerSession, SessionError, type SecretCodec } from './server-session.ts'
@@ -361,6 +361,12 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   /** Remove everything this organisation put on the machine. */
   async function wipe(reason: string, notice?: RetiredNotice): Promise<void> {
     options.log('[enterprise] removing managed configuration: ' + reason)
+    const cached = readCache()
+    const pluginProblems = await removeManagedPlugins(dshHome(), options.runPluginCommand, {
+      chinese: options.chinese,
+      registries: cached === undefined ? [] : pluginRegistries(cached.state),
+    }).catch((error: unknown) => [errorDetail(error)])
+    for (const problem of pluginProblems) options.log('[enterprise] ' + problem)
     removeManagedConfiguration({ dshHome: dshHome() })
     rmSync(statePath, { force: true })
     if (notice !== undefined) writeRetiredNotice(notice.reason, notice.kind)
@@ -477,7 +483,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   async function applyLive(state: DesiredState): Promise<'applied' | 'partial'> {
     const policyPluginPath = options.policyPluginPath()
     const result = applyDesiredState(state, { dshHome: dshHome(), ...policyPluginPath !== undefined && { policyPluginPath }, chinese: options.chinese })
-    const pluginProblems = await runPluginSync(planPluginSync(state, dshHome()), options.runPluginCommand, {
+    const pluginProblems = await syncManagedPlugins(state, dshHome(), options.runPluginCommand, {
       chinese: options.chinese,
       registries: pluginRegistries(state),
     })
@@ -547,8 +553,10 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     if (cached === undefined || !existsSync(join(dshHome(), 'profiles', WEB_PROFILE, 'package.json'))) return
     const plan = planPluginSync(cached.state, dshHome())
     if (plan.install.length === 0 && plan.remove.length === 0) return
-    onProgress(zh('正在安装组织要求的插件…', 'Installing plugins your organisation requires…'))
-    const pluginProblems = await runPluginSync(plan, options.runPluginCommand, {
+    onProgress(plan.install.length > 0
+      ? zh('正在安装组织要求的插件…', 'Installing plugins your organisation requires…')
+      : zh('正在同步组织插件…', 'Syncing plugins for your organisation…'))
+    const pluginProblems = await syncManagedPlugins(cached.state, dshHome(), options.runPluginCommand, {
       chinese: options.chinese,
       registries: pluginRegistries(cached.state),
     })
