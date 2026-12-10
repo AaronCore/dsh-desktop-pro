@@ -48,11 +48,20 @@ try {
   const labels = language === 'en'
     ? { settings: 'Desktop Settings', connection: 'Connection & Data', installed: 'Installed', npx: 'npx cache', undo: 'Undo changes', updates: 'Client Updates', updateHeading: 'Desktop Client Updates' }
     : { settings: '桌面设置', connection: '连接与环境', installed: '本机已安装', npx: 'npx 缓存', undo: '撤销更改', updates: '客户端更新', updateHeading: '桌面客户端更新' }
-  await settleFirstRunDialogs(page)
   const workbench = page.getByRole('button', { name: labels.settings, exact: true })
-  await workbench.click()
   const connection = page.getByRole('tab', { name: labels.connection, exact: true })
-  await connection.click()
+  for (let attempt = 1; ; attempt += 1) {
+    await settleFirstRunDialogs(page)
+    try {
+      if (!await connection.isVisible().catch(() => false)) {
+        await workbench.click({ timeout: 5_000 })
+      }
+      await connection.click({ timeout: 5_000 })
+      break
+    } catch (error) {
+      if (attempt >= 3) throw error
+    }
+  }
   await page.waitForFunction(async () => (await window.desktop.connection.getStatus()).workbenchMounted === true)
   const status = await page.evaluate(() => window.desktop.connection.getStatus())
   assert.equal(status.runtimeSource, 'bundled')

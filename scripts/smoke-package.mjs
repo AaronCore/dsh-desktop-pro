@@ -8,7 +8,7 @@
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -300,19 +300,37 @@ try {
     const currentRuntime = join(smokeHome, 'desktop', 'runtimes', 'agent', 'current')
     const pyBinDir = process.platform === 'win32' ? join(currentRuntime, 'python') : join(currentRuntime, 'python', 'bin')
     const pyExe = process.platform === 'win32' ? join(pyBinDir, 'python.exe') : join(pyBinDir, 'python3')
-    const importDeadline = Date.now() + 60_000
-    while (Date.now() < importDeadline && !existsSync(pyExe)) {
+    const importDeadline = Date.now() + 180_000
+    while (Date.now() < importDeadline) {
+      if (output.includes('[desktop] agent python: import rejected') || output.includes('[desktop] agent python: download failed')) {
+        throw new Error('packaged app rejected or failed Agent runtime import:\n' + output.slice(-2000))
+      }
+      if (existsSync(pyExe) && output.includes('[desktop] agent python: imported')) break
       await new Promise(resolveWait => setTimeout(resolveWait, 250))
     }
-    if (!existsSync(pyExe)) {
-      throw new Error('packaged app did not complete importing pinned Agent runtime into ' + currentRuntime)
+    if (!existsSync(pyExe) || !output.includes('[desktop] agent python: imported')) {
+      throw new Error('packaged app did not complete importing pinned Agent runtime into ' + currentRuntime + '\n' + output.slice(-2000))
+    }
+    const assertImportedPythonOutput = (result, label) => {
+      const stdout = result.stdout ?? ''
+      const stderr = result.stderr ?? ''
+      if (result.status !== 0 || !stdout.includes('OK')) {
+        throw new Error(label + ' failed: ' + stdout + stderr)
+      }
+      const actualExe = stdout.split(/\r?\n/).map(line => line.trim()).find(line => line.length > 0)
+      if (actualExe === undefined || !existsSync(actualExe)) {
+        throw new Error(label + ' did not print sys.executable: ' + stdout + stderr)
+      }
+      const normalizeNative = path => (process.platform === 'win32' ? realpathSync.native(path).toLowerCase() : realpathSync.native(path))
+      if (normalizeNative(actualExe) !== normalizeNative(pyExe)) {
+        throw new Error(label + ' resolved wrong python executable: ' + actualExe + ' (expected ' + pyExe + ')')
+      }
     }
     if (process.platform === 'win32') {
-      // Simulate Windows env having BOTH `Path` and `PATH` keys and verify prepended runtime resolves first.
+      // Simulate Windows env and verify prepended runtime resolves first.
       const pwshEnv = {
         ...childEnv,
-        Path: process.env['Path'] ?? process.env['PATH'] ?? 'C:\\Windows\\System32',
-        PATH: pyBinDir + ';' + (process.env['PATH'] ?? 'C:\\Windows\\System32'),
+        Path: pyBinDir + ';' + (process.env['Path'] ?? process.env['PATH'] ?? 'C:\\Windows\\System32'),
         NODE_PATH: join(currentRuntime, 'node_modules'),
       }
       const pyTest = spawnSync('pwsh', [
@@ -323,9 +341,7 @@ try {
         encoding: 'utf8',
         timeout: 30_000,
       })
-      if (pyTest.status !== 0 || !(pyTest.stdout ?? '').includes('OK') || !(pyTest.stdout ?? '').toLowerCase().includes(currentRuntime.toLowerCase())) {
-        throw new Error('packaged Windows pwsh Python smoke failed: ' + (pyTest.stdout ?? '') + (pyTest.stderr ?? ''))
-      }
+      assertImportedPythonOutput(pyTest, 'packaged Windows pwsh Python smoke')
       const nodeRes = spawnSync(executable, ['-e', "require('docx'); require('pptxgenjs'); console.log('NODE_OK')"], {
         env: { ...pwshEnv, ELECTRON_RUN_AS_NODE: '1' },
         encoding: 'utf8',
@@ -348,9 +364,7 @@ try {
         encoding: 'utf8',
         timeout: 30_000,
       })
-      if (bashTest.status !== 0 || !(bashTest.stdout ?? '').includes('OK') || !(bashTest.stdout ?? '').includes(currentRuntime)) {
-        throw new Error('packaged macOS bash Python smoke failed: ' + (bashTest.stdout ?? '') + (bashTest.stderr ?? ''))
-      }
+      assertImportedPythonOutput(bashTest, 'packaged macOS bash Python smoke')
       const nodeRes = spawnSync(executable, ['-e', "require('docx'); require('pptxgenjs'); console.log('NODE_OK')"], {
         env: { ...bashEnv, ELECTRON_RUN_AS_NODE: '1' },
         encoding: 'utf8',

@@ -1097,25 +1097,29 @@ export async function cleanupStaleRuntimeArtifacts(clientHome: string): Promise<
 }
 
 async function setReadOnlyTree(rootDir: string, entries: readonly AgentRuntimeManifestEntry[], platform: NodeJS.Platform): Promise<void> {
-  if (platform === 'win32') {
-    for (const entry of entries) {
-      if (entry.kind === 'file') {
-        await chmod(join(rootDir, entry.path), 0o444).catch(() => undefined)
+  const fileTargets: Array<{ path: string; mode: number }> = []
+  const dirs = new Set<string>(platform === 'win32' ? [] : [rootDir])
+  for (const entry of entries) {
+    if (platform !== 'win32') {
+      let cur = dirname(join(rootDir, entry.path))
+      while (cur.startsWith(rootDir) && cur !== rootDir) {
+        dirs.add(cur)
+        cur = dirname(cur)
       }
     }
-    return
-  }
-  const dirs = new Set<string>([rootDir])
-  for (const entry of entries) {
-    let cur = dirname(join(rootDir, entry.path))
-    while (cur.startsWith(rootDir) && cur !== rootDir) {
-      dirs.add(cur)
-      cur = dirname(cur)
-    }
     if (entry.kind === 'file') {
-      await chmod(join(rootDir, entry.path), entry.executable === true ? 0o555 : 0o444).catch(() => undefined)
+      fileTargets.push({
+        path: join(rootDir, entry.path),
+        mode: platform !== 'win32' && entry.executable === true ? 0o555 : 0o444,
+      })
     }
   }
+  const CHMOD_BATCH_SIZE = 64
+  for (let i = 0; i < fileTargets.length; i += CHMOD_BATCH_SIZE) {
+    const batch = fileTargets.slice(i, i + CHMOD_BATCH_SIZE)
+    await Promise.all(batch.map(item => chmod(item.path, item.mode).catch(() => undefined)))
+  }
+  if (platform === 'win32') return
   const sortedDirs = [...dirs].sort((a, b) => b.length - a.length)
   for (const dir of sortedDirs) {
     await chmod(dir, 0o555).catch(() => undefined)
@@ -2142,18 +2146,20 @@ export function createAgentRuntimeController(options: AgentRuntimeControllerOpti
       if (rawInstalled !== undefined && installed === undefined) {
         const checked = resolveVerifiedVersionDir(rawInstalled)
         const reason = 'invalidReason' in checked ? checked.invalidReason : 'current link verification failed'
-        integrityState = 'corrupted'
-        corruptReason = reason
         await clearCurrentLink(agentRoot())
         lastLoggedKey = ''
         if (rawInstalled.hardened === true) {
           repairing = false
+          integrityState = 'corrupted'
+          corruptReason = reason
           log(`[desktop] agent python: hardened runtime integrity check failed (${reason}), disabled without auto-repair`)
           onStatusChanged?.()
           return
         }
         corruptedRecord = rawInstalled
         repairing = true
+        integrityState = 'corrupted'
+        corruptReason = reason
         log(`[desktop] agent python: integrity check failed (${reason}), repairing`)
         onStatusChanged?.()
       } else if (installed !== undefined) {
@@ -2177,18 +2183,20 @@ export function createAgentRuntimeController(options: AgentRuntimeControllerOpti
           })
         }
         if (!result.ok) {
-          integrityState = 'corrupted'
-          corruptReason = result.reason
           await clearCurrentLink(agentRoot())
           lastLoggedKey = ''
           if (installed.hardened === true) {
             repairing = false
+            integrityState = 'corrupted'
+            corruptReason = result.reason
             log(`[desktop] agent python: hardened runtime integrity check failed (${result.reason}), disabled without auto-repair`)
             onStatusChanged?.()
             return
           }
           corruptedRecord = installed
           repairing = true
+          integrityState = 'corrupted'
+          corruptReason = result.reason
           log(`[desktop] agent python: integrity check failed (${result.reason}), repairing`)
           onStatusChanged?.()
           installed = undefined
@@ -2253,11 +2261,11 @@ export function createAgentRuntimeController(options: AgentRuntimeControllerOpti
           await renameWithRetry(tmpInstalled, installedPath)
 
           if (!treeCheck.ok) {
-            integrityState = 'corrupted'
-            corruptReason = treeCheck.reason
-            repairing = false
             await clearCurrentLink(agentRoot())
             lastLoggedKey = ''
+            repairing = false
+            integrityState = 'corrupted'
+            corruptReason = treeCheck.reason
             log(`[desktop] agent python: hardened runtime integrity check failed (${treeCheck.reason}), disabled without auto-repair`)
             onStatusChanged?.()
             return
