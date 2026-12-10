@@ -7,7 +7,7 @@
   "packages": {
     "win-x64": {
       "fileName": "dsh-agent-runtime-3.12.16-r1-win-x64.zip",
-      "sha256": "",
+      "sha256": "c253df2923fed05e74fbb84553da6d3b9c7ae459aae5b3127ceadf9f3d4c92ee",
       "pythonInterpreter": {
         "version": "3.12.16",
         "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261208/cpython-3.12.16%2B20261208-x86_64-pc-windows-msvc-install_only.tar.gz",
@@ -16,7 +16,7 @@
     },
     "mac-arm64": {
       "fileName": "dsh-agent-runtime-3.12.16-r1-mac-arm64.zip",
-      "sha256": "",
+      "sha256": "496bce5632b277568dda9d78e5bc71801946ac8d3fc5d0ec36b5547fb8dda4be",
       "pythonInterpreter": {
         "version": "3.12.16",
         "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261208/cpython-3.12.16%2B20261208-aarch64-apple-darwin-install_only.tar.gz",
