@@ -44,9 +44,12 @@
 - 带 pandas 的完整集；
 - 企业模式默认强制使用内置 Python，运行时缺失时不改用本机 Python。
 
-**不在本期**：Linux、LibreOffice / Poppler、OCR（Tesseract）、接入内网 PyPI 镜像、Windows ARM64 单独出包（先靠 x64 模拟运行，需要实测一次）、macOS x64（Intel 芯片）运行时。
+**不在本期**：macOS x64（Intel 芯片）和 Linux 的运行时、LibreOffice / Poppler、OCR（Tesseract）、接入内网 PyPI 镜像。
 
-客户端仍然发布 macOS x64 和 Linux 安装包，但它们不带运行时。处理方式见 3.3。
+客户端仍然发布 macOS x64 和 Linux 安装包（deb、AppImage），但它们不带运行时，Agent 使用本机 Python。处理方式见 3.3。暂不做的原因：
+
+- **macOS x64**：需求和 Apple 芯片的 Mac 一样，但上游已经开始停止支持。`cryptography`（`pdfplumber` 的间接依赖，内含 OpenSSL）从 49 版起只发布 arm64 的 macOS 包，最后一个支持 Intel Mac 的版本是 48.0.1。做这个平台就要把它锁在旧版本，以后出了漏洞没法升级。有客户明确要求时再评估。
+- **Linux**：系统一般自带 Python 3（Ubuntu 24.04 是 3.12），不存在找不到 Python 的问题，缺的是办公库。依赖包在 Linux x64 上都齐全，以后要做只需要在 CI 里加一个构建。目前没有内网 Linux 用户的需求。
 
 ## 决定
 
@@ -547,4 +550,3 @@ zip 里自带的逐文件哈希只能发现文件损坏：造一个恶意 zip，
 - **5.8 列出的现有问题**：各自开 issue 跟进。
 - **解压库**：仓库里目前没有 zip 依赖，实现第 3 期时选定，要求维护活跃、能流式解压、发布时间超过 7 天。
 - **控制台托管运行时包**：服务端模式下由控制台直接提供下载，B 就不用另外搭 HTTP 服务。下一期评估。
-- **Windows ARM64**：本期不单独出包，靠 x64 模拟运行，需要实测一次。
