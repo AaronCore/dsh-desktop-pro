@@ -137,7 +137,10 @@ async function prepareInterpreter(stageDir) {
       // python-build-standalone install_only tarball extracts into `python/`
       const extractTmp = join(stageDir, '.interp-tmp')
       await mkdir(extractTmp, { recursive: true })
-      runChecked('tar', ['-xzf', archivePath, '-C', extractTmp])
+      const tarBin = process.platform === 'win32'
+        ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+        : 'tar'
+      runChecked(tarBin, ['-xzf', archivePath, '-C', extractTmp])
       const extractedPy = join(extractTmp, 'python')
       if (!existsSync(extractedPy)) throw new Error('python-build-standalone archive missing python/ root')
       await rm(pyDir, { recursive: true, force: true })

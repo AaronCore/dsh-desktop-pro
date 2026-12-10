@@ -478,6 +478,7 @@ try {
     const migDb = await openDb('sqlite:' + join(work, 'mig17.sqlite'))
     try {
       await migDb.run('CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, applied_at BIGINT NOT NULL)')
+      await migDb.run('CREATE TABLE IF NOT EXISTS devices (tenant_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (tenant_id, id))')
       await migDb.run(`CREATE TABLE IF NOT EXISTS catalog_models (
         tenant_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, upstream_id TEXT NOT NULL, upstream_model TEXT NOT NULL,
         input_price BIGINT, output_price BIGINT, cache_read_price BIGINT, context_window BIGINT, tags TEXT NOT NULL,
