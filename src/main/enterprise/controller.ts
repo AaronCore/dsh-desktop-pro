@@ -242,6 +242,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   let stopped = false
   let lastReportedAgentRuntimeJson = ''
   let reportingAgentRuntime = false
+  let pendingAgentRuntimeReport = false
 
   function scheduleOfflineRetry(): void {
     if (stopped || offlineReason === undefined || pollTick === undefined || offlineRetryTimer !== undefined) return
@@ -507,10 +508,18 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     if (agentRuntime === undefined) return
     if (agentRuntime.pythonKind === 'installing' || agentRuntime.integrity === 'checking') return
     const json = JSON.stringify(agentRuntime)
-    if (json === lastReportedAgentRuntimeJson || reportingAgentRuntime) return
+    if (json === lastReportedAgentRuntimeJson) return
+    if (reportingAgentRuntime) {
+      pendingAgentRuntimeReport = true
+      return
+    }
     reportingAgentRuntime = true
     void report(cached.state, problems.length === 0 ? 'applied' : 'partial').finally(() => {
       reportingAgentRuntime = false
+      if (pendingAgentRuntimeReport) {
+        pendingAgentRuntimeReport = false
+        reportAgentRuntimeChange()
+      }
     })
   }
 

@@ -73,6 +73,7 @@ export interface ZipEntry {
 
 export interface ZipArchive {
   readonly entries: readonly ZipEntry[]
+  hashArchive(): Promise<string>
   readEntryBuffer(entry: ZipEntry, maxBytes: number): Promise<Buffer>
   extractEntryToFile(entry: ZipEntry, destPath: string, maxBytes: number): Promise<{ size: number; sha256: string }>
   close(): Promise<void>
@@ -167,10 +168,18 @@ async function locateCentralDirectory(handle: FileHandle, fileSize: number): Pro
   if (eocdAbsPos >= 20) {
     const locatorBuf = await readExact(handle, 20, eocdAbsPos - 20)
     if (locatorBuf.readUInt32LE(0) === ZIP64_EOCD_LOCATOR_SIG) {
+      const locatorDisk = locatorBuf.readUInt32LE(4)
+      const totalDisks = locatorBuf.readUInt32LE(16)
+      if (locatorDisk !== 0 || totalDisks > 1) {
+        throw new Error('multi-disk ZIP64 archives are not supported')
+      }
       const zip64Offset = readUInt64LE(locatorBuf, 8)
       if (zip64Offset + 56 > fileSize) throw new Error('corrupt ZIP64 EOCD offset')
       const zip64Eocd = await readExact(handle, 56, zip64Offset)
       if (zip64Eocd.readUInt32LE(0) !== ZIP64_EOCD_SIG) throw new Error('invalid ZIP64 EOCD signature')
+      if (zip64Eocd.readUInt32LE(16) !== 0 || zip64Eocd.readUInt32LE(20) !== 0) {
+        throw new Error('multi-disk ZIP64 EOCD is not supported')
+      }
       entryCount = readUInt64LE(zip64Eocd, 32)
       cdSize = readUInt64LE(zip64Eocd, 40)
       cdOffset = readUInt64LE(zip64Eocd, 48)
@@ -256,6 +265,9 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
       pos += 46 + nameLen + extraLen + commentLen
 
       const { uncompressedSize, compressedSize, localHeaderOffset } = parseZip64Extra(extraBuf, uncomp32, comp32, offset32)
+      if (method === 0 && compressedSize !== uncompressedSize) {
+        throw new Error(`stored ZIP entry size mismatch for ${name}`)
+      }
       if (seenNames.has(name)) {
         throw new Error(`duplicate ZIP entry: ${name}`)
       }
@@ -293,6 +305,23 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
       if (closed) throw new Error('ZIP archive is already closed')
     }
 
+    async function hashArchive(): Promise<string> {
+      ensureOpen()
+      const hash = createHash('sha256')
+      let posOffset = 0
+      let remaining = fileSize
+      while (remaining > 0) {
+        const toRead = Math.min(STREAM_CHUNK_BYTES, remaining)
+        const chunkBuf = Buffer.allocUnsafe(toRead)
+        const { bytesRead } = await handle.read(chunkBuf, 0, toRead, posOffset)
+        if (bytesRead === 0) throw new Error('unexpected EOF while hashing ZIP archive')
+        posOffset += bytesRead
+        remaining -= bytesRead
+        hash.update(bytesRead === toRead ? chunkBuf : chunkBuf.subarray(0, bytesRead))
+      }
+      return hash.digest('hex')
+    }
+
     async function streamCompressedChunks(
       entry: ZipEntry,
       onCompressedChunk: (chunk: Buffer) => Promise<void> | void,
@@ -300,14 +329,14 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
       const dataOffset = await resolveDataOffset(handle, entry, fileSize)
       let remaining = entry.compressedSize
       let posOffset = dataOffset
-      const chunkBuf = Buffer.allocUnsafe(Math.min(STREAM_CHUNK_BYTES, Math.max(1, remaining)))
       while (remaining > 0) {
-        const toRead = Math.min(chunkBuf.length, remaining)
+        const toRead = Math.min(STREAM_CHUNK_BYTES, remaining)
+        const chunkBuf = Buffer.allocUnsafe(toRead)
         const { bytesRead } = await handle.read(chunkBuf, 0, toRead, posOffset)
         if (bytesRead === 0) throw new Error(`unexpected EOF reading ${entry.name}`)
         posOffset += bytesRead
         remaining -= bytesRead
-        await onCompressedChunk(chunkBuf.subarray(0, bytesRead))
+        await onCompressedChunk(bytesRead === toRead ? chunkBuf : chunkBuf.subarray(0, bytesRead))
       }
     }
 
@@ -322,10 +351,11 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
         let actualSize = 0
         await streamCompressedChunks(entry, (chunk) => {
           actualSize += chunk.length
-          if (actualSize > maxBytes) throw new Error(`ZIP entry ${entry.name} exceeded size limit`)
-          const copy = Buffer.from(chunk)
-          crc.update(copy)
-          chunks.push(copy)
+          if (actualSize > maxBytes || actualSize > entry.uncompressedSize) {
+            throw new Error(`ZIP entry ${entry.name} exceeded size limit`)
+          }
+          crc.update(chunk)
+          chunks.push(chunk)
         })
         if (actualSize !== entry.uncompressedSize || crc.digest() !== entry.crc32) {
           throw new Error(`ZIP CRC or size mismatch for ${entry.name}`)
@@ -338,10 +368,14 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
         const crc = new Crc32Hasher()
         let actualSize = 0
         let settled = false
+        let wakeDrain: (() => void) | undefined
         const inflate = createInflateRaw()
         const fail = (err: Error): void => {
           if (settled) return
           settled = true
+          const wake = wakeDrain
+          wakeDrain = undefined
+          wake?.()
           inflate.destroy()
           reject(err)
         }
@@ -355,9 +389,15 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
           chunks.push(chunk)
         })
         inflate.on('error', (err) => { fail(err instanceof Error ? err : new Error(String(err))) })
+        inflate.on('close', () => {
+          if (!settled) fail(new Error(`ZIP inflate stream closed prematurely for ${entry.name}`))
+        })
         inflate.on('end', () => {
           if (settled) return
           settled = true
+          const wake = wakeDrain
+          wakeDrain = undefined
+          wake?.()
           if (actualSize !== entry.uncompressedSize || crc.digest() !== entry.crc32) {
             reject(new Error(`ZIP CRC or size mismatch for ${entry.name}`))
             return
@@ -367,7 +407,12 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
         void streamCompressedChunks(entry, (chunk) => new Promise<void>((res) => {
           if (settled) { res(); return }
           if (!inflate.write(chunk)) {
-            inflate.once('drain', res)
+            const onDrain = (): void => {
+              if (wakeDrain === onDrain) wakeDrain = undefined
+              res()
+            }
+            wakeDrain = onDrain
+            inflate.once('drain', onDrain)
           } else {
             res()
           }
@@ -385,11 +430,26 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
         throw new Error(`ZIP entry ${entry.name} exceeds limit of ${String(maxBytes)} bytes`)
       }
       const out = createWriteStream(destPath, { flags: 'w', mode: entry.executable ? 0o755 : 0o644 })
+      let streamError: Error | undefined
+      let abortWaiter: ((err: Error) => void) | undefined
+      const recordOutError = (err: Error): void => {
+        if (streamError === undefined) streamError = err
+        const abort = abortWaiter
+        abortWaiter = undefined
+        abort?.(streamError)
+      }
+      out.on('error', (err) => {
+        recordOutError(err instanceof Error ? err : new Error(String(err)))
+      })
       const sha = createHash('sha256')
       const crc = new Crc32Hasher()
       let actualSize = 0
 
       const writeOutChunk = (chunk: Buffer): Promise<void> => new Promise((resolve, reject) => {
+        if (streamError !== undefined) {
+          reject(streamError)
+          return
+        }
         actualSize += chunk.length
         if (actualSize > maxBytes || actualSize > entry.uncompressedSize) {
           reject(new Error(`ZIP entry ${entry.name} exceeded declared or max size`))
@@ -398,7 +458,22 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
         sha.update(chunk)
         crc.update(chunk)
         if (!out.write(chunk)) {
-          out.once('drain', resolve)
+          const onDrain = (): void => {
+            if (abortWaiter === onFail) abortWaiter = undefined
+            out.off('close', onClose)
+            resolve()
+          }
+          const onFail = (err: Error): void => {
+            out.off('drain', onDrain)
+            out.off('close', onClose)
+            reject(err)
+          }
+          const onClose = (): void => {
+            onFail(streamError ?? new Error(`output stream closed prematurely for ${entry.name}`))
+          }
+          abortWaiter = onFail
+          out.once('drain', onDrain)
+          out.once('close', onClose)
         } else {
           resolve()
         }
@@ -410,14 +485,33 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
         } else {
           await new Promise<void>((resolve, reject) => {
             let settled = false
+            let wakeInflateDrain: (() => void) | undefined
             const inflate = createInflateRaw()
             const fail = (err: Error): void => {
               if (settled) return
               settled = true
+              if (abortWaiter === fail) abortWaiter = undefined
+              const wake = wakeInflateDrain
+              wakeInflateDrain = undefined
+              wake?.()
               inflate.destroy()
               reject(err)
             }
+            if (streamError !== undefined) {
+              fail(streamError)
+              return
+            }
+            abortWaiter = fail
+            const onOutClose = (): void => {
+              fail(streamError ?? new Error(`output stream closed prematurely for ${entry.name}`))
+            }
+            out.once('close', onOutClose)
             inflate.on('data', (chunk: Buffer) => {
+              if (settled) return
+              if (streamError !== undefined) {
+                fail(streamError)
+                return
+              }
               actualSize += chunk.length
               if (actualSize > maxBytes || actualSize > entry.uncompressedSize) {
                 fail(new Error(`ZIP entry ${entry.name} exceeded declared or max size`))
@@ -431,16 +525,28 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
               }
             })
             inflate.on('error', (err) => { fail(err instanceof Error ? err : new Error(String(err))) })
+            inflate.on('close', () => {
+              if (!settled) fail(new Error(`ZIP inflate stream closed prematurely for ${entry.name}`))
+            })
             inflate.on('end', () => {
+              out.off('close', onOutClose)
+              if (abortWaiter === fail) abortWaiter = undefined
               if (settled) return
               settled = true
+              const wake = wakeInflateDrain
+              wakeInflateDrain = undefined
+              wake?.()
               resolve()
             })
-            out.on('error', (err) => { fail(err instanceof Error ? err : new Error(String(err))) })
             void streamCompressedChunks(entry, (chunk) => new Promise<void>((res) => {
               if (settled) { res(); return }
               if (!inflate.write(chunk)) {
-                inflate.once('drain', res)
+                const onDrain = (): void => {
+                  if (wakeInflateDrain === onDrain) wakeInflateDrain = undefined
+                  res()
+                }
+                wakeInflateDrain = onDrain
+                inflate.once('drain', onDrain)
               } else {
                 res()
               }
@@ -452,8 +558,26 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
           })
         }
         await new Promise<void>((resolve, reject) => {
-          out.once('error', reject)
-          out.end(() => { resolve() })
+          if (streamError !== undefined) {
+            reject(streamError)
+            return
+          }
+          const onErr = (err: Error): void => {
+            out.off('close', onClose)
+            reject(err)
+          }
+          const onClose = (): void => {
+            if (streamError !== undefined) reject(streamError)
+            else resolve()
+          }
+          abortWaiter = onErr
+          out.once('close', onClose)
+          out.end(() => {
+            out.off('close', onClose)
+            if (abortWaiter === onErr) abortWaiter = undefined
+            if (streamError !== undefined) reject(streamError)
+            else resolve()
+          })
         })
       } catch (err) {
         out.destroy()
@@ -468,6 +592,7 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
 
     return {
       entries,
+      hashArchive,
       readEntryBuffer,
       extractEntryToFile,
       close: async () => {
@@ -496,16 +621,37 @@ const FIXED_DOS_DATE = 0x5421 // 2022-01-01
 
 export async function createZipArchive(items: readonly ZipWriteEntry[], outPath: string): Promise<void> {
   const out = createWriteStream(outPath, { flags: 'w' })
+  let streamError: Error | undefined
+  let abortWaiter: ((err: Error) => void) | undefined
+  out.on('error', (err) => {
+    if (streamError === undefined) streamError = err instanceof Error ? err : new Error(String(err))
+    const abort = abortWaiter
+    abortWaiter = undefined
+    abort?.(streamError)
+  })
   const writeBuf = (buf: Buffer): Promise<void> => new Promise((resolve, reject) => {
-    const onError = (err: Error): void => { reject(err) }
-    out.once('error', onError)
+    if (streamError !== undefined) {
+      reject(streamError)
+      return
+    }
     if (!out.write(buf)) {
-      out.once('drain', () => {
-        out.off('error', onError)
+      const onDrain = (): void => {
+        if (abortWaiter === onErr) abortWaiter = undefined
+        out.off('close', onClose)
         resolve()
-      })
+      }
+      const onErr = (err: Error): void => {
+        out.off('drain', onDrain)
+        out.off('close', onClose)
+        reject(err)
+      }
+      const onClose = (): void => {
+        onErr(streamError ?? new Error('ZIP write stream closed prematurely'))
+      }
+      abortWaiter = onErr
+      out.once('drain', onDrain)
+      out.once('close', onClose)
     } else {
-      out.off('error', onError)
       resolve()
     }
   })
@@ -667,8 +813,26 @@ export async function createZipArchive(items: readonly ZipWriteEntry[], outPath:
     await writeBuf(eocd)
 
     await new Promise<void>((resolve, reject) => {
-      out.once('error', reject)
-      out.end(() => { resolve() })
+      if (streamError !== undefined) {
+        reject(streamError)
+        return
+      }
+      const onErr = (err: Error): void => {
+        out.off('close', onClose)
+        reject(err)
+      }
+      const onClose = (): void => {
+        if (streamError !== undefined) reject(streamError)
+        else resolve()
+      }
+      abortWaiter = onErr
+      out.once('close', onClose)
+      out.end(() => {
+        out.off('close', onClose)
+        if (abortWaiter === onErr) abortWaiter = undefined
+        if (streamError !== undefined) reject(streamError)
+        else resolve()
+      })
     })
   } catch (err) {
     out.destroy()

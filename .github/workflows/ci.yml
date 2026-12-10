@@ -156,6 +156,9 @@ jobs:
       - name: 验证运行时解析契约 / Verify runtime resolution contract
         run: pnpm run check:runtime-resolution
 
+      - name: 验证 Agent 离线运行时契约 / Verify Agent runtime contract
+        run: pnpm run check:agent-runtime
+
       - name: 准备内置 dsh 运行时 / Prepare bundled dsh runtime
         id: runtime
         if: ${{ !cancelled() && runner.os != 'Linux' && steps.build.outcome == 'success' }}
@@ -408,6 +411,12 @@ jobs:
         env:
           DSH_RUNTIME_TARGET: ${{ matrix.runtime_target }}
 
+      - name: 准备 Agent 离线运行时包 / Prepare offline Agent runtime pack
+        if: matrix.arch == 'arm64'
+        run: node scripts/prepare-agent-runtime.mjs --platform mac-arm64
+        env:
+          GH_REPO: ${{ github.repository }}
+
       - name: 关闭 Spotlight 索引以防占用 DMG 卷 / Disable Spotlight indexing on runner
         shell: bash
         run: sudo mdutil -a -i off || true
@@ -491,6 +500,11 @@ jobs:
         run: pnpm run prepare:runtime && pnpm run check:preset-runtime && pnpm run check:market-boot
         env:
           DSH_RUNTIME_TARGET: win32-x64
+
+      - name: 准备 Agent 离线运行时包 / Prepare offline Agent runtime pack
+        run: node scripts/prepare-agent-runtime.mjs --platform win-x64
+        env:
+          GH_REPO: ${{ github.repository }}
 
       - name: 验证 Windows 目录选择器兼容补丁 / Verify Win32 picker compatibility patch
         run: pnpm run check:picker

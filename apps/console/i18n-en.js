@@ -2997,4 +2997,11 @@ export const EN = {
   '上传运行时包 (.zip)': 'Upload runtime pack (.zip)',
   '已上传 {plat} {ver}': 'Uploaded {plat} {ver}',
   '服务端托管运行时包': 'Server-hosted runtime packs',
+  '文件缺失': 'File missing',
+  '文件体积 ({size}) 超过服务端允许上限 ({max})': 'File size ({size}) exceeds server limit ({max})',
+  '安装中': 'Installing',
+  '检测到 Agent 运行时损坏': 'Agent runtime corruption detected',
+  '上传了 Agent 运行时包': 'Uploaded Agent runtime pack',
+  '删除了 Agent 运行时包': 'Deleted Agent runtime pack',
+  '运行时包': 'Runtime packs',
 }

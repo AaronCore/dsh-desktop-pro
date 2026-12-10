@@ -145,6 +145,8 @@ function flag(value: string | undefined): boolean {
   return value === '1' || value === 'true' || value === 'yes'
 }
 
+const TENANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const publicUrl = new URL(required(env, 'DSH_PUBLIC_URL')).origin
   const secret = required(env, 'DSH_SERVER_SECRET')
@@ -180,13 +182,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     }
     return './data/runtime-packs'
   })()
+  const tenantId = env['DSH_TENANT_ID']?.trim() || 'default'
+  if (tenantId === '.' || tenantId === '..' || !TENANT_ID_RE.test(tenantId)) {
+    throw new Error('DSH_TENANT_ID must start with an alphanumeric character and only contain A-Za-z0-9._- (max 128 chars)')
+  }
   const config: ServerConfig = {
     port: Number(env['PORT'] ?? 8080),
     host: env['HOST'] ?? '0.0.0.0',
     publicUrl,
     secret,
     databaseUrl,
-    tenant: { id: env['DSH_TENANT_ID'] ?? 'default', name: env['DSH_TENANT_NAME'] ?? 'My Organisation' },
+    tenant: { id: tenantId, name: env['DSH_TENANT_NAME'] ?? 'My Organisation' },
     devLogin: flag(env['DSH_DEV_LOGIN']),
     autoProvision: flag(env['DSH_AUTO_PROVISION']),
     gateway,

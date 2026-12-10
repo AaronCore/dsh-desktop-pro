@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -200,6 +200,19 @@ try {
   envAllowedByHarness(entMissing.env)
   assert.equal(entMissing.env.PYTHONNOUSERSITE, '1')
   assert.equal(entMissing.env.NODE_PATH, ar.runtimeNodeModulesDir(currentDir))
+
+  const entReady = ar.computeAgentToolEnv({
+    platform: 'darwin', arch: 'arm64', currentDir, missingDir,
+    mode: 'bundled', enterpriseEnforced: true, hasBundledPack: true, hasOrgPackage: false,
+    installed: { version: '3.12.16-r1', pythonVersion: '3.12.16', dir: currentDir, usable: true },
+    localPython: { kind: 'found', version: '3.12.1', path: '/opt/homebrew/bin/python3' },
+  })
+  assert.equal(entReady.python.kind, 'bundled')
+  assert.deepEqual(
+    entReady.prepend,
+    [ar.runtimeBinDir(currentDir, 'darwin'), missingDir],
+    'enterprise enforced mode keeps missingDir right behind binDir so runtime corruption fails closed immediately',
+  )
 
   // Personal local-first with local Python -> uses local, no PYTHON* vars, NODE_PATH only if installed
   const personalLocal = ar.computeAgentToolEnv({
@@ -764,7 +777,10 @@ try {
   const hDiag = hardenedCtrl.getDiagnostics(true)
   assert.equal(hDiag.hardened, true)
   assert.equal(hDiag.installedVersion, '3.12.10-r2')
-  assert.equal(readlinkSync(join(hardenedClientHome, 'runtimes', 'agent', 'current')), hardenedVerDir)
+  assert.equal(
+    realpathSync(join(hardenedClientHome, 'runtimes', 'agent', 'current')),
+    realpathSync(hardenedVerDir),
+  )
   assert.equal(existsSync(join(hardenedClientHome, 'runtimes', 'agent', '3.12.10-r2')), false, 'hardened deployment does not copy into user directory')
   assert.equal(hardenedCtrl.toStatusReport().hardened, true)
   const hRepair = await hardenedCtrl.repair()
@@ -833,7 +849,7 @@ try {
     assert.equal(uploaded.sha256, validSha)
     assert.equal(uploaded.platform, testPlatform)
     assert.equal(uploaded.runtimeVersion, '3.12.10-r2')
-    assert.equal(uploaded.signed, true)
+    assert.equal(uploaded.signed, false, 'server verifies against official public keys and marks test-key packs unsigned')
     assert.ok(uploaded.downloadUrl.startsWith(base + '/v1/runtime-packs/' + validSha))
 
     const listRes = await fetch(base + '/admin/api/runtime-packs', { headers: { cookie: adminCookie } })
@@ -948,6 +964,297 @@ try {
     await app.close()
   }
   console.log('✓ protocol gating, device runtime status reporting, and server-hosted runtime packs verified')
+
+  // 10. Security & edge-case regressions from blind review
+  const { readRuntimeManifestFromZip } = await import('../apps/server/src/runtime-packs.ts')
+
+  // 10a. Linux /usr/bin/python3 must NOT trigger macOS CLT placeholder
+  const linuxSpawned = []
+  const linuxUsrBin = ar.detectLocalPython({
+    platform: 'linux',
+    env: { PATH: '/usr/bin:/bin' },
+    existsSync: (p) => p === '/usr/bin/python3',
+    lstatSync: () => ({ isSymbolicLink: () => false, isFile: () => true, size: 1024 }),
+    spawnSync: (cmd) => {
+      linuxSpawned.push(cmd)
+      return { status: 0, stdout: '3 12 3\n' }
+    },
+  })
+  assert.deepEqual(linuxUsrBin, { kind: 'found', version: '3.12.3', path: '/usr/bin/python3' })
+  assert.equal(linuxSpawned.includes('/usr/bin/xcode-select'), false, 'Linux never probes xcode-select for /usr/bin/python3')
+
+  // 10b. Windows quoted PATH entry resolves Python properly
+  const winQuoted = ar.detectLocalPython({
+    platform: 'win32',
+    env: { PATH: '"C:\\Program Files\\Python312"' },
+    existsSync: (p) => p === 'C:\\Program Files\\Python312\\python.exe',
+    lstatSync: () => ({ isSymbolicLink: () => false, isFile: () => true, size: 4096 }),
+    spawnSync: (cmd) => {
+      assert.equal(cmd, 'C:\\Program Files\\Python312\\python.exe')
+      return { status: 0, stdout: '3 12 16\n' }
+    },
+  })
+  assert.deepEqual(winQuoted, { kind: 'found', version: '3.12.16', path: 'C:\\Program Files\\Python312\\python.exe' })
+
+  // 10c. validateManifestEntryPath rejects case-colliding RUNTIME.JSON
+  assert.ok(ar.validateManifestEntryPath('RUNTIME.JSON', new Set()) !== undefined, 'rejects RUNTIME.JSON case collision')
+
+  // 10d. readRuntimeManifestFromZip real signature verification + duplicate runtime.json rejection
+  const rotatedServerCheck = await readRuntimeManifestFromZip(validZip, rotatedKeys)
+  assert.equal(rotatedServerCheck.signed, true, 'readRuntimeManifestFromZip returns signed:true for trusted key')
+  const tamperedSignedZip = join(work, 'tampered-signed.zip')
+  {
+    const arc = await zipMod.openZipArchive(validZip)
+    const entriesToCopy = []
+    try {
+      for (const e of arc.entries) {
+        if (e.isDirectory) continue
+        if (e.name === 'runtime.json') {
+          const doc = JSON.parse((await arc.readEntryBuffer(e, 1024 * 1024)).toString('utf8'))
+          doc.payload.abi = 'forged-abi'
+          entriesToCopy.push({ name: 'runtime.json', kind: 'file', data: Buffer.from(JSON.stringify(doc)), executable: false })
+        } else if (e.isSymlink) {
+          entriesToCopy.push({ name: e.name, kind: 'symlink', target: (await arc.readEntryBuffer(e, 4096)).toString('utf8') })
+        } else {
+          entriesToCopy.push({ name: e.name, kind: 'file', data: await arc.readEntryBuffer(e, 16 * 1024 * 1024), executable: e.executable })
+        }
+      }
+    } finally {
+      await arc.close()
+    }
+    await zipMod.createZipArchive(entriesToCopy, tamperedSignedZip)
+  }
+  assert.equal((await readRuntimeManifestFromZip(tamperedSignedZip, rotatedKeys)).signed, false, 'forged signed payload marked signed:false')
+
+  // Construct minimal ZIP containing two Central Directory entries both named runtime.json
+  const dupZipPath = join(work, 'dup-runtime.zip')
+  {
+    const content = Buffer.from('{}')
+    const nameBuf = Buffer.from('runtime.json')
+    const lfh = Buffer.alloc(30)
+    lfh.writeUInt32LE(0x04034b50, 0)
+    lfh.writeUInt16LE(20, 4)
+    lfh.writeUInt32LE(zipMod.crc32(content), 14)
+    lfh.writeUInt32LE(content.length, 18)
+    lfh.writeUInt32LE(content.length, 22)
+    lfh.writeUInt16LE(nameBuf.length, 26)
+    const cdEntry = Buffer.alloc(46 + nameBuf.length)
+    cdEntry.writeUInt32LE(0x02014b50, 0)
+    cdEntry.writeUInt16LE(20, 4)
+    cdEntry.writeUInt16LE(20, 6)
+    cdEntry.writeUInt32LE(zipMod.crc32(content), 16)
+    cdEntry.writeUInt32LE(content.length, 20)
+    cdEntry.writeUInt32LE(content.length, 24)
+    cdEntry.writeUInt16LE(nameBuf.length, 28)
+    cdEntry.writeUInt32LE(0, 42)
+    nameBuf.copy(cdEntry, 46)
+    const cdOffset = lfh.length + nameBuf.length + content.length
+    const cdSize = cdEntry.length * 2
+    const eocd = Buffer.alloc(22)
+    eocd.writeUInt32LE(0x06054b50, 0)
+    eocd.writeUInt16LE(2, 8)
+    eocd.writeUInt16LE(2, 10)
+    eocd.writeUInt32LE(cdSize, 12)
+    eocd.writeUInt32LE(cdOffset, 16)
+    writeFileSync(dupZipPath, Buffer.concat([lfh, nameBuf, content, cdEntry, cdEntry, eocd]))
+  }
+  await assert.rejects(() => readRuntimeManifestFromZip(dupZipPath, rotatedKeys), /duplicate.*runtime\.json/i)
+
+  // 10e. Channel B org-pinned runtime without source zip or sealed anchor fails verification; succeeds with sealed anchor
+  const testCodec = {
+    encrypted: true,
+    seal: (plain) => Buffer.from(plain, 'utf8').toString('base64'),
+    open: (sealed) => Buffer.from(sealed, 'base64').toString('utf8'),
+  }
+  const sealedHome = join(work, 'sealed-home')
+  const sealedRec = await ar.importRuntimeZip({
+    zipPath: unsignedZip,
+    clientHome: sealedHome,
+    platform: testPlatform,
+    sourceKind: 'download',
+    expectedSha256: unsignedSha,
+    allowOrgPinnedUnsigned: true,
+    publicKeys: rotatedKeys,
+    secrets: testCodec,
+  })
+  assert.ok(typeof sealedRec.manifestSha256Sealed === 'string', 'sealed anchor persisted when encrypted SecretCodec provided')
+  const sealedVerDir = join(sealedHome, 'runtimes', 'agent', sealedRec.runtimeVersion)
+  // Tamper / forge installed.json without sealed anchor -> must reject!
+  const unsealedRec = { ...sealedRec, manifestSha256Sealed: undefined }
+  const noAnchorCheck = await ar.verifyInstalledRuntime({
+    versionDir: sealedVerDir,
+    record: unsealedRec,
+    platform: testPlatform,
+    publicKeys: rotatedKeys,
+    expectedOrgSha256: unsignedSha,
+    secrets: testCodec,
+  })
+  assert.equal(noAnchorCheck.ok, false)
+  assert.match(noAnchorCheck.reason, /without source zip or sealed anchor/)
+  const validAnchorCheck = await ar.verifyInstalledRuntime({
+    versionDir: sealedVerDir,
+    record: sealedRec,
+    platform: testPlatform,
+    publicKeys: rotatedKeys,
+    expectedOrgSha256: unsignedSha,
+    secrets: testCodec,
+  })
+  assert.equal(validAnchorCheck.ok, true, 'sealed anchor passes Channel B startup verification without local zip')
+
+  // 10f. Official-signed pack below minAllowedVersion accepted when org-pinned by SHA-256
+  const belowMinSignedZip = join(badZipsDir, 'below-min-signed.zip')
+  const belowMinSignedSha = await buildSignedZip(belowMinSignedZip, { runtimeVersion: '3.12.9-r1', signed: true })
+  const belowMinSignedRec = await ar.importRuntimeZip({
+    zipPath: belowMinSignedZip,
+    clientHome: join(work, 'below-signed-home'),
+    platform: testPlatform,
+    sourceKind: 'system',
+    expectedSha256: belowMinSignedSha,
+    minAllowedVersion: '3.12.10-r1',
+    allowOrgPinnedUnsigned: true,
+    publicKeys: rotatedKeys,
+  })
+  assert.equal(belowMinSignedRec.trust, 'official-signed')
+  assert.equal(belowMinSignedRec.belowMinAllowed, true, 'org-pinned official-signed pack below minAllowed is accepted with flag')
+
+  // 10g. current symlink hijacking / replacement detected on startup & auto-repaired
+  const hijackHome = join(work, 'hijack-home')
+  const hijackDecoy = join(work, 'hijack-decoy')
+  mkdirSync(hijackDecoy, { recursive: true })
+  await ar.importRuntimeZip({
+    zipPath: validZip, clientHome: hijackHome, platform: testPlatform, sourceKind: 'builtin', publicKeys: rotatedKeys,
+  })
+  const hijackCurrent = join(hijackHome, 'runtimes', 'agent', 'current')
+  rmSync(hijackCurrent, { recursive: true, force: true })
+  await import('node:fs/promises').then(fs => fs.symlink(hijackDecoy, hijackCurrent, process.platform === 'win32' ? 'junction' : 'dir'))
+  const hijackLogs = []
+  const hijackCtrl = ar.createAgentRuntimeController({
+    appDir: personalAppDir,
+    clientHome: () => hijackHome,
+    resourcesPath: join(work, 'resources'),
+    isPackaged: false,
+    managedDir: () => join(work, 'managed-none'),
+    enterpriseActive: () => true,
+    enterprisePythonMode: () => 'bundled',
+    enterpriseRuntimePolicy: () => undefined,
+    personalPythonSource: () => 'auto',
+    setPersonalPythonSource: () => {},
+    autoImportDisabled: () => false,
+    setAutoImportDisabled: () => {},
+    chinese: () => true,
+    publicKeys: rotatedKeys,
+    log: (l) => { hijackLogs.push(l) },
+  })
+  hijackCtrl.startBackgroundMaintenance()
+  const hijackDeadline = Date.now() + 10_000
+  while (Date.now() < hijackDeadline) {
+    const diag = hijackCtrl.getDiagnostics(true)
+    if (diag.integrity === 'ok' && !diag.repairing && existsSync(hijackCurrent)) {
+      if (realpathSync(hijackCurrent) === realpathSync(join(hijackHome, 'runtimes', 'agent', '3.12.10-r2'))) break
+    }
+    await new Promise(r => setTimeout(r, 50))
+  }
+  assert.equal(
+    realpathSync(hijackCurrent),
+    realpathSync(join(hijackHome, 'runtimes', 'agent', '3.12.10-r2')),
+    'current symlink hijack detected and restored to verified versionDir',
+  )
+  assert.ok(hijackLogs.some(l => l.includes('points outside active version directory')))
+
+  // 10h. Multi-zip system pool: 000-unsigned.zip must NOT shadow higher valid signed zip
+  const multiManaged = join(work, 'multi-managed')
+  const multiRuntimes = join(multiManaged, 'runtimes')
+  mkdirSync(multiRuntimes, { recursive: true })
+  writeFileSync(join(multiRuntimes, '000-unsigned.zip'), readFileSync(unsignedZip))
+  writeFileSync(join(multiRuntimes, 'zzz-valid-' + testPlatform + '.zip'), readFileSync(validZip))
+  const multiHome = join(work, 'multi-home')
+  const multiCtrl = ar.createAgentRuntimeController({
+    appDir: join(work, 'app-none'),
+    clientHome: () => multiHome,
+    resourcesPath: join(work, 'resources'),
+    isPackaged: false,
+    managedDir: () => multiManaged,
+    enterpriseActive: () => true,
+    enterprisePythonMode: () => 'bundled',
+    enterpriseRuntimePolicy: () => undefined,
+    personalPythonSource: () => 'auto',
+    setPersonalPythonSource: () => {},
+    autoImportDisabled: () => false,
+    setAutoImportDisabled: () => {},
+    chinese: () => true,
+    publicKeys: rotatedKeys,
+    log: () => {},
+  })
+  multiCtrl.startBackgroundMaintenance()
+  const multiDeadline = Date.now() + 10_000
+  while (Date.now() < multiDeadline) {
+    if (multiCtrl.getDiagnostics(true).installedVersion === '3.12.10-r2') break
+    await new Promise(r => setTimeout(r, 50))
+  }
+  assert.equal(multiCtrl.getDiagnostics(true).installedVersion, '3.12.10-r2', '000-unsigned.zip did not shadow signed system pack')
+
+  // 10i. Hardened dir flipping to writable while active fails integrity without auto-repair
+  const flipBase = join(work, 'hardened-flip')
+  const flipManaged = join(flipBase, 'managed')
+  const flipVerDir = join(flipManaged, 'runtimes', 'agent', '3.12.10-r2')
+  mkdirSync(flipVerDir, { recursive: true })
+  {
+    const fArc = await zipMod.openZipArchive(validZip)
+    try {
+      for (const entry of fArc.entries) {
+        if (entry.isDirectory) continue
+        const dest = join(flipVerDir, entry.name)
+        mkdirSync(join(dest, '..'), { recursive: true })
+        if (entry.isSymlink) {
+          await import('node:fs/promises').then(fs => fs.symlink('python3', dest))
+        } else {
+          await fArc.extractEntryToFile(entry, dest, 16 * 1024 * 1024)
+        }
+      }
+    } finally {
+      await fArc.close()
+    }
+  }
+  const flipClientHome = join(flipBase, 'client')
+  let flipReadOnly = true
+  const flipCtrl = ar.createAgentRuntimeController({
+    appDir: join(work, 'app-none'),
+    clientHome: () => flipClientHome,
+    resourcesPath: join(work, 'resources'),
+    isPackaged: false,
+    managedDir: () => flipManaged,
+    enterpriseActive: () => true,
+    enterprisePythonMode: () => 'bundled',
+    enterpriseRuntimePolicy: () => undefined,
+    personalPythonSource: () => 'auto',
+    setPersonalPythonSource: () => {},
+    autoImportDisabled: () => false,
+    setAutoImportDisabled: () => {},
+    chinese: () => true,
+    publicKeys: rotatedKeys,
+    isDirReadOnly: () => flipReadOnly,
+    log: () => {},
+  })
+  flipCtrl.startBackgroundMaintenance()
+  for (let i = 0; i < 100 && flipCtrl.getDiagnostics(true).integrity !== 'ok'; i++) {
+    await new Promise(r => setTimeout(r, 50))
+  }
+  assert.equal(flipCtrl.getDiagnostics(true).hardened, true)
+  flipReadOnly = false
+  flipCtrl.onEnterprisePolicyChanged()
+  for (let i = 0; i < 100 && flipCtrl.getDiagnostics(true).integrity !== 'corrupted'; i++) {
+    await new Promise(r => setTimeout(r, 50))
+  }
+  assert.equal(flipCtrl.getDiagnostics(true).integrity, 'corrupted')
+  assert.equal(existsSync(join(flipClientHome, 'runtimes', 'agent', 'current')), false, 'current removed when hardened dir becomes writable')
+
+  // 10j. loadConfig rejects invalid DSH_TENANT_ID traversal
+  assert.throws(() => loadConfig({
+    DSH_PUBLIC_URL: 'http://127.0.0.1', DSH_SERVER_SECRET: 's'.repeat(40),
+    DSH_DEV_LOGIN: '1', DSH_TENANT_ID: '../escape',
+  }), /DSH_TENANT_ID/)
+
+  console.log('✓ blind-review security and edge-case regressions verified')
 
   console.log('\ncheck-agent-runtime: PASS')
 } finally {

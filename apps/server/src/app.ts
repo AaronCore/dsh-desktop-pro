@@ -3,8 +3,8 @@
  * @module @dsh-desktop-pro/server/app
  */
 
-import { createReadStream, readFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { open, readFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { extname, join, normalize, sep } from 'node:path'
 import { createPublicKey } from 'node:crypto'
@@ -2019,24 +2019,46 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.get('/v1/runtime-packs/:sha256/:filename', async (ctx) => {
     const resolved = await runtimePacks.resolveDownload(ctx.params['sha256'] ?? '')
     if (resolved === undefined) throw new HttpError(404, 'runtime_pack_not_found')
-    const etag = '"' + resolved.sha256 + '"'
-    ctx.res.setHeader('etag', etag)
-    ctx.res.setHeader('cache-control', 'public, max-age=31536000, immutable')
-    if (ctx.req.headers['if-none-match'] === etag) {
-      ctx.res.writeHead(304)
-      ctx.res.end()
-      return
+    let fh: Awaited<ReturnType<typeof open>>
+    try {
+      fh = await open(resolved.filePath, 'r')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HttpError(404, 'runtime_pack_not_found')
+      }
+      throw err
     }
-    ctx.res.writeHead(200, {
-      'content-type': 'application/zip',
-      'content-length': String(resolved.sizeBytes),
-      'content-disposition': `attachment; filename="${resolved.filename}"`,
-    })
-    if (ctx.method === 'HEAD') {
-      ctx.res.end()
-      return
+    let closedByStream = false
+    try {
+      const fileStat = await fh.stat()
+      const etag = '"' + resolved.sha256 + '"'
+      ctx.res.setHeader('etag', etag)
+      ctx.res.setHeader('cache-control', 'public, max-age=31536000, immutable')
+      if (ctx.req.headers['if-none-match'] === etag) {
+        ctx.res.writeHead(304)
+        ctx.res.end()
+        return
+      }
+      const safeHeaderFilename = resolved.filename.replace(/["\\\r\n]/g, '_')
+      ctx.res.writeHead(200, {
+        'content-type': 'application/zip',
+        'content-length': String(fileStat.size),
+        'content-disposition': `attachment; filename="${safeHeaderFilename}"`,
+      })
+      if (ctx.method === 'HEAD') {
+        ctx.res.end()
+        return
+      }
+      closedByStream = true
+      await pipeline(fh.createReadStream(), ctx.res)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ERR_STREAM_PREMATURE_CLOSE' && code !== 'ECONNRESET' && code !== 'EPIPE') {
+        console.warn('[server] runtime pack stream error:', err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      if (!closedByStream) await fh.close().catch(() => undefined)
     }
-    await pipeline(createReadStream(resolved.filePath), ctx.res).catch(() => undefined)
   })
 
   router.get('/admin/api/runtime-packs', async (ctx) => {

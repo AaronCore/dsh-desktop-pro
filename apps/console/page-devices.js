@@ -17,6 +17,7 @@ function runtimeSummaryBadge(ar) {
   if (ar.hardened) return badge(tf('加固 {ver}', { ver: ar.installedVersion || ar.pythonVersion || '' }).trim(), ar.belowMinAllowed ? 'warn' : 'ok')
   if (ar.pythonKind === 'bundled') return badge(tf('内置 {ver}', { ver: ar.pythonVersion || ar.installedVersion || '' }).trim(), ar.belowMinAllowed ? 'warn' : 'ok')
   if (ar.pythonKind === 'local') return badge(tf('本机 {ver}', { ver: ar.pythonVersion || '' }).trim(), 'plain')
+  if (ar.pythonKind === 'installing') return badge(t('安装中'), 'plain')
   if (ar.pythonKind === 'placeholder') return badge(t('仅占位符'), 'warn')
   if (ar.pythonKind === 'missing') return badge(t('未就绪'), 'warn')
   if (ar.pythonKind === 'unsupported') return badge(t('不支持'), 'plain')
@@ -143,8 +144,10 @@ export function deviceDrawer(ctx, device, revision) {
               + (device.agent_runtime.belowMinAllowed ? ' · ' + t('低于最低允许版本') : '')),
             device.agent_runtime && h('dt', {}, t('部署与信任')),
             device.agent_runtime && h('dd', {},
-              (device.agent_runtime.hardened ? t('加固部署（只读系统目录）') : t('用户数据目录'))
-              + ' · ' + runtimeTrustLabel(device.agent_runtime.trust)),
+              (!device.agent_runtime.hardened && !device.agent_runtime.installedVersion && device.agent_runtime.integrity === 'none')
+                ? '—'
+                : (device.agent_runtime.hardened ? t('加固部署（只读系统目录）') : t('用户数据目录'))
+                  + ' · ' + runtimeTrustLabel(device.agent_runtime.trust)),
             device.agent_runtime && h('dt', {}, t('完整性')),
             device.agent_runtime && h('dd', {}, runtimeIntegrityLabel(device.agent_runtime)),
             h('dt', {}, t('接入时间')), h('dd', {}, absolute(device.created_at)),

@@ -323,7 +323,6 @@ jobs:
         if: matrix.id == 'windows-x64' || matrix.id == 'macos-arm64'
         run: node scripts/prepare-agent-runtime.mjs --platform "${{ matrix.id == 'windows-x64' && 'win-x64' || 'mac-arm64' }}"
         env:
-          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
 
       - name: 验证 Windows 命令控制台补丁 / Verify Windows command console patch

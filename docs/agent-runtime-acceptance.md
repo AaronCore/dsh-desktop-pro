@@ -1,6 +1,6 @@
 # Agent 离线运行时包实机手工验收清单
 
-配套 [agent-runtime-pack.md](file:///Users/bruce/Documents/vscode-projects/dsh-desktop-pro/docs/agent-runtime-pack.md) 第 7 节，用于在正式发版前完成需要真实操作系统环境、沙箱令牌、TCC 与交互会话的手工验收。
+配套 [agent-runtime-pack.md](./agent-runtime-pack.md) 第 7 节，用于在正式发版前完成需要真实操作系统环境、沙箱令牌、TCC 与交互会话的手工验收。
 
 ---
 

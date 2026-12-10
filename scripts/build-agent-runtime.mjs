@@ -106,7 +106,8 @@ async function downloadVerified(url, expectedSha, fileName) {
 function runChecked(cmd, cmdArgs, opts = {}) {
   const res = spawnSync(cmd, cmdArgs, { stdio: 'inherit', ...opts })
   if (res.status !== 0) {
-    throw new Error(`Command failed (${String(res.status)}): ${cmd} ${cmdArgs.join(' ')}`)
+    const errDetail = res.error !== undefined ? `: ${res.error.message}` : ''
+    throw new Error(`Command failed (${String(res.status)}${errDetail}): ${cmd} ${cmdArgs.join(' ')}`)
   }
 }
 
@@ -118,22 +119,34 @@ async function prepareInterpreter(stageDir) {
   await mkdir(pyDir, { recursive: true })
 
   if (platform === 'win-x64') {
-    const zip = await openZipArchive(archivePath)
-    try {
-      for (const entry of zip.entries) {
-        if (entry.isDirectory || !entry.name.startsWith('tools/')) continue
-        const rel = entry.name.slice('tools/'.length)
-        if (rel === '') continue
-        const dest = join(pyDir, rel)
-        await mkdir(dirname(dest), { recursive: true })
-        await zip.extractEntryToFile(entry, dest, 512 * 1024 * 1024)
+    if (interp.url.toLowerCase().endsWith('.nupkg')) {
+      const zip = await openZipArchive(archivePath)
+      try {
+        for (const entry of zip.entries) {
+          if (entry.isDirectory || !entry.name.startsWith('tools/')) continue
+          const rel = entry.name.slice('tools/'.length)
+          if (rel === '') continue
+          const dest = join(pyDir, rel)
+          await mkdir(dirname(dest), { recursive: true })
+          await zip.extractEntryToFile(entry, dest, 512 * 1024 * 1024)
+        }
+      } finally {
+        await zip.close()
       }
-    } finally {
-      await zip.close()
+    } else {
+      // python-build-standalone install_only tarball extracts into `python/`
+      const extractTmp = join(stageDir, '.interp-tmp')
+      await mkdir(extractTmp, { recursive: true })
+      runChecked('tar', ['-xzf', archivePath, '-C', extractTmp])
+      const extractedPy = join(extractTmp, 'python')
+      if (!existsSync(extractedPy)) throw new Error('python-build-standalone archive missing python/ root')
+      await rm(pyDir, { recursive: true, force: true })
+      await cp(extractedPy, pyDir, { recursive: true, verbatimSymlinks: true })
+      await rm(extractTmp, { recursive: true, force: true })
     }
     const pyExe = join(pyDir, 'python.exe')
     const py3Exe = join(pyDir, 'python3.exe')
-    if (!existsSync(pyExe)) throw new Error('NuGet Python package missing tools/python.exe')
+    if (!existsSync(pyExe)) throw new Error('Windows Python archive missing python.exe')
     if (!existsSync(py3Exe)) await copyFile(pyExe, py3Exe)
     return {
       pythonExe: pyExe,
@@ -186,7 +199,6 @@ async function installPythonPackages(pythonExe, sitePackages) {
       '--target', sitePackages,
       '--require-hashes',
       '--only-binary=:all:',
-      '--no-build',
       '-r', reqLock,
     ])
   }
@@ -226,16 +238,17 @@ async function installNodePackages(stageDir, workDir) {
   const nodeWork = join(workDir, 'node-install')
   await mkdir(nodeWork, { recursive: true })
   await copyFile(join(PACK_DIR, 'package.json'), join(nodeWork, 'package.json'))
-  await copyFile(join(PACK_DIR, '.npmrc'), join(nodeWork, '.npmrc'))
+  await copyFile(join(PACK_DIR, 'pnpm-workspace.yaml'), join(nodeWork, 'pnpm-workspace.yaml'))
+  if (existsSync(join(PACK_DIR, '.npmrc'))) {
+    await copyFile(join(PACK_DIR, '.npmrc'), join(nodeWork, '.npmrc'))
+  }
   await copyFile(join(PACK_DIR, 'pnpm-lock.yaml'), join(nodeWork, 'pnpm-lock.yaml'))
   runChecked('pnpm', [
     'install',
     '--frozen-lockfile',
     '--ignore-scripts',
     '--prod',
-    '--ignore-workspace',
-    '--config.node-linker=hoisted',
-  ], { cwd: nodeWork })
+  ], { cwd: nodeWork, shell: process.platform === 'win32' })
   const srcModules = join(nodeWork, 'node_modules')
   const dstModules = join(stageDir, 'node_modules')
   await copyTreeDereferenced(srcModules, dstModules, true)
@@ -245,10 +258,12 @@ async function collectLicensesAndMetadata(stageDir, sitePackages) {
   const licensesDir = join(stageDir, 'LICENSES')
   await mkdir(licensesDir, { recursive: true })
 
-  // CPython license (NuGet puts LICENSE.txt at python/, python-build-standalone puts it at python/lib/python3.12/LICENSE.txt)
+  // CPython license (NuGet/Windows puts LICENSE.txt at python/ or python/Lib/, macOS puts it at python/lib/python3.12/)
   const pyLicenseCandidates = [
     join(stageDir, 'python', 'LICENSE.txt'),
     join(stageDir, 'python', 'LICENSE'),
+    join(stageDir, 'python', 'Lib', 'LICENSE.txt'),
+    join(stageDir, 'python', 'Lib', 'LICENSE'),
     join(stageDir, 'python', 'lib', 'python3.12', 'LICENSE.txt'),
     join(stageDir, 'python', 'lib', 'python3.12', 'LICENSE'),
   ]
@@ -302,41 +317,59 @@ async function collectLicensesAndMetadata(stageDir, sitePackages) {
 
   const nodePackages = {}
   const missingNodeLicenses = []
+  const seenNodePkgVersions = new Set()
   const nodeModules = join(stageDir, 'node_modules')
   const collectNodePkg = async (pkgDir, pkgName) => {
     const pkgJsonPath = join(pkgDir, 'package.json')
-    if (!existsSync(pkgJsonPath)) return
-    const pkgJson = JSON.parse(await readFile(pkgJsonPath, 'utf8'))
-    const name = pkgJson.name ?? pkgName
-    const version = pkgJson.version ?? 'unknown'
-    nodePackages[name] = version
-    const licFiles = (await readdir(pkgDir, { withFileTypes: true }))
-      .filter(e => e.isFile() && /^(LICENSE|LICENCE|COPYING|NOTICE)/i.test(e.name))
-      .map(e => join(pkgDir, e.name))
-    if (licFiles.length === 0 && typeof pkgJson.license !== 'string') {
-      missingNodeLicenses.push(name)
-      return
+    if (existsSync(pkgJsonPath)) {
+      const pkgJson = JSON.parse(await readFile(pkgJsonPath, 'utf8'))
+      const name = pkgJson.name ?? pkgName
+      const version = pkgJson.version ?? 'unknown'
+      const key = `${name}@${version}`
+      if (!seenNodePkgVersions.has(key)) {
+        seenNodePkgVersions.add(key)
+        if (nodePackages[name] === undefined) {
+          nodePackages[name] = version
+        } else if (nodePackages[name] !== version) {
+          nodePackages[key] = version
+        }
+        const licFiles = (await readdir(pkgDir, { withFileTypes: true }))
+          .filter(e => e.isFile() && /^(LICENSE|LICENCE|COPYING|NOTICE)/i.test(e.name))
+          .map(e => join(pkgDir, e.name))
+        if (licFiles.length === 0 && typeof pkgJson.license !== 'string') {
+          missingNodeLicenses.push(key)
+        } else {
+          const dstDir = join(licensesDir, 'node', `${name.replace(/\//g, '__')}@${version}`)
+          await mkdir(dstDir, { recursive: true })
+          if (licFiles.length > 0) {
+            for (const file of licFiles) await copyFile(file, join(dstDir, basename(file)))
+          } else {
+            await writeFile(join(dstDir, 'LICENSE-META.txt'), `${key}\nSPDX: ${String(pkgJson.license)}\n`)
+          }
+        }
+      }
     }
-    const dstDir = join(licensesDir, 'node', name.replace(/\//g, '__'))
-    await mkdir(dstDir, { recursive: true })
-    if (licFiles.length > 0) {
-      for (const file of licFiles) await copyFile(file, join(dstDir, basename(file)))
-    } else {
-      await writeFile(join(dstDir, 'LICENSE-META.txt'), `${name}@${version}\nSPDX: ${String(pkgJson.license)}\n`)
+    const nestedNodeModules = join(pkgDir, 'node_modules')
+    if (existsSync(nestedNodeModules)) {
+      await walkNodeModulesDir(nestedNodeModules)
     }
   }
 
-  for (const entry of await readdir(nodeModules, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-    if (entry.name.startsWith('@')) {
-      const scopeDir = join(nodeModules, entry.name)
-      for (const sub of await readdir(scopeDir, { withFileTypes: true })) {
-        if (sub.isDirectory()) await collectNodePkg(join(scopeDir, sub.name), `${entry.name}/${sub.name}`)
+  const walkNodeModulesDir = async (dir) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+      if (entry.name.startsWith('@')) {
+        const scopeDir = join(dir, entry.name)
+        for (const sub of await readdir(scopeDir, { withFileTypes: true })) {
+          if (sub.isDirectory()) await collectNodePkg(join(scopeDir, sub.name), `${entry.name}/${sub.name}`)
+        }
+      } else {
+        await collectNodePkg(join(dir, entry.name), entry.name)
       }
-    } else {
-      await collectNodePkg(join(nodeModules, entry.name), entry.name)
     }
   }
+
+  await walkNodeModulesDir(nodeModules)
   if (missingNodeLicenses.length > 0) {
     throw new Error(`Node packages missing LICENSE metadata: ${missingNodeLicenses.join(', ')}`)
   }
@@ -473,6 +506,8 @@ async function isMachOFile(file) {
 
 async function runSmokeChecks(stageDir) {
   console.log('[smoke] Running CI smoke checks with isolated system-only PATH...')
+  const smokeTmp = join(dirname(stageDir), 'smoke-out')
+  await mkdir(smokeTmp, { recursive: true })
   const systemPath = platform === 'win-x64'
     ? [join(process.env.SystemRoot ?? 'C:\\Windows', 'System32'), process.env.SystemRoot ?? 'C:\\Windows'].join(';')
     : '/usr/bin:/bin'
@@ -483,8 +518,8 @@ async function runSmokeChecks(stageDir) {
     PATH: systemPath,
     ...(platform === 'win-x64' && {
       SystemRoot: process.env.SystemRoot ?? 'C:\\Windows',
-      TEMP: process.env.TEMP ?? join(stageDir, '.tmp'),
-      TMP: process.env.TMP ?? join(stageDir, '.tmp'),
+      TEMP: smokeTmp,
+      TMP: smokeTmp,
     }),
     PYTHONNOUSERSITE: '1',
     PYTHONDONTWRITEBYTECODE: '1',
@@ -493,9 +528,6 @@ async function runSmokeChecks(stageDir) {
     PIP_NO_INDEX: '1',
     PIP_DISABLE_PIP_VERSION_CHECK: '1',
   }
-
-  const smokeTmp = join(dirname(stageDir), 'smoke-out')
-  await mkdir(smokeTmp, { recursive: true })
 
   const listFiles = async (dir) => {
     const out = []
@@ -538,7 +570,7 @@ print('PY_SMOKE_OK')
     throw new Error(`Python smoke failed:\n${pyRes.stdout}\n${pyRes.stderr}`)
   }
 
-  // 2. Node libraries via Electron's native binary (`ELECTRON_RUN_AS_NODE=1`, never .bin/electron wrapper) + sharp SVG -> PNG
+  // 2. Node libraries via Electron's native binary (`ELECTRON_RUN_AS_NODE=1`, never .bin/electron wrapper) + sharp SVG -> PNG + pptxgenjs
   const req = createRequire(import.meta.url)
   let electronBin
   try {
@@ -547,7 +579,9 @@ print('PY_SMOKE_OK')
   } catch {
     electronBin = undefined
   }
-  const nodeExec = electronBin ?? process.execPath
+  if (electronBin === undefined) {
+    throw new Error('Electron binary not found; cannot verify ELECTRON_RUN_AS_NODE Node office library compatibility')
+  }
   const nodeScript = `
 const fs = require('node:fs');
 const path = require('node:path');
@@ -560,16 +594,22 @@ async function main() {
   const outPng = path.join(process.env.SMOKE_OUT, 'sharp.png');
   await sharp(svg).png().toFile(outPng);
   if (!fs.existsSync(outPng) || fs.statSync(outPng).size === 0) throw new Error('sharp png empty');
+  const PptxGenJS = require('pptxgenjs');
+  const pptx = new PptxGenJS();
+  const slide = pptx.addSlide();
+  slide.addImage({ path: outPng, x: 0.5, y: 0.5, w: 1, h: 1 });
+  const pptxBuf = await pptx.write({ outputType: 'nodebuffer' });
+  if (!Buffer.isBuffer(pptxBuf) || pptxBuf.length === 0) throw new Error('pptxgenjs buffer empty');
   console.log('NODE_SMOKE_OK');
 }
 main().catch(err => { console.error(err); process.exit(1); });
 `
-  const nodeRes = spawnSync(nodeExec, ['-e', nodeScript], {
+  const nodeRes = spawnSync(electronBin, ['-e', nodeScript], {
     env: {
       ...pyEnv,
       NODE_PATH: join(stageDir, 'node_modules'),
       SMOKE_OUT: smokeTmp,
-      ...(electronBin !== undefined && { ELECTRON_RUN_AS_NODE: '1' }),
+      ELECTRON_RUN_AS_NODE: '1',
     },
     encoding: 'utf8',
   })
@@ -584,21 +624,29 @@ main().catch(err => { console.error(err); process.exit(1); });
     throw new Error(`Smoke run wrote unexpected files into runtime stageDir: ${extraFiles.slice(0, 10).join(', ')}`)
   }
   if (platform === 'win-x64') {
-    const maxRel = Math.max(...files.map(f => relative(stageDir, f).length))
+    let maxRel = 0
+    for (const f of files) {
+      const len = relative(stageDir, f).length
+      if (len > maxRel) maxRel = len
+    }
     // Prefix budget: C:\Users\<username>\AppData\Roaming\...\runtimes\agent\<version>\ (~64 chars)
     if (64 + maxRel >= 240) {
       throw new Error(`Windows longest runtime path (${String(maxRel)} + 64) exceeds 240-char MAX_PATH margin`)
     }
-    const sigRaw = execFileSync('powershell.exe', [
-      '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-      `$s = Get-AuthenticodeSignature -FilePath '${pythonBin.replace(/'/g, "''")}'; [pscustomobject]@{ Status = [string]$s.Status; Subject = [string]$s.SignerCertificate.Subject } | ConvertTo-Json -Compress`,
-    ], { encoding: 'utf8' }).trim()
-    const sigInfo = JSON.parse(sigRaw)
-    if (sigInfo.Status !== 'Valid') {
-      throw new Error(`Windows python.exe Authenticode signature invalid: ${String(sigInfo.Status)}`)
-    }
-    if (!/Python Software Foundation/i.test(String(sigInfo.Subject ?? ''))) {
-      throw new Error(`Windows python.exe Authenticode signer unexpected: ${String(sigInfo.Subject)}`)
+    if (platPin.pythonInterpreter.url.toLowerCase().endsWith('.nupkg')) {
+      const sigRaw = execFileSync('powershell.exe', [
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+        `$s = Get-AuthenticodeSignature -FilePath '${pythonBin.replace(/'/g, "''")}'; [pscustomobject]@{ Status = [string]$s.Status; Subject = [string]$s.SignerCertificate.Subject } | ConvertTo-Json -Compress`,
+      ], { encoding: 'utf8' }).trim()
+      const sigInfo = JSON.parse(sigRaw)
+      if (sigInfo.Status !== 'Valid') {
+        throw new Error(`Windows python.exe Authenticode signature invalid: ${String(sigInfo.Status)}`)
+      }
+      if (!/Python Software Foundation/i.test(String(sigInfo.Subject ?? ''))) {
+        throw new Error(`Windows python.exe Authenticode signer unexpected: ${String(sigInfo.Subject)}`)
+      }
+    } else {
+      console.log('[smoke] Skipping PSF Authenticode check for Windows python-build-standalone interpreter (per design Section 2.1)')
     }
   } else {
     const xattrRes = spawnSync('xattr', ['-rl', stageDir], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })

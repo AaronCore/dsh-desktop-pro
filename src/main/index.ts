@@ -133,11 +133,29 @@ const enterprise = createEnterpriseController({
   dshVersion: () => bundledDshVersion() ?? undefined,
   agentRuntimeReport: () => agentRuntime.toStatusReport(),
   onStatusChanged: () => {
-    agentRuntime.onEnterprisePolicyChanged()
+    const nextMode = enterprise.pythonMode()
+    const nextSig = JSON.stringify({
+      active: enterprise.active(),
+      mode: nextMode,
+      policy: enterprise.agentRuntimePolicy() ?? null,
+    })
+    if (nextSig !== lastEnterpriseRuntimeSig) {
+      const modeChanged = lastEnterpriseRuntimeMode !== undefined && lastEnterpriseRuntimeMode !== nextMode
+      lastEnterpriseRuntimeSig = nextSig
+      lastEnterpriseRuntimeMode = nextMode
+      if (agentRuntimeStarted) agentRuntime.onEnterprisePolicyChanged()
+      if (modeChanged && !usesConfiguredServer(loadSettings()) && webUi?.pid() !== undefined) {
+        applySmartLocalRuntimeChange()
+      }
+    }
     broadcastStatusToWindow()
   },
   log: line => { console.log(line) },
 })
+
+let agentRuntimeStarted = false
+let lastEnterpriseRuntimeSig = ''
+let lastEnterpriseRuntimeMode: 'bundled' | 'local-first' | undefined
 
 const agentRuntime = createAgentRuntimeController({
   appDir: APP_DIR,
@@ -156,13 +174,14 @@ const agentRuntime = createAgentRuntimeController({
     else patchSettings({}, ['agentRuntimeAutoImportDisabled'])
   },
   chinese: () => localeChinese(),
+  secrets: secretCodec,
   fetchImpl: (url, init) => net.fetch(url, init),
   onStatusChanged: () => {
     enterprise.reportAgentRuntimeChange()
     broadcastStatusToWindow()
   },
   onRuntimeActivated: () => {
-    if (!enterprise.active() && !usesConfiguredServer(loadSettings()) && webUi?.pid() !== undefined) {
+    if (!usesConfiguredServer(loadSettings()) && webUi?.pid() !== undefined) {
       applySmartLocalRuntimeChange()
     }
   },
@@ -506,9 +525,6 @@ const settingsServer = createSettingsServer({
     }
     const result = agentRuntime.setPersonalSource(value)
     if (!result.ok) return { saved: false, error: result.error }
-    if (!result.needsInstall && !usesConfiguredServer(loadSettings()) && webUi?.pid() !== undefined) {
-      applySmartLocalRuntimeChange()
-    }
     return { saved: true }
   },
   importAgentRuntimeZip: async () => {
@@ -2156,6 +2172,16 @@ async function startConnection(settings: ClientSettings, force: boolean, interac
     // A retired device or an expired session takes effect on a clean start.
     enterprise.startPolling(() => { restartApp() })
   }
+  if (!agentRuntimeStarted) {
+    agentRuntimeStarted = true
+    lastEnterpriseRuntimeMode = enterprise.pythonMode()
+    lastEnterpriseRuntimeSig = JSON.stringify({
+      active: enterprise.active(),
+      mode: lastEnterpriseRuntimeMode,
+      policy: enterprise.agentRuntimePolicy() ?? null,
+    })
+    agentRuntime.startBackgroundMaintenance()
+  }
   applyConnectionSettings(settings, force)
 }
 
@@ -2767,7 +2793,6 @@ if (!gotLock) {
     registerDesktopIpc()
     await guiPathReady
     boot()
-    agentRuntime.startBackgroundMaintenance()
     app.on('activate', showMainWindow)
   }).catch((error: unknown) => {
     dialog.showErrorBox('DSH Desktop Pro', '桌面客户端启动失败。\n' + (error instanceof Error ? error.message : String(error)))

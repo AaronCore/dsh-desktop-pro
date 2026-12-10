@@ -257,6 +257,9 @@ const ACTIONS = {
   'directory.user.disabled': t('通讯录同步停用了成员'),
   'directory.user.enabled': t('通讯录同步恢复了成员'),
   'directory.department.removed': t('通讯录同步移除了部门'),
+  'agent-runtime.corrupted': t('检测到 Agent 运行时损坏'),
+  'runtime-pack.uploaded': t('上传了 Agent 运行时包'),
+  'runtime-pack.deleted': t('删除了 Agent 运行时包'),
 }
 
 export function actionLabel(action) {
@@ -264,7 +267,7 @@ export function actionLabel(action) {
 }
 
 export function actionTone(action) {
-  if (/refused|failed|revoked|denied|blocked/.test(action)) return 'bad'
+  if (/refused|failed|revoked|denied|blocked|corrupted/.test(action)) return 'bad'
   if (/partial/.test(action)) return 'warn'
   if (/applied|succeeded|enrolled|issued/.test(action)) return 'ok'
   return ''
@@ -290,6 +293,8 @@ export const ACTION_GROUPS = [
   ['market', t('插件市场')],
   ['skill', t('Skill 库')],
   ['mcp', t('MCP 库')],
+  ['agent-runtime', t('Agent 运行时')],
+  ['runtime-pack', t('运行时包')],
   ['client', t('客户端事件')],
   ['console', t('控制台')],
 ]

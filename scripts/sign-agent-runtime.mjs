@@ -10,8 +10,10 @@
  * @module desktop/scripts/sign-agent-runtime
  */
 
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -20,6 +22,7 @@ import {
   signDocument,
   verifyDocument,
 } from '@dsh-desktop-pro/protocol'
+import { validateAgentRuntimeManifest } from '../src/main/agent-runtime.ts'
 import { openZipArchive, createZipArchive } from '../src/main/agent-runtime-zip.ts'
 import { AGENT_RUNTIME_PUBLIC_KEYS } from '../src/main/agent-runtime-keys.ts'
 
@@ -69,7 +72,30 @@ function readPublicKeys(keysPath) {
   throw new Error('Invalid public keys JSON format')
 }
 
+function matchManifestToZipEntries(manifest, archiveEntries) {
+  const manifestMap = new Map(manifest.entries.map(e => [e.path, e]))
+  const zipFileEntries = new Map()
+  for (const zEntry of archiveEntries) {
+    if (zEntry.name === 'runtime.json' || zEntry.isDirectory) continue
+    if (!manifestMap.has(zEntry.name)) {
+      throw new Error(`Unexpected ZIP entry not listed in manifest: ${zEntry.name}`)
+    }
+    zipFileEntries.set(zEntry.name, zEntry)
+  }
+  for (const mEntry of manifest.entries) {
+    if (!zipFileEntries.has(mEntry.path)) {
+      throw new Error(`ZIP archive is missing manifest entry: ${mEntry.path}`)
+    }
+  }
+  return zipFileEntries
+}
+
 async function signZipFile(zipPath, privateKeyPem, outPath) {
+  const target = resolve(outPath ?? zipPath)
+  mkdirSync(dirname(target), { recursive: true })
+
+  const stageDir = await mkdtemp(join(tmpdir(), 'dsh-runtime-sign-'))
+  const tmp = target + '.' + String(process.pid) + '.signing.tmp'
   const archive = await openZipArchive(zipPath)
   const writeEntries = []
   try {
@@ -77,7 +103,17 @@ async function signZipFile(zipPath, privateKeyPem, outPath) {
     if (manifestEntry === undefined) throw new Error('ZIP does not contain runtime.json')
     const rawManifest = JSON.parse((await archive.readEntryBuffer(manifestEntry, MAX_MANIFEST_BYTES)).toString('utf8'))
     const payload = isSignedDocument(rawManifest) ? rawManifest.payload : rawManifest
-    const signed = signDocument(payload, privateKeyPem)
+    const expectedPlatform = payload !== null && typeof payload === 'object' ? payload.platform : undefined
+    if (expectedPlatform !== 'win-x64' && expectedPlatform !== 'mac-arm64') {
+      throw new Error(`Unsupported manifest platform: ${String(expectedPlatform)}`)
+    }
+    const checked = validateAgentRuntimeManifest(payload, expectedPlatform)
+    if (!checked.ok) {
+      throw new Error(`Invalid runtime manifest in ${zipPath}: ${checked.reason}`)
+    }
+    const manifest = checked.value
+    const zipFileEntries = matchManifestToZipEntries(manifest, archive.entries)
+    const signed = signDocument(manifest, privateKeyPem)
     writeEntries.push({
       name: 'runtime.json',
       kind: 'file',
@@ -85,40 +121,53 @@ async function signZipFile(zipPath, privateKeyPem, outPath) {
       executable: false,
     })
 
-    for (const entry of archive.entries) {
-      if (entry.name === 'runtime.json' || entry.isDirectory) continue
-      const buf = await archive.readEntryBuffer(entry, 512 * 1024 * 1024)
-      if (entry.isSymlink) {
+    for (const mEntry of manifest.entries) {
+      const zEntry = zipFileEntries.get(mEntry.path)
+      if (mEntry.kind === 'symlink') {
+        if (!zEntry.isSymlink) throw new Error(`Entry type mismatch for symlink ${mEntry.path}`)
+        const buf = await archive.readEntryBuffer(zEntry, 4096)
+        const targetStr = buf.toString('utf8')
+        const sha = createHash('sha256').update(buf).digest('hex')
+        if (targetStr !== mEntry.target || buf.length !== mEntry.size || sha !== mEntry.sha256) {
+          throw new Error(`Symlink metadata mismatch for ${mEntry.path}`)
+        }
         writeEntries.push({
-          name: entry.name,
+          name: mEntry.path,
           kind: 'symlink',
-          target: buf.toString('utf8'),
+          target: targetStr,
         })
       } else {
+        if (zEntry.isSymlink) throw new Error(`Entry type mismatch for file ${mEntry.path}`)
+        const dest = join(stageDir, mEntry.path)
+        await mkdir(dirname(dest), { recursive: true })
+        const extracted = await archive.extractEntryToFile(zEntry, dest, mEntry.size)
+        if (extracted.size !== mEntry.size || extracted.sha256 !== mEntry.sha256) {
+          throw new Error(`Entry integrity mismatch for ${mEntry.path}`)
+        }
         writeEntries.push({
-          name: entry.name,
+          name: mEntry.path,
           kind: 'file',
-          data: buf,
-          executable: entry.executable,
+          sourcePath: dest,
+          executable: mEntry.executable === true,
         })
       }
     }
-  } finally {
-    await archive.close()
-  }
 
-  const target = resolve(outPath ?? zipPath)
-  const tmp = target + '.' + String(process.pid) + '.signing.tmp'
-  try {
+    await archive.close()
     await createZipArchive(writeEntries, tmp)
     renameSync(tmp, target)
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => undefined)
     throw err
+  } finally {
+    await archive.close().catch(() => undefined)
+    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 
 async function verifyZipFile(zipPath, keys) {
+  const scratchDir = await mkdtemp(join(tmpdir(), 'dsh-runtime-verify-'))
+  const scratchFile = join(scratchDir, 'entry.bin')
   const archive = await openZipArchive(zipPath)
   try {
     const manifestEntry = archive.entries.find(e => e.name === 'runtime.json')
@@ -126,9 +175,37 @@ async function verifyZipFile(zipPath, keys) {
     const rawManifest = JSON.parse((await archive.readEntryBuffer(manifestEntry, MAX_MANIFEST_BYTES)).toString('utf8'))
     const res = verifyDocument(rawManifest, keys)
     if (!res.ok) throw new Error(`${res.path} ${res.reason}`)
-    return { manifest: res.value, keyId: rawManifest.signature.keyId }
+    const expectedPlatform = res.value !== null && typeof res.value === 'object' ? res.value.platform : undefined
+    if (expectedPlatform !== 'win-x64' && expectedPlatform !== 'mac-arm64') {
+      throw new Error(`Unsupported manifest platform: ${String(expectedPlatform)}`)
+    }
+    const checked = validateAgentRuntimeManifest(res.value, expectedPlatform)
+    if (!checked.ok) throw new Error(`Invalid manifest structure: ${checked.reason}`)
+    const manifest = checked.value
+    const zipFileEntries = matchManifestToZipEntries(manifest, archive.entries)
+
+    for (const mEntry of manifest.entries) {
+      const zEntry = zipFileEntries.get(mEntry.path)
+      if (mEntry.kind === 'symlink') {
+        if (!zEntry.isSymlink) throw new Error(`Expected symlink for ${mEntry.path}`)
+        const buf = await archive.readEntryBuffer(zEntry, 4096)
+        const sha = createHash('sha256').update(buf).digest('hex')
+        if (buf.toString('utf8') !== mEntry.target || buf.length !== mEntry.size || sha !== mEntry.sha256) {
+          throw new Error(`Symlink metadata mismatch for ${mEntry.path}`)
+        }
+      } else {
+        if (zEntry.isSymlink) throw new Error(`Expected regular file for ${mEntry.path}`)
+        const extracted = await archive.extractEntryToFile(zEntry, scratchFile, mEntry.size)
+        if (extracted.size !== mEntry.size || extracted.sha256 !== mEntry.sha256) {
+          throw new Error(`Entry integrity mismatch for ${mEntry.path}`)
+        }
+      }
+    }
+
+    return { manifest, keyId: rawManifest.signature.keyId }
   } finally {
-    await archive.close()
+    await archive.close().catch(() => undefined)
+    await rm(scratchDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 
@@ -166,7 +243,13 @@ if (command === 'sign') {
   } else {
     const raw = JSON.parse(readFileSync(absTarget, 'utf8'))
     const payload = isSignedDocument(raw) ? raw.payload : raw
-    const signed = signDocument(payload, pem)
+    const expectedPlatform = payload !== null && typeof payload === 'object' ? payload.platform : undefined
+    if (expectedPlatform !== 'win-x64' && expectedPlatform !== 'mac-arm64') {
+      throw new Error(`Unsupported manifest platform: ${String(expectedPlatform)}`)
+    }
+    const checked = validateAgentRuntimeManifest(payload, expectedPlatform)
+    if (!checked.ok) throw new Error(`Invalid manifest structure: ${checked.reason}`)
+    const signed = signDocument(checked.value, pem)
     const dest = resolve(outPath ?? absTarget)
     mkdirSync(dirname(dest), { recursive: true })
     writeFileSync(dest, JSON.stringify(signed, null, 2) + '\n')

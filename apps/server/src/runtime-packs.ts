@@ -7,20 +7,30 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { createWriteStream, existsSync } from 'node:fs'
-import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
+import { access, mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
-import { basename, join } from 'node:path'
-import { crc32, inflateRawSync } from 'node:zlib'
+import { basename, join, resolve, sep } from 'node:path'
+import { Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { promisify } from 'node:util'
+import { crc32, inflateRaw } from 'node:zlib'
 import {
+  AGENT_RUNTIME_PUBLIC_KEYS,
   isSignedDocument,
+  verifyDocument,
   type AgentRuntimePlatform,
   type ProfileSpec,
+  type PublicKeyRecord,
 } from '@dsh-desktop-pro/protocol'
 import type { ServerConfig } from './config.ts'
-import type { Db } from './db.ts'
+import { retryTransaction, type Db } from './db.ts'
 import { HttpError } from './http.ts'
 
+const inflateRawAsync = promisify(inflateRaw)
+
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+const MAX_TOTAL_ENTRIES = 50_000
+const MAX_CD_BYTES = 64 * 1024 * 1024
 const EOCD_SIG = 0x06054b50
 const ZIP64_EOCD_LOCATOR_SIG = 0x07064b50
 const ZIP64_EOCD_SIG = 0x06064b50
@@ -47,6 +57,20 @@ function readU64LE(buf: Buffer, offset: number): number {
   return val
 }
 
+async function readExact(fh: Awaited<ReturnType<typeof open>>, length: number, position: number, fileSize: number): Promise<Buffer> {
+  if (!Number.isSafeInteger(length) || length < 0 || !Number.isSafeInteger(position) || position < 0 || position + length > fileSize) {
+    throw new HttpError(400, 'invalid_runtime_pack', 'zip read range out of bounds')
+  }
+  const buf = Buffer.alloc(length)
+  let filled = 0
+  while (filled < length) {
+    const { bytesRead } = await fh.read(buf, filled, length - filled, position + filled)
+    if (bytesRead === 0) throw new HttpError(400, 'invalid_runtime_pack', 'unexpected EOF in zip archive')
+    filled += bytesRead
+  }
+  return buf
+}
+
 function parseZip64Extra(extra: Buffer, needUncomp: boolean, needComp: boolean, needOffset: boolean): {
   uncompressedSize?: number
   compressedSize?: number
@@ -61,15 +85,18 @@ function parseZip64Extra(extra: Buffer, needUncomp: boolean, needComp: boolean, 
     if (id === 0x0001) {
       let cur = pos
       const out: { uncompressedSize?: number; compressedSize?: number; localHeaderOffset?: number } = {}
-      if (needUncomp && cur + 8 <= pos + size) {
+      if (needUncomp) {
+        if (cur + 8 > pos + size) throw new HttpError(400, 'invalid_runtime_pack', 'truncated zip64 uncompressed size')
         out.uncompressedSize = readU64LE(extra, cur)
         cur += 8
       }
-      if (needComp && cur + 8 <= pos + size) {
+      if (needComp) {
+        if (cur + 8 > pos + size) throw new HttpError(400, 'invalid_runtime_pack', 'truncated zip64 compressed size')
         out.compressedSize = readU64LE(extra, cur)
         cur += 8
       }
-      if (needOffset && cur + 8 <= pos + size) {
+      if (needOffset) {
+        if (cur + 8 > pos + size) throw new HttpError(400, 'invalid_runtime_pack', 'truncated zip64 local header offset')
         out.localHeaderOffset = readU64LE(extra, cur)
       }
       return out
@@ -80,7 +107,10 @@ function parseZip64Extra(extra: Buffer, needUncomp: boolean, needComp: boolean, 
 }
 
 /** Extract and validate `runtime.json` from a ZIP file using bounded tail/header reads. */
-export async function readRuntimeManifestFromZip(zipPath: string): Promise<{
+export async function readRuntimeManifestFromZip(
+  zipPath: string,
+  publicKeys: readonly PublicKeyRecord[] = AGENT_RUNTIME_PUBLIC_KEYS,
+): Promise<{
   platform: AgentRuntimePlatform
   runtimeVersion: string
   pythonVersion: string
@@ -94,42 +124,50 @@ export async function readRuntimeManifestFromZip(zipPath: string): Promise<{
   try {
     const tailLen = Math.min(totalSize, 65_557)
     const tailStart = totalSize - tailLen
-    const tail = Buffer.alloc(tailLen)
-    await fh.read(tail, 0, tailLen, tailStart)
+    const tail = await readExact(fh, tailLen, tailStart, totalSize)
 
     let eocdOffset = -1
     for (let i = tailLen - 22; i >= 0; i--) {
-      if (tail.readUInt32LE(i) === EOCD_SIG && i + 22 + tail.readUInt16LE(i + 20) <= tailLen) {
+      if (tail.readUInt32LE(i) === EOCD_SIG && i + 22 + tail.readUInt16LE(i + 20) === tailLen) {
         eocdOffset = i
         break
       }
     }
     if (eocdOffset < 0) throw new HttpError(400, 'invalid_runtime_pack', 'zip end-of-central-directory missing')
+    if (tail.readUInt16LE(eocdOffset + 4) !== 0 || tail.readUInt16LE(eocdOffset + 6) !== 0) {
+      throw new HttpError(400, 'invalid_runtime_pack', 'multi-disk zip archives are not supported')
+    }
 
     let cdSize = tail.readUInt32LE(eocdOffset + 12)
     let cdOffset = tail.readUInt32LE(eocdOffset + 16)
     let totalEntries = tail.readUInt16LE(eocdOffset + 10)
 
+    const eocdAbsPos = tailStart + eocdOffset
     if (cdSize === 0xffffffff || cdOffset === 0xffffffff || totalEntries === 0xffff) {
-      if (eocdOffset < 20 || tail.readUInt32LE(eocdOffset - 20) !== ZIP64_EOCD_LOCATOR_SIG) {
+      if (eocdAbsPos < 20) throw new HttpError(400, 'invalid_runtime_pack', 'zip64 locator missing')
+      const locator = await readExact(fh, 20, eocdAbsPos - 20, totalSize)
+      if (locator.readUInt32LE(0) !== ZIP64_EOCD_LOCATOR_SIG) {
         throw new HttpError(400, 'invalid_runtime_pack', 'zip64 locator missing')
       }
-      const z64Off = readU64LE(tail, eocdOffset - 12)
-      if (z64Off + 56 > totalSize) throw new HttpError(400, 'invalid_runtime_pack', 'zip64 eocd out of range')
-      const z64 = Buffer.alloc(56)
-      await fh.read(z64, 0, 56, z64Off)
+      if (locator.readUInt32LE(4) !== 0 || locator.readUInt32LE(16) > 1) {
+        throw new HttpError(400, 'invalid_runtime_pack', 'multi-disk zip64 archive is not supported')
+      }
+      const z64Off = readU64LE(locator, 8)
+      const z64 = await readExact(fh, 56, z64Off, totalSize)
       if (z64.readUInt32LE(0) !== ZIP64_EOCD_SIG) throw new HttpError(400, 'invalid_runtime_pack', 'invalid zip64 eocd')
+      if (z64.readUInt32LE(16) !== 0 || z64.readUInt32LE(20) !== 0) {
+        throw new HttpError(400, 'invalid_runtime_pack', 'multi-disk zip64 eocd is not supported')
+      }
       totalEntries = readU64LE(z64, 32)
       cdSize = readU64LE(z64, 40)
       cdOffset = readU64LE(z64, 48)
     }
 
-    if (totalEntries > 50_000 || cdSize > 64 * 1024 * 1024 || cdOffset + cdSize > totalSize) {
+    if (totalEntries > MAX_TOTAL_ENTRIES || cdSize > MAX_CD_BYTES || cdOffset + cdSize > totalSize) {
       throw new HttpError(400, 'invalid_runtime_pack', 'zip central directory bounds exceeded')
     }
 
-    const cdBuf = Buffer.alloc(cdSize)
-    await fh.read(cdBuf, 0, cdSize, cdOffset)
+    const cdBuf = await readExact(fh, cdSize, cdOffset, totalSize)
 
     let pos = 0
     let manifestEntry: {
@@ -140,10 +178,14 @@ export async function readRuntimeManifestFromZip(zipPath: string): Promise<{
       localHeaderOffset: number
     } | undefined
 
-    for (let idx = 0; idx < totalEntries && pos + 46 <= cdBuf.length; idx++) {
+    for (let idx = 0; idx < totalEntries; idx++) {
+      if (pos + 46 > cdBuf.length) {
+        throw new HttpError(400, 'invalid_runtime_pack', 'truncated central directory header')
+      }
       if (cdBuf.readUInt32LE(pos) !== CD_SIG) {
         throw new HttpError(400, 'invalid_runtime_pack', 'corrupt central directory header')
       }
+      const flags = cdBuf.readUInt16LE(pos + 8)
       const method = cdBuf.readUInt16LE(pos + 10)
       const entryCrc = cdBuf.readUInt32LE(pos + 16)
       let compSize = cdBuf.readUInt32LE(pos + 20)
@@ -153,9 +195,18 @@ export async function readRuntimeManifestFromZip(zipPath: string): Promise<{
       const commentLen = cdBuf.readUInt16LE(pos + 32)
       let lfhOff = cdBuf.readUInt32LE(pos + 42)
       const headerEnd = pos + 46 + nameLen + extraLen + commentLen
-      if (headerEnd > cdBuf.length) break
-      const name = cdBuf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8')
-      if (name === 'runtime.json') {
+      if (headerEnd > cdBuf.length) {
+        throw new HttpError(400, 'invalid_runtime_pack', 'truncated central directory entry fields')
+      }
+      if ((flags & 0x0001) !== 0) {
+        throw new HttpError(400, 'invalid_runtime_pack', 'encrypted zip entries are not allowed')
+      }
+      const nameBuf = cdBuf.subarray(pos + 46, pos + 46 + nameLen)
+      const name = (flags & 0x0800) !== 0 ? nameBuf.toString('utf8') : nameBuf.toString('latin1')
+      if (name.toLowerCase() === 'runtime.json') {
+        if (name !== 'runtime.json' || manifestEntry !== undefined) {
+          throw new HttpError(400, 'invalid_runtime_pack', 'duplicate or case-mismatched runtime.json entry')
+        }
         if (compSize === 0xffffffff || uncompSize === 0xffffffff || lfhOff === 0xffffffff) {
           const z64Extra = parseZip64Extra(
             cdBuf.subarray(pos + 46 + nameLen, pos + 46 + nameLen + extraLen),
@@ -163,12 +214,23 @@ export async function readRuntimeManifestFromZip(zipPath: string): Promise<{
             compSize === 0xffffffff,
             lfhOff === 0xffffffff,
           )
+          if (uncompSize === 0xffffffff && z64Extra.uncompressedSize === undefined) {
+            throw new HttpError(400, 'invalid_runtime_pack', 'missing zip64 uncompressed size')
+          }
+          if (compSize === 0xffffffff && z64Extra.compressedSize === undefined) {
+            throw new HttpError(400, 'invalid_runtime_pack', 'missing zip64 compressed size')
+          }
+          if (lfhOff === 0xffffffff && z64Extra.localHeaderOffset === undefined) {
+            throw new HttpError(400, 'invalid_runtime_pack', 'missing zip64 local header offset')
+          }
           uncompSize = z64Extra.uncompressedSize ?? uncompSize
           compSize = z64Extra.compressedSize ?? compSize
           lfhOff = z64Extra.localHeaderOffset ?? lfhOff
         }
+        if (method === 0 && compSize !== uncompSize) {
+          throw new HttpError(400, 'invalid_runtime_pack', 'stored runtime.json size mismatch')
+        }
         manifestEntry = { method, crc32: entryCrc, compressedSize: compSize, uncompressedSize: uncompSize, localHeaderOffset: lfhOff }
-        break
       }
       pos = headerEnd
     }
@@ -178,17 +240,26 @@ export async function readRuntimeManifestFromZip(zipPath: string): Promise<{
       throw new HttpError(400, 'invalid_runtime_pack', 'runtime.json exceeds size limit')
     }
 
-    const lfh = Buffer.alloc(30)
-    await fh.read(lfh, 0, 30, manifestEntry.localHeaderOffset)
+    const lfh = await readExact(fh, 30, manifestEntry.localHeaderOffset, totalSize)
     if (lfh.readUInt32LE(0) !== LFH_SIG) throw new HttpError(400, 'invalid_runtime_pack', 'invalid local file header')
+    if ((lfh.readUInt16LE(6) & 0x0001) !== 0) {
+      throw new HttpError(400, 'invalid_runtime_pack', 'encrypted runtime.json is not allowed')
+    }
     const dataOffset = manifestEntry.localHeaderOffset + 30 + lfh.readUInt16LE(26) + lfh.readUInt16LE(28)
-    const compBuf = Buffer.alloc(manifestEntry.compressedSize)
-    await fh.read(compBuf, 0, manifestEntry.compressedSize, dataOffset)
+    const compBuf = await readExact(fh, manifestEntry.compressedSize, dataOffset, totalSize)
 
     let rawJsonBuf: Buffer
-    if (manifestEntry.method === 0) rawJsonBuf = compBuf
-    else if (manifestEntry.method === 8) rawJsonBuf = inflateRawSync(compBuf, { maxOutputLength: MAX_MANIFEST_BYTES })
-    else throw new HttpError(400, 'invalid_runtime_pack', 'unsupported compression method for runtime.json')
+    if (manifestEntry.method === 0) {
+      rawJsonBuf = compBuf
+    } else if (manifestEntry.method === 8) {
+      try {
+        rawJsonBuf = await inflateRawAsync(compBuf, { maxOutputLength: MAX_MANIFEST_BYTES })
+      } catch {
+        throw new HttpError(400, 'invalid_runtime_pack', 'corrupt compressed runtime.json')
+      }
+    } else {
+      throw new HttpError(400, 'invalid_runtime_pack', 'unsupported compression method for runtime.json')
+    }
 
     if (crc32(rawJsonBuf) !== manifestEntry.crc32 || rawJsonBuf.length !== manifestEntry.uncompressedSize) {
       throw new HttpError(400, 'invalid_runtime_pack', 'runtime.json checksum mismatch')
@@ -201,8 +272,17 @@ export async function readRuntimeManifestFromZip(zipPath: string): Promise<{
       throw new HttpError(400, 'invalid_runtime_pack', 'runtime.json is not valid JSON')
     }
 
-    const signed = isSignedDocument(parsedDoc)
-    const payload = isSignedDocument(parsedDoc) ? parsedDoc.payload : parsedDoc
+    let signed = false
+    let payload: unknown = parsedDoc
+    if (isSignedDocument(parsedDoc)) {
+      const verified = verifyDocument(parsedDoc, publicKeys)
+      if (verified.ok) {
+        signed = true
+        payload = verified.value
+      } else {
+        payload = parsedDoc.payload
+      }
+    }
     if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
       throw new HttpError(400, 'invalid_runtime_pack', 'invalid runtime manifest payload')
     }
@@ -222,7 +302,7 @@ export async function readRuntimeManifestFromZip(zipPath: string): Promise<{
     if (typeof pythonVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(pythonVersion)) {
       throw new HttpError(400, 'invalid_runtime_pack', 'invalid pythonVersion')
     }
-    if (!Array.isArray(rec['entries']) || rec['entries'].length === 0 || rec['entries'].length > 50_000) {
+    if (!Array.isArray(rec['entries']) || rec['entries'].length === 0 || rec['entries'].length > MAX_TOTAL_ENTRIES) {
       throw new HttpError(400, 'invalid_runtime_pack', 'invalid manifest entries')
     }
 
@@ -234,7 +314,12 @@ export async function readRuntimeManifestFromZip(zipPath: string): Promise<{
 
 export function createRuntimePackStore(db: Db, tenantId: string, config: ServerConfig) {
   function tenantDir(): string {
-    return join(config.runtimePacksDir, tenantId)
+    const root = resolve(config.runtimePacksDir)
+    const dir = resolve(root, tenantId)
+    if (!dir.startsWith(root + sep)) {
+      throw new Error('resolved tenant runtime pack directory escapes base directory')
+    }
+    return dir
   }
 
   function diskPathFor(sha256: string): string {
@@ -247,60 +332,85 @@ export function createRuntimePackStore(db: Db, tenantId: string, config: ServerC
   }
 
   function safeFilename(requested: string | undefined, runtimeVersion: string, platform: AgentRuntimePlatform): string {
-    const clean = basename(requested ?? '').replace(/[^A-Za-z0-9._-]/g, '_')
-    if (clean !== '' && clean !== '.' && clean !== '..' && clean.toLowerCase().endsWith('.zip')) {
-      return clean.slice(0, 120)
+    const clean = basename(requested ?? '').replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '')
+    if (clean !== '' && clean.toLowerCase().endsWith('.zip') && clean.length > 4) {
+      const stem = clean.slice(0, -4).slice(0, 116)
+      return stem + '.zip'
     }
     return `dsh-agent-runtime-${runtimeVersion}-${platform}.zip`
   }
 
+  // Best-effort cleanup of stale .tmp-*.zip left behind by an interrupted upload.
+  void (async () => {
+    try {
+      const dir = tenantDir()
+      const entries = await readdir(dir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (entry.isFile() && entry.name.startsWith('.tmp-') && entry.name.endsWith('.zip')) {
+          await rm(join(dir, entry.name), { force: true }).catch(() => undefined)
+        }
+      }
+    } catch {
+      // Directory may not exist yet
+    }
+  })()
+
   async function uploadFromStream(req: IncomingMessage, requestedFilename: string | undefined, uploadedBy: string): Promise<HostedRuntimePack> {
+    const contentLengthHeader = req.headers['content-length']
+    if (typeof contentLengthHeader === 'string') {
+      const declared = Number(contentLengthHeader)
+      if (Number.isFinite(declared) && declared > config.runtimePackMaxBytes) {
+        req.resume()
+        throw new HttpError(413, 'package_too_large', 'runtime pack exceeds configured maximum size')
+      }
+    }
+
     const dir = tenantDir()
     await mkdir(dir, { recursive: true })
     const tmpPath = join(dir, '.tmp-' + randomBytes(8).toString('hex') + '.zip')
     const out = createWriteStream(tmpPath, { flags: 'w', mode: 0o600 })
     const hash = createHash('sha256')
     let sizeBytes = 0
-
-    try {
-      for await (const rawChunk of req) {
-        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk)
+    const meter = new Transform({
+      transform(rawChunk, _encoding, callback) {
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array)
         sizeBytes += chunk.length
         if (sizeBytes > config.runtimePackMaxBytes) {
-          throw new HttpError(413, 'package_too_large', 'runtime pack exceeds configured maximum size')
+          callback(new HttpError(413, 'package_too_large', 'runtime pack exceeds configured maximum size'))
+          return
         }
         hash.update(chunk)
-        await new Promise<void>((resolve, reject) => {
-          const onErr = (err: Error): void => { reject(err) }
-          out.once('error', onErr)
-          if (!out.write(chunk)) {
-            out.once('drain', () => { out.off('error', onErr); resolve() })
-          } else {
-            out.off('error', onErr)
-            resolve()
-          }
-        })
-      }
-      await new Promise<void>((resolve, reject) => {
-        out.once('error', reject)
-        out.end(() => { resolve() })
-      })
+        callback(null, chunk)
+      },
+    })
 
+    let movedToFinal = false
+    try {
+      await pipeline(req, meter, out)
       if (sizeBytes === 0) throw new HttpError(400, 'invalid_runtime_pack', 'empty upload body')
       const sha256 = hash.digest('hex')
       const meta = await readRuntimeManifestFromZip(tmpPath)
       const filename = safeFilename(requestedFilename, meta.runtimeVersion, meta.platform)
       const finalPath = diskPathFor(sha256)
+      const existedBefore = existsSync(finalPath)
       await rename(tmpPath, finalPath)
+      movedToFinal = true
 
       const now = Date.now()
-      await db.transaction(async (tx) => {
-        await tx.run('DELETE FROM agent_runtime_packages WHERE tenant_id = $1 AND sha256 = $2', [tenantId, sha256])
-        await tx.run(
-          'INSERT INTO agent_runtime_packages (tenant_id, sha256, platform, runtime_version, python_version, filename, size_bytes, signed, uploaded_by, uploaded_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
-          [tenantId, sha256, meta.platform, meta.runtimeVersion, meta.pythonVersion, filename, sizeBytes, meta.signed ? 1 : 0, uploadedBy, now],
-        )
-      })
+      try {
+        await retryTransaction(db, async (tx) => {
+          await tx.run('DELETE FROM agent_runtime_packages WHERE tenant_id = $1 AND sha256 = $2', [tenantId, sha256])
+          await tx.run(
+            'INSERT INTO agent_runtime_packages (tenant_id, sha256, platform, runtime_version, python_version, filename, size_bytes, signed, uploaded_by, uploaded_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+            [tenantId, sha256, meta.platform, meta.runtimeVersion, meta.pythonVersion, filename, sizeBytes, meta.signed ? 1 : 0, uploadedBy, now],
+          )
+        })
+      } catch (err) {
+        if (!existedBefore) {
+          await rm(finalPath, { force: true }).catch(() => undefined)
+        }
+        throw err
+      }
 
       return {
         sha256,
@@ -316,8 +426,17 @@ export function createRuntimePackStore(db: Db, tenantId: string, config: ServerC
         filePresent: true,
       }
     } finally {
-      out.destroy()
-      await rm(tmpPath, { force: true }).catch(() => undefined)
+      if (!out.closed) {
+        out.destroy()
+        await new Promise<void>(resolveClose => {
+          if (out.closed) { resolveClose(); return }
+          out.once('close', () => { resolveClose() })
+          setTimeout(resolveClose, 500)
+        })
+      }
+      if (!movedToFinal) {
+        await rm(tmpPath, { force: true }).catch(() => undefined)
+      }
     }
   }
 
@@ -336,18 +455,21 @@ export function createRuntimePackStore(db: Db, tenantId: string, config: ServerC
       'SELECT sha256, platform, runtime_version, python_version, filename, size_bytes, signed, uploaded_by, uploaded_at FROM agent_runtime_packages WHERE tenant_id = $1 ORDER BY uploaded_at DESC',
       [tenantId],
     )
-    return rows.map(row => ({
-      sha256: row.sha256,
-      platform: row.platform,
-      runtimeVersion: row.runtime_version,
-      pythonVersion: row.python_version,
-      filename: row.filename,
-      sizeBytes: Number(row.size_bytes),
-      signed: Number(row.signed) === 1,
-      uploadedBy: row.uploaded_by,
-      uploadedAt: Number(row.uploaded_at),
-      downloadUrl: downloadUrlFor(row.sha256, row.filename),
-      filePresent: existsSync(diskPathFor(row.sha256)),
+    return Promise.all(rows.map(async (row) => {
+      const filePresent = await access(diskPathFor(row.sha256)).then(() => true, () => false)
+      return {
+        sha256: row.sha256,
+        platform: row.platform,
+        runtimeVersion: row.runtime_version,
+        pythonVersion: row.python_version,
+        filename: row.filename,
+        sizeBytes: Number(row.size_bytes),
+        signed: Number(row.signed) === 1,
+        uploadedBy: row.uploaded_by,
+        uploadedAt: Number(row.uploaded_at),
+        downloadUrl: downloadUrlFor(row.sha256, row.filename),
+        filePresent,
+      }
     }))
   }
 
@@ -365,7 +487,6 @@ export function createRuntimePackStore(db: Db, tenantId: string, config: ServerC
     )
     if (row === undefined) return undefined
     const filePath = diskPathFor(sha256)
-    if (!existsSync(filePath)) return undefined
     return { sha256, filename: row.filename, sizeBytes: Number(row.size_bytes), filePath }
   }
 
@@ -377,30 +498,34 @@ export function createRuntimePackStore(db: Db, tenantId: string, config: ServerC
   }> {
     if (!/^[0-9a-f]{64}$/i.test(rawSha256)) throw new HttpError(404, 'runtime_pack_not_found')
     const sha256 = rawSha256.toLowerCase()
-    const existing = await db.get<{ filename: string; platform: string; runtime_version: string }>(
-      'SELECT filename, platform, runtime_version FROM agent_runtime_packages WHERE tenant_id = $1 AND sha256 = $2',
-      [tenantId, sha256],
-    )
-    if (existing === undefined) throw new HttpError(404, 'runtime_pack_not_found')
-
-    if (!force) {
-      const activeProfiles = await db.all<{ id: string; name: string; spec: string }>(
-        'SELECT p.id, p.name, v.spec FROM profiles p JOIN profile_versions v ON v.tenant_id = p.tenant_id AND v.profile_id = p.id AND v.version = p.current_version WHERE p.tenant_id = $1 AND p.archived_at IS NULL ORDER BY p.name',
-        [tenantId],
+    const existing = await retryTransaction(db, async (tx) => {
+      const row = await tx.get<{ filename: string; platform: string; runtime_version: string }>(
+        'SELECT filename, platform, runtime_version FROM agent_runtime_packages WHERE tenant_id = $1 AND sha256 = $2',
+        [tenantId, sha256],
       )
-      const affected = activeProfiles.filter((row) => {
-        const parsed = JSON.parse(row.spec) as ProfileSpec
-        return Object.values(parsed.agentRuntime?.packages ?? {}).some(pkg => pkg?.sha256?.toLowerCase() === sha256)
-      })
-      if (affected.length > 0) {
-        throw new HttpError(409, 'runtime_pack_in_use', 'runtime pack is referenced by profiles', {
-          profiles: affected.map(p => ({ id: p.id, name: p.name })),
-        })
-      }
-    }
+      if (row === undefined) throw new HttpError(404, 'runtime_pack_not_found')
 
-    const removed = await db.run('DELETE FROM agent_runtime_packages WHERE tenant_id = $1 AND sha256 = $2', [tenantId, sha256])
-    if (removed === 0) throw new HttpError(404, 'runtime_pack_not_found')
+      if (!force) {
+        const activeProfiles = await tx.all<{ id: string; name: string; spec: string }>(
+          'SELECT p.id, p.name, v.spec FROM profiles p JOIN profile_versions v ON v.tenant_id = p.tenant_id AND v.profile_id = p.id AND v.version = p.current_version WHERE p.tenant_id = $1 AND p.archived_at IS NULL ORDER BY p.name',
+          [tenantId],
+        )
+        const affected = activeProfiles.filter((profileRow) => {
+          const parsed = JSON.parse(profileRow.spec) as ProfileSpec
+          return Object.values(parsed.agentRuntime?.packages ?? {}).some(pkg => pkg?.sha256?.toLowerCase() === sha256)
+        })
+        if (affected.length > 0) {
+          throw new HttpError(409, 'runtime_pack_in_use', 'runtime pack is referenced by profiles', {
+            profiles: affected.map(p => ({ id: p.id, name: p.name })),
+          })
+        }
+      }
+
+      const removed = await tx.run('DELETE FROM agent_runtime_packages WHERE tenant_id = $1 AND sha256 = $2', [tenantId, sha256])
+      if (removed === 0) throw new HttpError(404, 'runtime_pack_not_found')
+      return row
+    })
+
     await rm(diskPathFor(sha256), { force: true }).catch(() => undefined)
     return {
       sha256,

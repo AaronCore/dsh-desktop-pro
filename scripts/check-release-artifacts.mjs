@@ -89,18 +89,30 @@ for (const hook of [config.deb.afterInstall, config.deb.afterRemove, config.deb.
 }
 console.log('✓ DEB configuration agrees with builder architecture naming and package-owned format marker')
 
+import { compareRuntimeVersion } from '../src/main/agent-runtime.ts'
+
 // Validate Agent runtime pin manifest schema and platform filenames.
 const pin = JSON.parse(readFileSync(new URL('../runtime-packs/agent/pin.json', import.meta.url), 'utf8'))
 assert.equal(pin.schema, 'dsh-desktop-pro/agent-runtime-pin')
 assert.equal(pin.version, 1)
 assert.match(pin.runtimeVersion, /^\d+\.\d+\.\d+-r\d+$/)
 assert.match(pin.minAllowedVersion, /^\d+\.\d+\.\d+-r\d+$/)
+assert.ok(
+  compareRuntimeVersion(pin.minAllowedVersion, pin.runtimeVersion) <= 0,
+  `pin.minAllowedVersion (${pin.minAllowedVersion}) must not exceed pin.runtimeVersion (${pin.runtimeVersion})`,
+)
 assert.equal(pin.releaseTag, 'agent-runtime-v' + pin.runtimeVersion)
+const runtimeBaseVersion = pin.runtimeVersion.split('-r')[0]
 for (const plat of ['win-x64', 'mac-arm64']) {
   const pkg = pin.packages[plat]
   assert.ok(pkg, 'pin.json includes ' + plat)
   assert.equal(pkg.fileName, `dsh-agent-runtime-${pin.runtimeVersion}-${plat}.zip`)
   assert.ok(pkg.sha256 === '' || /^[0-9a-f]{64}$/.test(pkg.sha256))
+  assert.equal(
+    pkg.pythonInterpreter.version,
+    runtimeBaseVersion,
+    `pin.json ${plat} pythonInterpreter.version (${pkg.pythonInterpreter.version}) must match runtimeVersion (${runtimeBaseVersion})`,
+  )
   assert.match(pkg.pythonInterpreter.url, /^https:\/\//)
   assert.match(pkg.pythonInterpreter.sha256, /^[0-9a-f]{64}$/)
 }

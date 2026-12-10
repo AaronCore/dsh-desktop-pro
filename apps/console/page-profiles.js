@@ -440,7 +440,7 @@ export async function renderDetail(ctx, id, tab = 'config') {
   }
   const mine = bindings.filter(binding => binding.profile_id === id)
   const scope = '#/profiles/' + id
-  const isDirty = () => !archived && (JSON.stringify(draft.spec) !== JSON.stringify(saved) || draft.name !== profile.name || draft.description !== (profile.description ?? ''))
+  const isDirty = () => !archived && (stableJson(draft.spec) !== stableJson(saved) || draft.name !== profile.name || draft.description !== (profile.description ?? ''))
   const modelsDirty = () => stableJson(draft.spec.models ?? null) !== stableJson(saved.models ?? null)
   const toolsDirty = () => stableJson(draft.spec.tools ?? null) !== stableJson(saved.tools ?? null)
   const extensionsDirty = () => stableJson({ p: draft.spec.plugins ?? null, s: draft.spec.skills ?? null, sl: draft.spec.skillLibrary ?? null, m: draft.spec.mcp ?? null, ml: draft.spec.mcpLibrary ?? null })
@@ -1177,9 +1177,11 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
 
     const hostedHost = h('div', { class: 'stack' }, h('div', { class: 'caption' }, t('正在加载服务端托管包…')))
     const formatMb = (bytes) => (Number(bytes) / (1024 * 1024)).toFixed(1) + ' MB'
+    let hostedMaxBytes = null
     const refreshHosted = async () => {
       try {
         const res = await api('GET', '/admin/api/runtime-packs')
+        if (typeof res?.maxBytes === 'number' && res.maxBytes > 0) hostedMaxBytes = res.maxBytes
         const list = res?.packages ?? []
         if (list.length === 0) {
           hostedHost.replaceChildren(h('div', { class: 'caption' }, t('暂无已上传的运行时包；可直接上传官方或企业构建的运行时 zip，一键填入上方下载地址')))
@@ -1191,35 +1193,49 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
             h('div', { class: 'cell-sub' }, `Python ${p.pythonVersion} · ${formatMb(p.sizeBytes)}`)) },
           { label: t('来源与校验'), cell: p => h('div', {},
             badge(p.signed ? t('官方签名') : t('企业自建（需固定哈希）'), p.signed ? 'ok' : 'plain'),
+            !p.filePresent && ' ',
+            !p.filePresent && badge(t('文件缺失'), 'bad'),
             h('div', { class: 'cell-sub mono', title: p.sha256 }, p.sha256.slice(0, 12) + '…')) },
-          { label: '', className: 'right', cell: p => h('div', { class: 'row-actions' },
-            writable && button(t('填入当前策略'), { kind: 'small', onclick: () => {
-              pkgSetters[p.platform]?.(p.sha256, p.downloadUrl)
-              toast(t('已填入策略草稿，保存后下发给设备'))
-            } }),
-            writable && button(t('删除'), { kind: 'small', onclick: async () => {
-              try {
-                await api('DELETE', '/admin/api/runtime-packs/' + p.sha256)
-                toast(t('已删除托管运行时包'))
-                await refreshHosted()
-              } catch (err) {
-                if (err.code === 'runtime_pack_in_use') {
-                  const names = (err.profiles ?? []).map(pr => pr.name).join('、')
-                  if (await confirmAction({
-                    title: t('确认强制删除正在使用的运行时包？'),
-                    text: tf('以下场景包仍引用该哈希：{profiles}。删除后客户端将无法从本服务端下载它。', { profiles: names }),
-                    confirmLabel: t('强制删除'),
-                  })) {
-                    await api('DELETE', '/admin/api/runtime-packs/' + p.sha256 + '?force=1')
-                    toast(t('已强制删除托管运行时包'))
-                    await refreshHosted()
+          { label: '', className: 'right', cell: p => {
+            const fillBtn = writable ? button(t('填入当前策略'), {
+              kind: 'small',
+              disabled: !p.filePresent,
+              onclick: () => {
+                pkgSetters[p.platform]?.(p.sha256, p.downloadUrl)
+                toast(t('已填入策略草稿，保存后下发给设备'))
+              },
+            }) : null
+            const delBtn = writable ? button(t('删除'), {
+              kind: 'small',
+              onclick: () => busy(delBtn, async () => {
+                try {
+                  await api('DELETE', '/admin/api/runtime-packs/' + p.sha256)
+                  toast(t('已删除托管运行时包'))
+                  await refreshHosted()
+                } catch (err) {
+                  if (err.code === 'runtime_pack_in_use') {
+                    const names = (err.profiles ?? []).map(pr => pr.name).join('、')
+                    if (await confirmAction({
+                      title: t('确认强制删除正在使用的运行时包？'),
+                      text: tf('以下场景包仍引用该哈希：{profiles}。删除后客户端将无法从本服务端下载它。', { profiles: names }),
+                      confirmLabel: t('强制删除'),
+                    })) {
+                      try {
+                        await api('DELETE', '/admin/api/runtime-packs/' + p.sha256 + '?force=1')
+                        toast(t('已强制删除托管运行时包'))
+                        await refreshHosted()
+                      } catch (forceErr) {
+                        toast(forceErr.message, 'bad')
+                      }
+                    }
+                  } else {
+                    toast(err.message, 'bad')
                   }
-                } else {
-                  toast(err.message, 'bad')
                 }
-              }
-            } }),
-          ) },
+              }),
+            }) : null
+            return h('div', { class: 'row-actions' }, fillBtn, delBtn)
+          } },
         ], list))
       } catch (err) {
         hostedHost.replaceChildren(h('div', { class: 'caption' }, err.message))
@@ -1237,6 +1253,13 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
         const file = fileInput.files?.[0]
         fileInput.value = ''
         if (!file) return
+        if (hostedMaxBytes !== null && file.size > hostedMaxBytes) {
+          toast(tf('文件体积 ({size}) 超过服务端允许上限 ({max})', {
+            size: formatMb(file.size),
+            max: formatMb(hostedMaxBytes),
+          }), 'bad')
+          return
+        }
         await busy(uploadBtn, async () => {
           try {
             const uploaded = await apiBinary(

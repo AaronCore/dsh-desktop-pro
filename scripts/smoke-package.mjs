@@ -177,6 +177,10 @@ await assertPackagedRuntimeArchive(executable)
 const agentRuntimeResources = assertAgentRuntimeResources(executable)
 
 const smokeHome = await mkdtemp(join(tmpdir(), 'dsh-desktop-package-smoke-'))
+if (agentRuntimeResources.expectImportedRuntime) {
+  await mkdir(join(smokeHome, 'desktop'), { recursive: true })
+  await writeFile(join(smokeHome, 'desktop', 'settings.json'), JSON.stringify({ agentPythonSource: 'bundled' }) + '\n')
+}
 const emptyPath = join(smokeHome, 'empty-path')
 // AppRun's shell wrapper needs system utilities. Block developer runtimes at
 // the front of PATH while allowing bash/readlink; the managed runtime must
@@ -309,26 +313,54 @@ try {
         ...childEnv,
         Path: process.env['Path'] ?? process.env['PATH'] ?? 'C:\\Windows\\System32',
         PATH: pyBinDir + ';' + (process.env['PATH'] ?? 'C:\\Windows\\System32'),
+        NODE_PATH: join(currentRuntime, 'node_modules'),
       }
-      const pyTest = spawnSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'python -c "import pandas, docx, openpyxl; print(\'OK\')"'], {
+      const pyTest = spawnSync('pwsh', [
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+        'python -c "import sys, pandas, docx, openpyxl; print(sys.executable); print(\'OK\')"',
+      ], {
         env: pwshEnv,
         encoding: 'utf8',
         timeout: 30_000,
       })
-      if (pyTest.status !== 0 || !(pyTest.stdout ?? '').includes('OK')) {
+      if (pyTest.status !== 0 || !(pyTest.stdout ?? '').includes('OK') || !(pyTest.stdout ?? '').toLowerCase().includes(currentRuntime.toLowerCase())) {
         throw new Error('packaged Windows pwsh Python smoke failed: ' + (pyTest.stdout ?? '') + (pyTest.stderr ?? ''))
       }
-    } else {
-      const bashTest = spawnSync('/bin/bash', ['-c', 'python -c "import pandas, docx, openpyxl; print(\'OK\')"'], {
-        env: { ...childEnv, PATH: pyBinDir + ':/usr/bin:/bin' },
+      const nodeRes = spawnSync(executable, ['-e', "require('docx'); require('pptxgenjs'); console.log('NODE_OK')"], {
+        env: { ...pwshEnv, ELECTRON_RUN_AS_NODE: '1' },
         encoding: 'utf8',
         timeout: 30_000,
       })
-      if (bashTest.status !== 0 || !(bashTest.stdout ?? '').includes('OK')) {
+      if (nodeRes.status !== 0 || !(nodeRes.stdout ?? '').includes('NODE_OK')) {
+        throw new Error('packaged Windows NODE_PATH office libs smoke failed: ' + (nodeRes.stdout ?? '') + (nodeRes.stderr ?? ''))
+      }
+    } else {
+      const bashEnv = {
+        ...childEnv,
+        PATH: pyBinDir + ':/usr/bin:/bin',
+        NODE_PATH: join(currentRuntime, 'node_modules'),
+      }
+      const bashTest = spawnSync('/bin/bash', [
+        '-c',
+        'python -c "import sys, pandas, docx, openpyxl; print(sys.executable); print(\'OK\')"',
+      ], {
+        env: bashEnv,
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      if (bashTest.status !== 0 || !(bashTest.stdout ?? '').includes('OK') || !(bashTest.stdout ?? '').includes(currentRuntime)) {
         throw new Error('packaged macOS bash Python smoke failed: ' + (bashTest.stdout ?? '') + (bashTest.stderr ?? ''))
       }
+      const nodeRes = spawnSync(executable, ['-e', "require('docx'); require('pptxgenjs'); console.log('NODE_OK')"], {
+        env: { ...bashEnv, ELECTRON_RUN_AS_NODE: '1' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      if (nodeRes.status !== 0 || !(nodeRes.stdout ?? '').includes('NODE_OK')) {
+        throw new Error('packaged macOS NODE_PATH office libs smoke failed: ' + (nodeRes.stdout ?? '') + (nodeRes.stderr ?? ''))
+      }
     }
-    console.log('✓ packaged app imported Agent runtime and verified pandas/docx/openpyxl under shell')
+    console.log('✓ packaged app imported Agent runtime and verified sys.executable, pandas/docx/openpyxl, and NODE_PATH')
   }
   // This run has no system PATH at all, so the shims are the only `node` /
   // `dsh` / `pnpm` the Agent could find — exactly the position an end user

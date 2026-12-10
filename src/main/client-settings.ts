@@ -197,7 +197,7 @@ export function createClientSettingsStore(home: string) {
     if (!skip.has('agentPythonSource') && (merged.agentPythonSource === 'auto' || merged.agentPythonSource === 'bundled')) {
       next.agentPythonSource = merged.agentPythonSource
     }
-    if (!skip.has('agentRuntimeAutoImportDisabled') && merged.agentRuntimeAutoImportDisabled !== undefined) {
+    if (!skip.has('agentRuntimeAutoImportDisabled') && typeof merged.agentRuntimeAutoImportDisabled === 'boolean') {
       next.agentRuntimeAutoImportDisabled = merged.agentRuntimeAutoImportDisabled
     }
     saveSettings(next)

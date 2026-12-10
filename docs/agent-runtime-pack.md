@@ -142,10 +142,10 @@
 
 | 平台 | 来源 | 原因 |
 |---|---|---|
-| Windows x64 | python.org 官方 NuGet 包（`python`，内容在 `tools/` 目录下） | 官方给 CI 用的可重定位版本；Windows 二进制带 PSF 签名，杀毒和 AppLocker 发布者规则更容易放行；不含 tkinter，matplotlib 用 Agg 后端也不需要它 |
+| Windows x64 | python.org 官方 NuGet 包或 `python-build-standalone`（install_only 版本） | 初始设计优先考虑带 PSF 签名的 NuGet 包；因 python.org 在 3.12.10 后停止发布 Windows NuGet 二进制包（缺少 3.12.11–3.12.16 安全更新），Windows x64 已按本节回退策略切换为 `python-build-standalone` `3.12.16`，与 macOS arm64 版本统一 |
 | macOS arm64 | python-build-standalone（install_only 版本） | python.org 的 macOS 版本只有 .pkg 安装器，需要管理员密码，也不能重定位 |
 
-Windows 二进制的 PSF 签名要在 CI 里用 `Get-AuthenticodeSignature` 验证。如果发现没签名，就退回 python-build-standalone，其他设计不受影响。
+Windows 二进制的 PSF 签名要在 CI 里用 `Get-AuthenticodeSignature` 验证（使用 NuGet `.nupkg` 时强制校验；按上述回退策略改用 `python-build-standalone` 时在构建脚本中跳过 PSF Authenticode 校验，仍保留 `.nupkg` 校验分支，其他设计不受影响）。
 
 ### 2.2 命名与结构
 
@@ -461,7 +461,7 @@ zip 里自带的逐文件哈希只能发现文件损坏：造一个恶意 zip，
 - 5.4 的启动时核对照常进行；发现不一致时只停用并上报，不自动修复（客户端没有写权限）。
 - 当前用户能写这个目录时，不把它当作加固部署，按普通的 A 渠道处理。
 
-这一项已完成实现（见 [agent-runtime.ts](file:///Users/bruce/Documents/vscode-projects/dsh-desktop-pro/src/main/agent-runtime.ts) 的 `findHardenedSystemRuntime` 与设置页状态展示）。
+这一项已完成实现（见 [agent-runtime.ts](../src/main/agent-runtime.ts) 的 `findHardenedSystemRuntime` 与设置页状态展示）。
 
 ### 5.8 相关的现有问题
 
@@ -498,8 +498,8 @@ zip 里自带的逐文件哈希只能发现文件损坏：造一个恶意 zip，
 | 环境到达 Agent | 通过真实的 dsh 运行时发起一次 shell 工具调用，确认命令里 `python` 解析到内置解释器，`PYTHONNOUSERSITE`、`NODE_PATH` 等变量都在 | 实机冒烟（两个平台） |
 | 不用重启 | 客户端运行中完成导入后，同一个 Agent 会话的下一条命令就能用上 Python | 实机冒烟 |
 | 更新 | 从带运行时的版本更新到内置版本相同的新版本：不重新导入，Agent 仍能用 Python；更新到内置版本更高的新版本：后台自动升级 | 实机冒烟 |
-| Windows 实机 | 打包客户端首次启动后导入内置运行时，用 `agentEnv()` 起 pwsh 执行 `python -c "import pandas, docx, openpyxl"`；PATH 同时有 `Path` / `PATH` 时确认前置生效；ACL 沙箱下用真实 Agent 跑一次办公 Skill 脚本，并用 `node` 生成一个 docx 和一个带图标的 pptx（覆盖 sharp）；全程不弹 UAC、SmartScreen 或防火墙提示 | 扩展 `scripts/smoke-package.mjs`，加 [agent-runtime-acceptance.md](file:///Users/bruce/Documents/vscode-projects/dsh-desktop-pro/docs/agent-runtime-acceptance.md) |
-| macOS 实机 | 在没装 CLT 的干净机器上：识别时不弹 CLT 对话框；`sandbox-exec` 下跑一次办公 Skill 脚本，并用 `node` 生成一个 docx 和一个带图标的 pptx；在已经给客户端授权过「文稿」的前提下，Python 读写文稿不再弹隐私提示；全程不弹 Gatekeeper 提示 | 扩展 `scripts/smoke-dmg.mjs`，加 [agent-runtime-acceptance.md](file:///Users/bruce/Documents/vscode-projects/dsh-desktop-pro/docs/agent-runtime-acceptance.md) |
+| Windows 实机 | 打包客户端首次启动后导入内置运行时，用 `agentEnv()` 起 pwsh 执行 `python -c "import pandas, docx, openpyxl"`；PATH 同时有 `Path` / `PATH` 时确认前置生效；ACL 沙箱下用真实 Agent 跑一次办公 Skill 脚本，并用 `node` 生成一个 docx 和一个带图标的 pptx（覆盖 sharp）；全程不弹 UAC、SmartScreen 或防火墙提示 | 扩展 `scripts/smoke-package.mjs`，加 [agent-runtime-acceptance.md](./agent-runtime-acceptance.md) |
+| macOS 实机 | 在没装 CLT 的干净机器上：识别时不弹 CLT 对话框；`sandbox-exec` 下跑一次办公 Skill 脚本，并用 `node` 生成一个 docx 和一个带图标的 pptx；在已经给客户端授权过「文稿」的前提下，Python 读写文稿不再弹隐私提示；全程不弹 Gatekeeper 提示 | 扩展 `scripts/smoke-dmg.mjs`，加 [agent-runtime-acceptance.md](./agent-runtime-acceptance.md) |
 | 运行时包 | 2.5 节的 CI 冒烟；发布出来的 zip 能用仓库里的公钥验签；`LICENSES/` 覆盖每个依赖 | `.github/workflows/agent-runtime.yml` |
 
 ## 8. Skill 内容与文档
