@@ -9,7 +9,7 @@
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -285,6 +285,23 @@ const readiness = new Promise((resolveReady, rejectReady) => {
   })
 })
 
+async function makeTreeWritable(rootDir) {
+  if (!existsSync(rootDir)) return
+  if (process.platform !== 'win32') await chmod(rootDir, 0o755).catch(() => {})
+  const entries = await readdir(rootDir, { withFileTypes: true }).catch(() => [])
+  const files = []
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue
+    const full = join(rootDir, entry.name)
+    if (entry.isDirectory()) await makeTreeWritable(full)
+    else if (entry.isFile()) files.push(full)
+  }
+  const mode = process.platform === 'win32' ? 0o666 : 0o644
+  for (let i = 0; i < files.length; i += 64) {
+    await Promise.all(files.slice(i, i + 64).map(file => chmod(file, mode).catch(() => {})))
+  }
+}
+
 try {
   const url = await readiness
   if (!output.includes('[desktop] dsh runtime: bundled')) {
@@ -540,5 +557,6 @@ try {
   // Chromium utility processes can release Cookies-journal a fraction after
   // the main Electron process exits on Windows. Node's recursive rm retry
   // handles that transient EBUSY without weakening any runtime assertion.
+  await makeTreeWritable(join(smokeHome, 'desktop', 'runtimes'))
   await rm(smokeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
 }

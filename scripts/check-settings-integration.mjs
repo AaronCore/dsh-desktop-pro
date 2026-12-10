@@ -282,7 +282,7 @@ try {
   const localDsh = join(home, 'dsh-local')
   mkdirSync(localDesktop, { recursive: true })
   mkdirSync(localDsh, { recursive: true })
-  writeFileSync(join(localDesktop, 'settings.json'), JSON.stringify({ connectionMode: 'smart', smartRuntimes: ['bundled'] }))
+  writeFileSync(join(localDesktop, 'settings.json'), JSON.stringify({ connectionMode: 'smart', smartRuntimes: ['bundled'], localWebPort: 0 }))
   app = await electron.launch({
     args: [join(root, '.build/main.mjs'), '--user-data-dir=' + join(home, 'chromium-local')],
     env: sanitizedElectronEnv({
@@ -297,7 +297,7 @@ try {
     }),
   })
   const localPage = await app.firstWindow()
-  await localPage.waitForFunction(() => document.title === 'Installed Harness Fixture', null, { timeout: 15_000 })
+  await localPage.waitForFunction(() => document.title === 'Installed Harness Fixture' && document.readyState === 'complete', null, { timeout: 15_000 })
   await localPage.evaluate(() => {
     const modal = document.createElement('section')
     modal.setAttribute('role', 'dialog')
@@ -309,7 +309,7 @@ try {
     })
     document.body.append(modal)
   })
-  await localPage.locator('.dsh-desktop-key-help').waitFor({ state: 'visible', timeout: 3_000 })
+  await localPage.locator('.dsh-desktop-key-help').waitFor({ state: 'visible', timeout: 10_000 })
   await localPage.locator('#fixture-api-key').fill('sk-invalid-fixture-key')
   await localPage.locator('#fixture-save-key').click()
   await localPage.waitForFunction(() => {

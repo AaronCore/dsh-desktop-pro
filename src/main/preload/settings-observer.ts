@@ -94,13 +94,19 @@ export function watchSettingsDialog(): () => void {
   // instead of forcing a synchronous relayout inside the observer callback.
   let scheduled = false
   let frame = 0
+  let fallbackTimer = 0
+  const runProbe = (): void => {
+    if (!scheduled) return
+    scheduled = false
+    cancelAnimationFrame(frame)
+    clearTimeout(fallbackTimer)
+    probe()
+  }
   const scheduleProbe = (): void => {
     if (scheduled) return
     scheduled = true
-    frame = requestAnimationFrame(() => {
-      scheduled = false
-      probe()
-    })
+    frame = requestAnimationFrame(runProbe)
+    fallbackTimer = window.setTimeout(runProbe, 100)
   }
   const observer = new MutationObserver(scheduleProbe)
   observer.observe(document.documentElement, { childList: true, subtree: true })
@@ -111,9 +117,11 @@ export function watchSettingsDialog(): () => void {
   probe()
   return () => {
     watching = false
+    scheduled = false
     setWorkbenchPluginMounted(false)
     lastIntegrationStatus = ''
     cancelAnimationFrame(frame)
+    clearTimeout(fallbackTimer)
     observer.disconnect()
     attributes.disconnect()
     ipcRenderer.removeListener('desktop:update:changed', onUpdate)
