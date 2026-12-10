@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { generateOrganizationKey } from '@dsh-desktop-pro/protocol'
 import {
   dshHomeForMode,
   hasIsolatedRuntimeSource,
@@ -11,7 +12,10 @@ import {
   normalizePluginPackageName,
   pluginCompatibilityFailureName,
   pluginCompatibilityFailureNames,
+  shouldOfferSharedPluginRecovery,
 } from '../src/main/data-home.ts'
+import { createEnterpriseController } from '../src/main/enterprise/controller.ts'
+import { PLAIN_CODEC } from '../src/main/enterprise/server-session.ts'
 
 function check(name, condition) {
   if (!condition) throw new Error('check failed: ' + name)
@@ -57,6 +61,22 @@ check('does not report the cordis include entry as a plugin package', pluginComp
 check('rejects a path-shaped plugin value', normalizePluginPackageName('/tmp/plugin.js') === undefined)
 check('rejects arbitrary diagnostic text as a plugin value', normalizePluginPackageName('plugin failed; remove everything') === undefined)
 
+check('frozen shared mode offers plugin recovery', shouldOfferSharedPluginRecovery({
+  selectable: true, frozenMode: 'shared', restartScheduled: false,
+}) === true)
+check('frozen isolated mode does not offer shared recovery', shouldOfferSharedPluginRecovery({
+  selectable: true, frozenMode: 'isolated', restartScheduled: false,
+}) === false)
+check('a scheduled data-mode restart does not offer recovery', shouldOfferSharedPluginRecovery({
+  selectable: true, frozenMode: 'shared', restartScheduled: true,
+}) === false)
+check('unselectable data mode does not offer recovery', shouldOfferSharedPluginRecovery({
+  selectable: false, frozenMode: 'shared', restartScheduled: false,
+}) === false)
+check('unset frozen mode does not offer recovery', shouldOfferSharedPluginRecovery({
+  selectable: true, frozenMode: undefined, restartScheduled: false,
+}) === false)
+
 const work = mkdtempSync(join(tmpdir(), 'dsh-desktop-data-home-'))
 try {
   const legacy = join(work, '.dsh-desktop')
@@ -85,6 +105,82 @@ try {
   check('legacy data remains when both namespaces exist', existsSync(join(legacy, 'legacy-only')))
 } finally {
   const target = resolve(work)
+  const root = resolve(tmpdir())
+  if (target.startsWith(root + '\\') || target.startsWith(root + '/')) rmSync(target, { recursive: true, force: true })
+}
+
+function controllerOptions(clientHome, managedDir) {
+  return {
+    clientHome,
+    managedDir,
+    clientVersion: '0.0.0',
+    chinese: () => false,
+    policyPluginPath: () => undefined,
+    secrets: () => PLAIN_CODEC,
+    openBrowser: async () => {},
+    runPluginCommand: async () => ({ ok: true, output: '' }),
+    dshVersion: () => undefined,
+    log: () => {},
+  }
+}
+
+const enrollmentWork = mkdtempSync(join(tmpdir(), 'dsh-desktop-enrollment-home-'))
+try {
+  const org = generateOrganizationKey()
+  const enrollment = {
+    schema: 'dsh-desktop-pro/enrollment',
+    version: 1,
+    server: 'https://dsh.acme.example',
+    organization: { id: 'acme', name: 'Acme' },
+    keys: [org.record],
+  }
+  const emptyManaged = join(enrollmentWork, 'empty-managed')
+  mkdirSync(emptyManaged)
+  const joinLegacy = join(enrollmentWork, 'self-join', '.dsh-desktop')
+  const joinBranded = join(enrollmentWork, 'self-join', '.bruc3van-dsh-desktop')
+  mkdirSync(join(joinLegacy, 'enterprise'), { recursive: true })
+  writeFileSync(join(joinLegacy, 'settings.json'), '{"connectionMode":"smart"}\n')
+  writeFileSync(join(joinLegacy, 'enterprise', 'enrollment.json'), JSON.stringify(enrollment))
+  const joined = createEnterpriseController(controllerOptions(joinBranded, emptyManaged))
+  const constructionSource = joined.source
+  check('self-join is personal before branded enrollment exists', joined.active() === false)
+  check('construction source is personal before reload', constructionSource.kind === 'personal')
+  check('legacy self-join migrates into the branded home', migrateLegacyClientHome(joinLegacy, joinBranded) === 'moved')
+  joined.reloadManagedSource()
+  check('reload activates the migrated self-join', joined.active() === true)
+  check('enterprise dsh home is under the branded client home', joined.dshHome() === join(joinBranded, 'enterprise', 'dsh'))
+  check('source getter reflects the migrated enrollment', joined.source.kind === 'server' && joined.source.joined === true)
+  check('reload does not keep the construction snapshot', constructionSource.kind === 'personal' && joined.source.kind === 'server')
+  joined.stop()
+
+  const systemManaged = join(enrollmentWork, 'system-managed')
+  mkdirSync(systemManaged)
+  writeFileSync(join(systemManaged, 'enrollment.json'), JSON.stringify(enrollment))
+  const systemLegacy = join(enrollmentWork, 'system-move', '.dsh-desktop')
+  const systemBranded = join(enrollmentWork, 'system-move', '.bruc3van-dsh-desktop')
+  mkdirSync(systemLegacy, { recursive: true })
+  writeFileSync(join(systemLegacy, 'settings.json'), '{"connectionMode":"smart"}\n')
+  const systemMoved = createEnterpriseController(controllerOptions(systemBranded, systemManaged))
+  check('system enrollment is active before client-home migration', systemMoved.active() === true)
+  check('legacy client home still migrates beside a system enrollment', migrateLegacyClientHome(systemLegacy, systemBranded) === 'moved')
+  systemMoved.reloadManagedSource()
+  check('system enrollment stays active after client-home migration', systemMoved.active() === true)
+  systemMoved.stop()
+
+  const systemKeptLegacy = join(enrollmentWork, 'system-keep', '.dsh-desktop')
+  const systemKeptBranded = join(enrollmentWork, 'system-keep', '.bruc3van-dsh-desktop')
+  mkdirSync(systemKeptLegacy, { recursive: true })
+  mkdirSync(systemKeptBranded, { recursive: true })
+  writeFileSync(join(systemKeptLegacy, 'settings.json'), '{"connectionMode":"smart"}\n')
+  writeFileSync(join(systemKeptBranded, 'settings.json'), '{"connectionMode":"smart"}\n')
+  const systemKept = createEnterpriseController(controllerOptions(systemKeptBranded, systemManaged))
+  check('system enrollment is active when branded home already exists', systemKept.active() === true)
+  check('an existing branded home is not migrated over a system enrollment', migrateLegacyClientHome(systemKeptLegacy, systemKeptBranded) === 'not-needed')
+  systemKept.reloadManagedSource()
+  check('system enrollment stays active when migration is not needed', systemKept.active() === true)
+  systemKept.stop()
+} finally {
+  const target = resolve(enrollmentWork)
   const root = resolve(tmpdir())
   if (target.startsWith(root + '\\') || target.startsWith(root + '/')) rmSync(target, { recursive: true, force: true })
 }

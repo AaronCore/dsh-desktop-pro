@@ -161,10 +161,10 @@ export interface JoinCheck {
 
 export function createEnterpriseController(options: EnterpriseOptions) {
   const root = join(options.clientHome, 'enterprise')
-  const source: ManagedSource = loadManagedSource(options.managedDir, root)
+  let source: ManagedSource = loadManagedSource(options.managedDir, root)
   /** Present when the person joined from settings; removing it is leaving. */
   const joinedPath = join(root, ENROLLMENT_FILE)
-  const joined = source.kind === 'server' && source.joined === true
+  let joined = source.kind === 'server' && source.joined === true
   const statePath = join(root, 'state.json')
   const retiredNoticePath = join(root, 'retired-notice.json')
   /** Present when the person chose personal mode on an enrolled machine that allows it. */
@@ -181,8 +181,14 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     }
     return false
   }
-  // Read once: switching either way restarts the client.
-  const personalChosen = isPersonalAllowed() && existsSync(personalChoicePath)
+  // Switching either way restarts the client; refresh only before freeze / prepare.
+  let personalChosen = isPersonalAllowed() && existsSync(personalChoicePath)
+  /** Re-read enrollment after client-home migration. Call only before freeze / prepare. */
+  function reloadManagedSource(): void {
+    source = loadManagedSource(options.managedDir, root)
+    joined = source.kind === 'server' && source.joined === true
+    personalChosen = isPersonalAllowed() && existsSync(personalChoicePath)
+  }
   let session: ServerSession | undefined
   let problems: string[] = []
   /** The newest revision whose local application finished, and whether it finished cleanly. */
@@ -319,19 +325,23 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     renameSync(temporary, statePath)
   }
 
-  /** Accept a fetched document unless it is older than what is already applied. */
-  function accept(state: DesiredState, from: 'file' | 'server'): boolean {
+  /**
+   * Cache a fetched document unless it is older than what this source already
+   * holds. `ignored` means the cache was left alone — callers must not apply
+   * the rejected document to disk.
+   */
+  function accept(state: DesiredState, from: 'file' | 'server'): 'accepted' | 'unchanged' | 'ignored' {
     const cached = readCache()
     if (cached !== undefined && cached.source === from && cached.state.organization.id === state.organization.id
       && state.revision < cached.state.revision) {
       options.log('[enterprise] ignored revision ' + String(state.revision) + ' older than ' + String(cached.state.revision))
-      return false
+      return 'ignored'
     }
     const stripIssuedAt = (doc: DesiredState): string => JSON.stringify({ ...doc, issuedAt: '' })
     const changed = cached === undefined || stripIssuedAt(cached.state) !== stripIssuedAt(state)
     writeCache(state, from)
     if (state.allowPersonal === false) rmSync(personalChoicePath, { force: true })
-    return changed
+    return changed ? 'accepted' : 'unchanged'
   }
 
   interface RetiredNotice { reason: string; kind: 'retired' | 'sign-in-required' }
@@ -574,6 +584,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   /** Server mode: look for a newer document now and then. */
   function startPolling(onRetired: (readiness: Readiness) => void): void {
     if (source.kind !== 'server' || !active() || pollTimer !== undefined) return
+    const { enrollment } = source
     const tick = async (): Promise<SyncOutcome> => {
       const current = serverSession()
       if (current === undefined || !current.isSignedIn()) return 'unavailable'
@@ -587,14 +598,18 @@ export function createEnterpriseController(options: EnterpriseOptions) {
           onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason })
           return 'applied'
         }
-        const changed = accept(state, 'server')
-        if (changed || (lastApplication !== undefined && lastApplication.revision !== state.revision)) {
+        const outcome = accept(state, 'server')
+        if (outcome === 'ignored') return 'unchanged'
+        const changed = outcome === 'accepted'
+        if (changed || (lastApplication !== undefined && lastApplication.revision < state.revision)) {
           pluginSyncFailures = 0
           nextPluginRetryAt = 0
         }
         // A partial application is retried even when the revision is unchanged:
         // otherwise one unavailable registry or locked file would wait for the next organisational edit.
-        if (changed || !lastApplication || lastApplication.revision !== state.revision || (!lastApplication.applied && Date.now() >= nextPluginRetryAt)) {
+        // An older revision is a replay or a rollback and is not applied; `changed`
+        // still covers a same-revision rewrite.
+        if (changed || lastApplication === undefined || lastApplication.revision < state.revision || (!lastApplication.applied && Date.now() >= nextPluginRetryAt)) {
           return await applyLive(state)
         }
         return 'unchanged'
@@ -604,7 +619,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
           onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: error.message })
         } else if (error instanceof SessionError && error.kind === 'sign-in-required') {
           writeRetiredNotice(error.message, 'sign-in-required')
-          onRetired({ kind: 'sign-in', organization: organizationName() ?? source.enrollment.organization.name, server: source.enrollment.server, personalAllowed: isPersonalAllowed(), reason: error.message, reasonKind: 'sign-in-required' })
+          onRetired({ kind: 'sign-in', organization: organizationName() ?? enrollment.organization.name, server: enrollment.server, personalAllowed: isPersonalAllowed(), reason: error.message, reasonKind: 'sign-in-required' })
         } else {
           wentOffline(error)
           options.log('[enterprise] refresh failed: ' + (error instanceof Error ? error.message : String(error)))
@@ -903,7 +918,11 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   }
 
   function managedUpdates(): DesiredState['updates'] | undefined {
-    return active() ? readCache()?.state.updates : undefined
+    if (!active()) return undefined
+    const cached = readCache()
+    if (cached !== undefined) return cached.state.updates
+    // File-mode documents are already on disk; the first session has no cache yet.
+    return source.kind === 'file' ? source.state.updates : undefined
   }
 
   /** The organisation's name when this machine lets the person opt out to personal mode. */
@@ -944,7 +963,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   }
 
   return {
-    source, active, dshHome, prepare, launchRequest, afterRuntimeReady, startPolling, checkNow,
+    get source() { return source },
+    reloadManagedSource, active, dshHome, prepare, launchRequest, afterRuntimeReady, startPolling, checkNow,
     overlaySettings, status, diagnostics, signOut, joinOrganisation, companySkills, setCompanySkill, companyMcps, setCompanyMcp, companyQuotas, managedUpdates, personalOption, choosePersonal, beforeLaunch,
     stop: () => {
       stopped = true

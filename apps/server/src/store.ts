@@ -254,6 +254,20 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     return (await db.all<UserRow>('SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 ORDER BY name', [tenantId])).map(toUser)
   }
 
+  async function usersByIds(ids: readonly string[]): Promise<User[]> {
+    if (ids.length === 0) return []
+    const unique = [...new Set(ids)]
+    const id = unique[0]
+    if (unique.length === 1 && id !== undefined) {
+      const found = await user(id)
+      return found === undefined ? [] : [found]
+    }
+    const params: Param[] = [tenantId, ...unique]
+    return (await db.all<UserRow>(
+      'SELECT ' + USER_COLUMNS + ' FROM users WHERE tenant_id = $1 AND id IN (' + unique.map((_, index) => '$' + String(index + 2)).join(', ') + ')',
+      params)).map(toUser)
+  }
+
   async function recoverAdmin(id: string): Promise<void> {
     await db.transaction(async tx => {
       const active = await tx.get("SELECT id FROM users WHERE tenant_id = $1 AND role = 'admin' AND status = 'active' LIMIT 1", [tenantId])
@@ -671,7 +685,7 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   return {
     db, tenantId, audit, bumpRevision, ensureTenant, updateTenant, updateTenantName, tenant, signingKey, publicKeys,
-    users, user, userByEmail, userByIdentity, userByAttribute, hasIdentity, attributeKeys, linkIdentity, createUser, updateUser, syncUserAttributes, recoverAdmin,
+    users, usersByIds, user, userByEmail, userByIdentity, userByAttribute, hasIdentity, attributeKeys, linkIdentity, createUser, updateUser, syncUserAttributes, recoverAdmin,
     departments, createDepartment, departmentByPath, departmentPath,
     profiles, profile, profileVersions, createProfile, updateProfile, archiveProfile, restoreProfile, bindings, bind, unbind, replaceBindings, profilesFor,
   }

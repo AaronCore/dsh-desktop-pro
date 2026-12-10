@@ -14,6 +14,10 @@ Every commit must carry a `Signed-off-by` line, certifying the [Developer Certif
 Signed-off-by: Your Name <you@example.com>
 ```
 
+Pull request 的 CI 会检查每个提交的 `Signed-off-by`。存量 `main` 上的提交不回溯补签。
+
+CI on pull requests checks `Signed-off-by` on each commit. Existing commits on `main` are not backfilled.
+
 开发环境与检查脚本见[开发指南](docs/development.zh.md)（[English](docs/development.md)）。
 
 See the [development guide](docs/development.md) ([中文](docs/development.zh.md)) for setup and checks.

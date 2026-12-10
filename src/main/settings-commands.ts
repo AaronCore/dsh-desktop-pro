@@ -422,5 +422,12 @@ export function createSettingsCommands(options: Options) {
       return { switched: false, error: error instanceof Error ? error.message : String(error) }
     }
   }
-  return { requestSmartRuntimesSave, requestLocalWebPortSave, requestDshDataModeSave, requestServerUrlSave, switchConnectionMode }
+  return {
+    requestSmartRuntimesSave,
+    requestLocalWebPortSave,
+    requestDshDataModeSave,
+    requestServerUrlSave,
+    switchConnectionMode,
+    isDataModeRestartScheduled: () => dataModeRestartScheduled,
+  }
 }

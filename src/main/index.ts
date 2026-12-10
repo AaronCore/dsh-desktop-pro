@@ -2353,6 +2353,8 @@ const pluginRecovery = createPluginRecoveryController({
   childPath,
   spawnOptions: () => SPAWN_NO_WINDOW,
   dshDataModeSelectable,
+  getActiveDshDataMode: () => activeDshDataMode,
+  dataModeRestartScheduled: () => settingsCommands.isDataModeRestartScheduled(),
   loadSettings,
   selectedDshDataMode,
   getWebUi: () => webUi,
@@ -2580,6 +2582,8 @@ if (!gotLock) {
           + (error instanceof Error ? error.message : String(error)))
       }
     }
+    // Self-join enrollment is visible only after the branded-home migration.
+    enterprise.reloadManagedSource()
     // Freeze this process on one DSH_HOME. A setting change is persisted for
     // the successor, while the old runtime's shutdown still clears the lock
     // and plugin seat belonging to the home it actually used.

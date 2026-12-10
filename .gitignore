@@ -5,8 +5,8 @@ node_modules/
 .runtime-archive/
 dist/
 release/
-shots/
-output/
+/shots/
+/output/
 .playwright-mcp/
 .playwright-cli/
 /nul
@@ -16,4 +16,11 @@ output/
 .output
 # Local management-server data (pnpm run server)
 /data/
-promo/
+/promo/
+/reviews/
+.env
+*.tsbuildinfo
+coverage/
+.vscode/
+.idea/
+Thumbs.db

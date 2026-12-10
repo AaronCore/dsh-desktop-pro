@@ -18,12 +18,12 @@ import { join } from 'node:path'
 import { API, keyFingerprint, normalizeKeyFingerprint, validateEnrollment, verifyDocument } from '@dsh-desktop-pro/protocol'
 import { createApp } from '../apps/server/src/app.ts'
 import { loadConfig } from '../apps/server/src/config.ts'
-import { describePostgresTarget, openDb } from '../apps/server/src/db.ts'
+import { describePostgresTarget, isRetryable, openDb } from '../apps/server/src/db.ts'
 import { discoverServer, PLAIN_CODEC, ServerSession, SessionError } from '../src/main/enterprise/server-session.ts'
 import { createEnterpriseController, parseJoinAddress } from '../src/main/enterprise/controller.ts'
 
 const work = mkdtempSync(join(tmpdir(), 'dsh-server-check-'))
-const litellm = { issued: [], deleted: [] }
+const litellm = { issued: [], deleted: [], deleteFailuresLeft: 0 }
 const gateway = createServer((req, res) => {
   let body = ''
   req.on('data', chunk => { body += chunk })
@@ -36,6 +36,11 @@ const gateway = createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ key, expires: new Date(Date.now() + 30 * 86_400_000).toISOString() }))
     } else if (req.url === '/key/delete') {
+      if (litellm.deleteFailuresLeft > 0) {
+        litellm.deleteFailuresLeft -= 1
+        res.writeHead(500).end('{"error":"busy"}')
+        return
+      }
       litellm.deleted.push(...json.keys)
       res.writeHead(200).end('{}')
     } else res.writeHead(404).end()
@@ -89,6 +94,12 @@ try {
   // ---- database target logging omits credentials ----
   assert.equal(describePostgresTarget('postgres://admin:topsecret@db.internal:5433/dsh'), 'db.internal:5433/dsh')
   assert.equal(describePostgresTarget('postgresql://u:pw@pg-host/prod'), 'pg-host:5432/prod')
+  // PostgreSQL SERIALIZABLE unique conflicts retry the same way as 40001.
+  assert.equal(isRetryable({ code: '40001' }), true)
+  assert.equal(isRetryable({ code: '23505' }), true)
+  assert.equal(isRetryable({ code: '23503' }), false)
+  assert.equal(isRetryable({ code: '40P01' }), false)
+  assert.equal(isRetryable(new Error('busy')), false)
   // ---- administration ----
   assert.equal((await admin('GET', '/admin/api/me', undefined, '')).status, 401)
   const initialBoot = (await admin('GET', '/admin/api/bootstrap', undefined, '')).body
@@ -200,6 +211,17 @@ try {
   const enrollment = validateEnrollment((await admin('GET', '/admin/api/enrollment')).body)
   assert.equal(enrollment.ok, true)
   assert.equal(enrollment.value.server, base)
+  {
+    const cross = { cookie: consoleCookie, 'sec-fetch-site': 'cross-site' }
+    const enrollmentCross = await fetch(base + '/admin/api/enrollment', { headers: cross })
+    const exportCross = await fetch(base + '/admin/api/usage/export', { headers: cross })
+    assert.equal(enrollmentCross.status, 403)
+    assert.equal((await enrollmentCross.json()).error, 'cross_site_request')
+    assert.equal(exportCross.status, 403)
+    assert.equal((await exportCross.json()).error, 'cross_site_request')
+    assert.equal((await fetch(base + '/admin/api/enrollment', { headers: { cookie: consoleCookie, 'sec-fetch-site': 'same-origin' } })).status, 200)
+    assert.equal((await fetch(base + '/admin/api/me', { headers: { cookie: consoleCookie, 'sec-fetch-site': 'cross-site' } })).status, 200, 'ordinary GET reads are not the download check')
+  }
 
   // ---- sign-in and the document ----
   const session = client('alice@acme.example', enrollment.value, 'alice')
@@ -277,6 +299,22 @@ try {
   assert.deepEqual(bob.tools.deny, ['bash'], 'another department does not receive Finance settings')
   assert.equal(bob.credentials.DSH_ORG_GATEWAY_KEY, 'sk-litellm-2')
 
+  const bobUser = await app.store.userByEmail('bob@acme.example')
+  const bobKeyRow = await app.store.db.get('SELECT id FROM devices WHERE user_id = $1', [bobUser.id])
+  const issuedBeforeRenew = litellm.issued.length
+  await app.store.db.run('UPDATE device_keys SET expires_at = $1 WHERE device_id = $2', [Date.now() + 60_000, bobKeyRow.id])
+  litellm.deleteFailuresLeft = 1
+  const kept = await app.composer.compose(bobUser, bobKeyRow.id)
+  assert.equal(kept.credentials.DSH_ORG_GATEWAY_KEY, 'sk-litellm-2', 'renewal keeps the stored key when LiteLLM delete fails')
+  assert.equal(litellm.issued.length, issuedBeforeRenew + 1, 'a replacement key is issued so it can be deleted')
+  const replacement = litellm.issued[issuedBeforeRenew].key
+  assert.ok(litellm.deleted.includes(replacement), 'the unused replacement is deleted after the previous key could not be revoked')
+  assert.equal(litellm.deleted.includes('sk-litellm-2'), false, 'the stored key stays live on LiteLLM')
+  const failedRevoke = await app.store.db.get("SELECT detail FROM audit_events WHERE action = 'gateway.key.revoke_failed' AND target = $1", [bobKeyRow.id])
+  assert.ok(failedRevoke, 'a failed LiteLLM delete is audited')
+  await app.store.db.run('UPDATE device_keys SET expires_at = $1 WHERE device_id = $2', [Date.now() + 30 * 86_400_000, bobKeyRow.id])
+  console.log('✓ LiteLLM renewal keeps the stored key when /key/delete fails')
+
   // ---- device proof and token lifetime ----
   const sessionFile = JSON.parse((await import('node:fs')).readFileSync(join(work, 'alice', 'session.json'), 'utf8'))
   const token = await fetch(base + API.token, { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: sessionFile.sealed, client_id: 'dsh-desktop-pro' }) })
@@ -314,6 +352,29 @@ try {
   const rolledBack = await session.fetchDesiredState()
   assert.ok(rolledBack.revision > changed.revision)
   assert.deepEqual(rolledBack.skills.map(skill => skill.name), ['invoice'], 'rollback restores the old spec as a new version')
+  const reportedDevice = async () => (await admin('GET', '/admin/api/devices')).body.find(row => row.id === session.deviceId())
+  const intermediate = {
+    revision: changed.revision, result: 'partial', problems: ['install still pending'],
+    clientVersion: '1.0.1', dshVersion: '0.2.2', appliedAt: new Date().toISOString(),
+  }
+  await session.reportStatus(intermediate)
+  const progress = await reportedDevice()
+  assert.deepEqual([progress.applied_revision, progress.applied_result, progress.applied_problems, progress.in_sync],
+    [changed.revision, 'partial', intermediate.problems, false], 'record intermediate progress after a newer document was served')
+  const lateFailure = { result: 'failed', problems: ['old failure'], clientVersion: '1.0.0', dshVersion: '0.2.1', appliedAt: new Date().toISOString() }
+  await session.reportStatus({ ...lateFailure, revision: state.revision })
+  await session.reportStatus(lateFailure)
+  const afterLate = await reportedDevice()
+  assert.deepEqual(
+    [afterLate.applied_revision, afterLate.applied_result, afterLate.applied_problems, afterLate.applied_at, afterLate.client_version, afterLate.dsh_version],
+    [changed.revision, 'partial', intermediate.problems, progress.applied_at, intermediate.clientVersion, intermediate.dshVersion],
+    'older and unversioned reports leave the latest application record intact',
+  )
+  assert.equal(await app.store.db.get("SELECT detail FROM audit_events WHERE action = 'desired-state.failed' AND target = $1", [session.deviceId()]), undefined,
+    'ignored reports do not emit an application failure')
+  await session.reportStatus({ ...intermediate, revision: rolledBack.revision, result: 'applied', problems: [] })
+  assert.equal((await reportedDevice()).in_sync, true, 'an application report for the served revision records its fingerprint')
+  console.log('✓ intermediate status reports advance applied state and late reports preserve the latest result')
   assert.equal((await admin('GET', '/admin/api/profiles/' + financeProfile.id)).body.versions.length, 3)
   const preview = (await admin('GET', '/admin/api/users/' + alice.id + '/desired-state')).body
   assert.equal(preview.credentials.DSH_ORG_GATEWAY_KEY, '••••••', 'previews never show keys')
@@ -390,6 +451,45 @@ try {
   const updatedDevice = (await admin('GET', '/admin/api/devices')).body.find(row => row.id === session.deviceId())
   assert.deepEqual(updatedDevice.profiles, [{ id: company.id, name: 'Company', version: 1 }, { id: financeProfile.id, name: 'Finance', version: 4 }], 'devices endpoint reflects latest profile versions even before device syncs')
   console.log('✓ a device is up to date when it holds what its person should have, whatever else changed')
+
+  {
+    const { revision } = await session.fetchDesiredState()
+    const db = app.store.db
+    const keyParams = [app.store.tenantId, session.deviceId()]
+    const key = await db.get('SELECT created_at FROM device_keys WHERE tenant_id = $1 AND device_id = $2', keyParams)
+    assert.ok(key)
+    const rotateKey = 'UPDATE device_keys SET created_at = $1 WHERE tenant_id = $2 AND device_id = $3'
+    // Observe the real database and composer calls to synchronize with a steady poll.
+    const { promise: steadyPoll, resolve: reachedSteadyPoll } = Promise.withResolvers()
+    const get = db.get
+    const expected = app.composer.expected
+    let polls = 0
+    let compositions = 0
+    db.get = async (...args) => {
+      const row = await get(...args)
+      if (args[0].includes('AS device_status') && ++polls === 2) reachedSteadyPoll()
+      return row
+    }
+    app.composer.expected = (...args) => {
+      compositions += 1
+      return expected(...args)
+    }
+    const timeout = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('device watch did not wake promptly')), 15_000).unref()
+    })
+    try {
+      const watch = session.watch(revision)
+      await Promise.race([steadyPoll, timeout, watch.then(() => assert.fail('an unchanged device must keep waiting'))])
+      await db.run(rotateKey, [key.created_at + 1, ...keyParams])
+      assert.deepEqual(await Promise.race([watch, timeout]), { revision, changed: true })
+      assert.equal(compositions, 2, 'compose once initially and once when the gateway key changes')
+    } finally {
+      db.get = get
+      app.composer.expected = expected
+      await db.run(rotateKey, [key.created_at, ...keyParams])
+    }
+    console.log('✓ steady device watches reuse the computed fingerprint and wake when a gateway key changes without a revision bump')
+  }
 
   // ---- console writes come from the console's own pages ----
   const forged = await fetch(base + '/admin/api/users', { method: 'POST', headers: { cookie: consoleCookie, origin: 'https://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Mallory' }) })

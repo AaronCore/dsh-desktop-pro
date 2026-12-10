@@ -492,6 +492,93 @@ try {
     }
   }
   {
+    // I9: after revision 5 is cached and applied, a still-signed revision 3 must
+    // not overwrite disk. HTTP self-join would otherwise replay an old document.
+    const org = generateOrganizationKey()
+    let served = {
+      ...base,
+      revision: 5,
+      skills: [{ name: 'policy', files: { 'SKILL.md': 'revision-five' } }],
+      tools: { deny: ['bash'] },
+    }
+    const logs = []
+    const mockServer = createServer((req, res) => {
+      const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+      if (path === '/v1/auth/token') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ access_token: 'at1', token_type: 'Bearer', expires_in: 3600, refresh_token: 'rt2', user: { id: 'u1', email: 'u@example.com', name: 'U' } }))
+        return
+      }
+      if (path === '/v1/desired-state') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(signDocument(served, org.privateKeyPem)))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{}')
+    })
+    await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve))
+    const addr = mockServer.address()
+    const baseUrl = 'http://127.0.0.1:' + String(addr.port)
+    const clientHome = join(work, 'revision-replay-client')
+    const entRoot = join(clientHome, 'enterprise')
+    const emptyManaged = join(work, 'revision-replay-managed')
+    mkdirSync(entRoot, { recursive: true })
+    mkdirSync(emptyManaged, { recursive: true })
+    mkdirSync(join(entRoot, 'dsh', 'profiles', 'web'), { recursive: true })
+    writeFileSync(join(entRoot, 'dsh', 'profiles', 'web', 'package.json'), JSON.stringify({ name: 'dsh-profile-web', dependencies: {}, dsh: { profile: { bundles: [] } } }))
+    writeFileSync(join(entRoot, 'dsh', 'profiles', 'web', 'cordis.patch.yml'), TEMPLATE)
+    const kp = generateKeyPairSync('ed25519')
+    writeFileSync(join(emptyManaged, 'enrollment.json'), JSON.stringify({ schema: 'dsh-desktop-pro/enrollment', version: 1, server: baseUrl, organization: { id: 'acme', name: 'Acme' }, keys: [org.record] }))
+    writeFileSync(join(entRoot, 'session.json'), JSON.stringify({ server: baseUrl, user: { id: 'u1', email: 'u@example.com', name: 'U' }, sealed: PLAIN_CODEC.seal('rt1') }))
+    writeFileSync(join(entRoot, 'device.json'), JSON.stringify({
+      server: baseUrl, deviceId: 'dev_1',
+      publicKey: kp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+      privateKey: PLAIN_CODEC.seal(kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()),
+    }))
+    const ctrl = createEnterpriseController({
+      clientHome, managedDir: emptyManaged, clientVersion: '1.0.0', chinese: () => true,
+      policyPluginPath: () => policy, secrets: () => PLAIN_CODEC, openBrowser: async () => {},
+      runPluginCommand: async () => ({ ok: true, output: '' }),
+      dshVersion: () => undefined, log: (line) => { logs.push(line) }, pollIntervalMs: 60_000,
+    })
+    try {
+      assert.deepEqual(await ctrl.prepare(false), { kind: 'ready' })
+      ctrl.startPolling(() => {})
+      assert.equal(await ctrl.checkNow(), 'applied')
+      assert.equal(ctrl.status().revision, 5)
+      assert.equal(read(join(entRoot, 'dsh'), 'skills', 'policy', 'SKILL.md'), 'revision-five')
+      served = {
+        ...base,
+        revision: 3,
+        skills: [{ name: 'policy', files: { 'SKILL.md': 'revision-three' } }],
+        tools: { deny: ['pwsh'] },
+      }
+      assert.equal(await ctrl.checkNow(), 'unchanged')
+      assert.equal(ctrl.status().revision, 5, 'cache keeps the newer revision')
+      assert.equal(JSON.parse(readFileSync(join(entRoot, 'state.json'), 'utf8')).state.revision, 5)
+      assert.equal(read(join(entRoot, 'dsh'), 'skills', 'policy', 'SKILL.md'), 'revision-five', 'disk is not rolled back to the older document')
+      const patches = read(join(entRoot, 'dsh'), 'profiles', 'web', 'cordis.patch.yml') + '\n' + (existsSync(join(entRoot, 'dsh', 'cordis.patch.yml')) ? read(join(entRoot, 'dsh'), 'cordis.patch.yml') : '')
+      assert.doesNotMatch(patches, /- pwsh/)
+      assert.match(patches, /- bash/)
+      assert.ok(logs.some(line => line.includes('ignored revision 3 older than 5')), 'the older document is logged as ignored')
+      served = {
+        ...base,
+        revision: 6,
+        skills: [{ name: 'policy', files: { 'SKILL.md': 'revision-six' } }],
+        tools: { deny: ['bash'] },
+      }
+      assert.equal(await ctrl.checkNow(), 'applied')
+      assert.equal(ctrl.status().revision, 6)
+      assert.equal(read(join(entRoot, 'dsh'), 'skills', 'policy', 'SKILL.md'), 'revision-six')
+      console.log('✓ poll ignores a still-signed older revision and keeps the newer document on disk')
+    } finally {
+      ctrl.stop()
+      mockServer.closeAllConnections()
+      await new Promise(resolve => mockServer.close(resolve))
+    }
+  }
+  {
     // Aligned model capabilities (maxTokens, input, reasoningEfforts) reconcile into cordis.patch.yml
     // and pass @deepseek-ai/dsh-llm-pi-ai runtime validation; org rename updates controller status.
     const dir = home()

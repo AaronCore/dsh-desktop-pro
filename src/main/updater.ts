@@ -212,6 +212,22 @@ export function defaultGithubApiUrl(allowOverride = true): string | undefined {
   return DEFAULT_GITHUB_API
 }
 
+/**
+ * A non-empty organisation feedUrl is the only source: omitting githubApiUrl
+ * makes loadFeed throw the json-feed error instead of calling the public API.
+ */
+export function resolveManagedUpdateSource(
+  managed: { feedUrl?: string } | undefined,
+  defaults: { feedUrl: string; githubApiUrl?: string },
+): { feedUrl: string; githubApiUrl?: string } {
+  const feedUrl = managed?.feedUrl?.trim()
+  if (feedUrl !== undefined && feedUrl !== '') return { feedUrl }
+  return {
+    feedUrl: defaults.feedUrl,
+    ...defaults.githubApiUrl !== undefined && { githubApiUrl: defaults.githubApiUrl },
+  }
+}
+
 /** Semver-ish compare: core numbers first, then prerelease (none > any). */
 export function compareVersions(left: string, right: string): number {
   const a = parseVersion(left)
@@ -1059,7 +1075,7 @@ function spawnWindowsInstaller(
 export function pruneOldInstallers(directory: string, keep: string): void {
   try {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.name === keep || !/^dsh-desktop-[\w.+-]+\.(?:exe|dmg|appimage)$/i.test(entry.name)) continue
+      if (!entry.isFile() || entry.name === keep || !/^dsh-desktop-[\w.+-]+\.(?:exe|dmg|appimage|deb)$/i.test(entry.name)) continue
       try { unlinkSync(join(directory, entry.name)) } catch { /* A running installer may still hold the file. */ }
     }
   } catch { /* Cleanup must not prevent a verified update. */ }

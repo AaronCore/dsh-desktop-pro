@@ -19,10 +19,10 @@ const reportedIntegrationFailures = new Set<string>()
 /** Called by the preload bridge when the native Cordis workbench plugin mounts or unmounts. */
 export function setWorkbenchPluginMounted(mounted: boolean): void {
   workbenchPluginMounted = mounted
-  if (mounted) {
-    removeSettingsIntegration()
-    reportSettingsIntegration({ state: 'mounted' })
-  }
+  // pagehide teardown and did-start-navigation already reset main-process status.
+  if (!mounted) return
+  removeSettingsIntegration()
+  reportSettingsIntegration({ state: 'mounted' })
 }
 
 function reportSettingsIntegration(status: SettingsIntegrationStatus): void {
@@ -111,6 +111,7 @@ export function watchSettingsDialog(): () => void {
   probe()
   return () => {
     watching = false
+    setWorkbenchPluginMounted(false)
     lastIntegrationStatus = ''
     cancelAnimationFrame(frame)
     observer.disconnect()

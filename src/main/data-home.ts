@@ -16,6 +16,15 @@ export function hasIsolatedRuntimeSource(runtimeIds: readonly string[]): boolean
   return runtimeIds.some((id) => id === 'installed' || id === 'npx' || id === 'bundled')
 }
 
+/** Shared-environment plugin recovery follows this process's frozen data mode. */
+export function shouldOfferSharedPluginRecovery(options: {
+  selectable: boolean
+  frozenMode: DshDataMode | undefined
+  restartScheduled: boolean
+}): boolean {
+  return options.selectable && !options.restartScheduled && options.frozenMode === 'shared'
+}
+
 /**
  * DSH wraps bundle resolution, import and activation failures in one of these
  * messages. Keep this deliberately narrow: changing data homes cannot repair a

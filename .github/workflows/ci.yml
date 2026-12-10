@@ -16,6 +16,19 @@ permissions:
   contents: read
 
 jobs:
+  dco:
+    name: DCO
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 检出 / Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: 校验 Signed-off-by / Check DCO
+        run: node scripts/check-dco.mjs --base ${{ github.event.pull_request.base.sha }} --head ${{ github.event.pull_request.head.sha }}
+
   contracts:
     name: 契约检查 ${{ matrix.os }} / Contracts ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

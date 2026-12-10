@@ -209,7 +209,7 @@ interface QuotaRow {
   period: Period; metric: Metric; amount: number; action: QuotaAction; fallback_model: string | null; updated_at: number
 }
 
-const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/
+export const CATALOG_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/
 const toYuan = (micros: number | null): number | null => (micros === null || micros === undefined ? null : Number(micros) / MILLION)
 const toMicros = (value: unknown, field: string): number | null => {
   if (value === null || value === undefined || value === '') return null
@@ -354,7 +354,7 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
   }
 
   async function saveModel(id: string, input: Record<string, unknown>, createOnly = false): Promise<CatalogModel> {
-    if (!MODEL_ID.test(id)) throw new HttpError(400, 'invalid_model_id')
+    if (!CATALOG_MODEL_ID.test(id)) throw new HttpError(400, 'invalid_model_id')
     const existing = await model(id)
     const upstreamId = typeof input['upstreamId'] === 'string' ? input['upstreamId'] : existing?.upstreamId
     if (upstreamId === undefined || await upstreamTarget(upstreamId) === undefined) throw new HttpError(400, 'upstream_not_found')
@@ -439,8 +439,8 @@ export function createMetering(db: Db, tenantId: string, sealer: Sealer, config:
       if (!upstreamModel) throw new HttpError(400, 'invalid_model_id')
       if (registered.has(upstreamModel)) continue
       const scoped = upstreamId + '/' + upstreamModel
-      const alias = MODEL_ID.test(scoped) && !usedIds.has(scoped) ? scoped : upstreamId + '/' + sha256(upstreamModel).slice(0, 20)
-      const id = MODEL_ID.test(upstreamModel) && !usedIds.has(upstreamModel) ? upstreamModel : alias
+      const alias = CATALOG_MODEL_ID.test(scoped) && !usedIds.has(scoped) ? scoped : upstreamId + '/' + sha256(upstreamModel).slice(0, 20)
+      const id = CATALOG_MODEL_ID.test(upstreamModel) && !usedIds.has(upstreamModel) ? upstreamModel : alias
       added.push(await saveModel(id, { ...entry, upstreamId, upstreamModel, enabled: true }, true))
       usedIds.add(id)
       registered.add(upstreamModel)

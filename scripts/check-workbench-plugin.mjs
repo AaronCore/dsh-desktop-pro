@@ -76,7 +76,7 @@ try {
       setup(pluginBuild) {
         pluginBuild.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub-electron' }))
         pluginBuild.onLoad({ filter: /.*/, namespace: 'stub-electron' }, () => ({
-          contents: 'export const BrowserWindow = {}; export const Menu = {}; export const clipboard = {}; export const dialog = {}; export const nativeImage = {}; export const screen = {}; export const shell = {};',
+          contents: 'export const BrowserWindow = {}; export const Menu = {}; export const clipboard = {}; export const dialog = {}; export const nativeImage = {}; export const screen = {}; export const shell = {}; export const app = { isPackaged: false, setActivationPolicy() {} };',
           loader: 'js',
         }))
       },
@@ -86,6 +86,14 @@ try {
   })
   const mainWin = await import(pathToFileURL(mainWinOut).href)
   assert.equal(mainWin.brandWindowTitle('DeepSeek Harness - Chat', 'ACME $& $1'), 'ACME $& $1 - Chat')
+
+  const observerSource = readFileSync(join(APP_DIR, 'src', 'main', 'preload', 'settings-observer.ts'), 'utf8')
+  const watchFn = observerSource.slice(observerSource.indexOf('export function watchSettingsDialog'))
+  const teardownAt = watchFn.lastIndexOf('return () => {')
+  if (teardownAt < 0 || !watchFn.slice(teardownAt, teardownAt + 600).includes('setWorkbenchPluginMounted(false)')) {
+    throw new Error('watchSettingsDialog teardown must call setWorkbenchPluginMounted(false)')
+  }
+  console.log('✓ settings observer teardown clears workbenchPluginMounted')
 
   const cleanSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g"><stop offset="0%" stop-color="#000"/></linearGradient></defs><circle fill="url(#g)" cx="12" cy="12" r="10"/></svg>'
   assert.equal(validateSafeLogoSvg('  ' + cleanSvg + '  '), cleanSvg)

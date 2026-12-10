@@ -268,6 +268,19 @@ export async function createApp(options: AppOptions): Promise<App> {
     return typeof site === 'string' && site !== 'same-origin' && site !== 'none'
   }
 
+  /**
+   * Cookie-authenticated file downloads: SameSite=Lax lets a cross-site top-level
+   * navigation carry the cookie. Refuse Sec-Fetch-Site: cross-site. Missing header
+   * stays allowed so scripts and checks still work; same-origin <a href> is same-origin.
+   */
+  function crossSiteDownload(req: { method?: string; headers: Record<string, string | string[] | undefined> }, pathname: string): boolean {
+    const method = (req.method ?? 'GET').toUpperCase()
+    if (method !== 'GET' && method !== 'HEAD') return false
+    if (pathname !== '/admin/api/usage/export' && pathname !== '/admin/api/usage/mcp/export' && pathname !== '/admin/api/enrollment') return false
+    const site = req.headers['sec-fetch-site']
+    return typeof site === 'string' && site === 'cross-site'
+  }
+
   // ---------- client API ----------
 
   /** Protocol versions are capabilities, not passwords: absent or malformed means the safe legacy profile. */
@@ -389,7 +402,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     if ((usedProofs.get(proof) ?? 0) > now) throw new HttpError(401, 'replayed_device_proof')
     for (const [seen, until] of usedProofs) if (until <= now) usedProofs.delete(seen)
     usedProofs.set(proof, now + DEVICE_PROOF_WINDOW_MS * 2)
-    await db.run('UPDATE devices SET last_seen_at = $1, protocol = $2 WHERE id = $3', [now, protocol, deviceId])
+    await db.run('UPDATE devices SET last_seen_at = $1, protocol = $2 WHERE tenant_id = $3 AND id = $4', [now, protocol, store.tenantId, deviceId])
     let body: unknown = {}
     if (raw !== '') {
       try { body = JSON.parse(raw) as unknown } catch { throw new HttpError(400, 'invalid_json') }
@@ -444,10 +457,14 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.get(API.desiredState, async (ctx) => {
     const { person, deviceId, protocol } = await device(ctx)
     const { signed, fingerprint } = await composer.signedFor(person, deviceId, composeCapabilities(protocol))
-    const served = await db.get<{ served_fingerprint: string | null }>('SELECT served_fingerprint FROM devices WHERE id = $1', [deviceId])
-    await db.run('UPDATE devices SET served_revision = $1, served_fingerprint = $2 WHERE id = $3', [signed.payload.revision, fingerprint, deviceId])
+    const served = await db.get<{ served_fingerprint: string | null }>('SELECT served_fingerprint FROM devices WHERE tenant_id = $1 AND id = $2', [store.tenantId, deviceId])
+    // Record only a snapshot at least as new as what this device already has.
+    // Same revision may still refresh the fingerprint (content/key can change).
+    const recorded = await db.run(
+      'UPDATE devices SET served_revision = $1, served_fingerprint = $2 WHERE tenant_id = $3 AND id = $4 AND (served_revision IS NULL OR served_revision <= $5)',
+      [signed.payload.revision, fingerprint, store.tenantId, deviceId, signed.payload.revision])
     // Audited when the device is given something new, not on every fetch.
-    if (served?.served_fingerprint !== fingerprint) {
+    if (recorded > 0 && served?.served_fingerprint !== fingerprint) {
       await store.audit({ actorType: 'device', actorId: person.id, action: 'desired-state.served', target: deviceId, detail: { revision: signed.payload.revision } })
     }
     await sendJsonCompressed(ctx.req, ctx.res, 200, signed)
@@ -458,28 +475,38 @@ export async function createApp(options: AppOptions): Promise<App> {
    * seconds instead of at the next five-minute check. A device is woken when
    * what it should hold differs from what it was last given — a change for
    * someone else moves the revision but wakes nobody else. One query every two
-   * seconds keeps it correct with several server instances behind one address;
-   * the expected content is recomputed only when the revision moves.
+   * seconds keeps it correct with several server instances behind one address.
+   * Recompute the fingerprint when the revision, market token bucket or
+   * device key changes. The last two can change without a revision bump.
    */
   router.get(API.watch, async (ctx) => {
     const { person, deviceId, protocol } = await device(ctx)
     const deadline = Date.now() + 50_000
     let closed = false
+    let previous: { revision: number; marketBucket: number; keyCreatedAt: number | null; fingerprint: string | undefined } | undefined
     ctx.res.on('close', () => { closed = true })
-    let seenRevision = -1
-    let expected: string | undefined
     for (;;) {
       if (shuttingDown) { if (!ctx.res.headersSent) sendJson(ctx.res, 503, { error: 'shutting_down' }); return }
-      const row = await db.get<{ revision: number; device_status: string | null; served_fingerprint: string | null; person_status: string | null }>(
-        'SELECT t.config_revision AS revision, d.status AS device_status, d.served_fingerprint AS served_fingerprint, u.status AS person_status FROM tenants t LEFT JOIN devices d ON d.id = $2 AND d.tenant_id = t.id LEFT JOIN users u ON u.id = $3 AND u.tenant_id = t.id WHERE t.id = $1',
-        [store.tenantId, deviceId, person.id])
+      const row = await db.get<{ revision: number; device_status: string | null; served_fingerprint: string | null; person_status: string | null; key_created_at: number | null }>(
+        `SELECT t.config_revision AS revision, d.status AS device_status, d.served_fingerprint,
+          u.status AS person_status, k.created_at AS key_created_at
+        FROM tenants t
+        LEFT JOIN devices d ON d.id = $2 AND d.tenant_id = t.id
+        LEFT JOIN users u ON u.id = $3 AND u.tenant_id = t.id
+        LEFT JOIN device_keys k ON k.tenant_id = t.id AND k.device_id = d.id AND k.gateway = $4
+        WHERE t.id = $1`,
+        [store.tenantId, deviceId, person.id, config.gateway.kind])
       const revision = row?.revision ?? 0
-      if (revision !== seenRevision) {
-        seenRevision = revision
-        const current = await store.user(person.id)
-        expected = current === undefined ? undefined : (await composer.expected([{ id: deviceId, user_id: person.id, protocol }])).get(deviceId)
+      let changed = true
+      if (row?.device_status === 'active' && row.person_status === 'active') {
+        const marketBucket = market.tokenBucket()
+        const keyCreatedAt = row.key_created_at
+        if (previous === undefined || previous.revision !== revision || previous.marketBucket !== marketBucket || previous.keyCreatedAt !== keyCreatedAt) {
+          const expected = await composer.expected([{ id: deviceId, user_id: person.id, protocol }])
+          previous = { revision, marketBucket, keyCreatedAt, fingerprint: expected.get(deviceId) }
+        }
+        changed = previous.fingerprint !== row.served_fingerprint
       }
-      const changed = row?.device_status !== 'active' || row.person_status !== 'active' || expected !== row.served_fingerprint
       if (changed || closed || Date.now() >= deadline) {
         if (!closed) sendJson(ctx.res, 200, { revision, changed } satisfies WatchResponse)
         return
@@ -494,19 +521,26 @@ export async function createApp(options: AppOptions): Promise<App> {
     const report = body as Partial<StatusReport>
     const result = report.result === 'applied' || report.result === 'partial' || report.result === 'failed' ? report.result : 'failed'
     const problems = Array.isArray(report.problems) ? report.problems.filter((item): item is string => typeof item === 'string').map(item => item.slice(0, 500)).slice(0, 20) : []
-    const revision = typeof report.revision === 'number' ? report.revision : null
-    const before = await db.get<{ served_revision: number | null; served_fingerprint: string | null; applied_fingerprint: string | null; applied_result: string | null }>(
-      'SELECT served_revision, served_fingerprint, applied_fingerprint, applied_result FROM devices WHERE id = $1', [deviceId])
-    // The report names the revision it applied; it applied what was served if
-    // that is the document last handed to this device. An older report (a
-    // newer document is already on its way) leaves the record as it was.
-    const applied = revision !== null && revision === before?.served_revision ? before.served_fingerprint : before?.applied_fingerprint ?? null
-    await db.run("UPDATE devices SET applied_revision = $1, applied_result = $2, applied_problems = $3, applied_at = $4, client_version = $5, dsh_version = $6, mode = 'organization', applied_fingerprint = $7 WHERE id = $8", [
-      revision, result, JSON.stringify(problems), Date.now(),
-      String(report.clientVersion ?? '').slice(0, 40), String(report.dshVersion ?? '').slice(0, 40), applied, deviceId,
-    ])
+    const revision = typeof report.revision === 'number' && Number.isSafeInteger(report.revision) && report.revision >= 0 ? report.revision : null
+    const shouldAudit = await retryTransaction(db, async (tx) => {
+      const before = await tx.get<{ served_revision: number | null; served_fingerprint: string | null; applied_fingerprint: string | null; applied_result: string | null; applied_revision: number | null }>(
+        'SELECT served_revision, served_fingerprint, applied_fingerprint, applied_result, applied_revision FROM devices WHERE tenant_id = $1 AND id = $2', [store.tenantId, deviceId])
+      if (before === undefined) return false
+      // A newer document can already be in flight. Compare to the last
+      // applied revision so intermediate reports still record progress.
+      if (before.applied_revision !== null && (revision === null || revision < before.applied_revision)) return false
+      // A fingerprint only describes the revision it was recorded for.
+      const applied = revision !== null && revision === before.served_revision
+        ? before.served_fingerprint
+        : revision === before.applied_revision ? before.applied_fingerprint : null
+      await tx.run("UPDATE devices SET applied_revision = $1, applied_result = $2, applied_problems = $3, applied_at = $4, client_version = $5, dsh_version = $6, mode = 'organization', applied_fingerprint = $7 WHERE tenant_id = $8 AND id = $9", [
+        revision, result, JSON.stringify(problems), Date.now(),
+        String(report.clientVersion ?? '').slice(0, 40), String(report.dshVersion ?? '').slice(0, 40), applied, store.tenantId, deviceId,
+      ])
+      return applied !== before.applied_fingerprint || result !== before.applied_result || result !== 'applied'
+    })
     // Audited when the outcome changes, not on every report.
-    if (applied !== before?.applied_fingerprint || result !== before?.applied_result || result !== 'applied') {
+    if (shouldAudit) {
       await store.audit({ actorType: 'device', actorId: person.id, action: 'desired-state.' + result, target: deviceId, detail: { revision, problems: problems.length } })
     }
     sendJson(ctx.res, 200, { ok: true })
@@ -519,7 +553,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     for (const event of events) {
       if (typeof event.action !== 'string' || !/^[a-z][a-z0-9._-]{0,63}$/.test(event.action)) continue
       // The person switched this enrolled machine to personal mode (allowed by IT).
-      if (event.action === 'mode.personal') await db.run("UPDATE devices SET mode = 'personal' WHERE id = $1", [deviceId])
+      if (event.action === 'mode.personal') await db.run("UPDATE devices SET mode = 'personal' WHERE tenant_id = $1 AND id = $2", [store.tenantId, deviceId])
       const at = Date.parse(String(event.at))
       await store.audit({
         actorType: 'user', actorId: person.id, action: 'client.' + event.action, source: 'client', target: typeof event.target === 'string' ? event.target.slice(0, 200) : deviceId,
@@ -2100,7 +2134,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.put('/admin/api/mcps/:id', async (ctx) => {
     const me = await admin(ctx)
     const input = await readJson(ctx.req) as Record<string, unknown>
-    restoreMaskedMcpSecrets(input['config'], (await market.mcp(ctx.params['id'] ?? ''))?.config, true)
+    restoreMaskedMcpSecrets(input['config'], (await market.mcp(ctx.params['id'] ?? ''))?.config)
     const result = await market.saveMcp(ctx.params['id'] ?? '', input, me.id)
     await store.bumpRevision()
     await store.audit({ actorType: 'admin', actorId: me.id, action: result.created ? 'mcp.created' : 'mcp.updated', target: result.mcp.id, detail: {
@@ -2151,7 +2185,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const found = router.match(method, url.pathname)
     if (found === undefined) { sendJson(res, 404, { error: 'not_found' }); return }
     if (found === 'method') { sendJson(res, 405, { error: 'method_not_allowed' }); return }
-    if (crossSiteWrite(req, url.pathname)) { sendJson(res, 403, { error: 'cross_site_request' }); return }
+    if (crossSiteWrite(req, url.pathname) || crossSiteDownload(req, url.pathname)) { sendJson(res, 403, { error: 'cross_site_request' }); return }
     Promise.resolve(found.handler({ req, res, url, params: found.params, method })).catch(async (error: unknown) => {
       if (res.headersSent) { res.end(); return }
       if (error instanceof HttpError) {

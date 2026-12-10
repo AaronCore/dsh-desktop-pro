@@ -13,14 +13,23 @@ const { parseMcpJson } = await import('../apps/console/mcp-json.js')
 const { loc } = await import('../apps/console/localized.js')
 const { buildOrgTree } = await import('../apps/console/org-tree.js')
 const { sameDirtyScope } = await import('../apps/console/hash-scope.js')
-const { diffLines } = await import('../apps/console/ui.js')
-const { addReasoningLevel, guessModelSpec, removeReasoningLevel, renameReasoningLevel, setReasoningWire } = await import('../apps/console/presets.js')
+const { diffLines, safeHttpUrl } = await import('../apps/console/ui.js')
+const {
+  addReasoningLevel, CATALOG_MODEL_ID, guessModelSpec, INPUT_MODALITIES, removeReasoningLevel, renameReasoningLevel, REASONING_LEVELS, setReasoningWire,
+} = await import('../apps/console/presets.js')
 const { installSpec, companyModelRoute } = await import('../apps/console/page-profiles.js')
 const {
   SCENE_CATEGORIES, SCENE_PACKS, SCENE_POLICIES, buildPackSpec, defaultTargets, keywordMatches, matchDepartments, pickDefaultModel, shouldAutoSelectPack,
 } = await import('../apps/console/scene-packs.js')
 const { EN } = await import('../apps/console/i18n-en.js')
-const { validateProfileSpec } = await import('@dsh-desktop-pro/protocol')
+const {
+  ALLOWED_SVG_ATTRS, ALLOWED_SVG_ELEMENTS, MAX_SVG_DEPTH, MODEL_INPUT_MODALITIES, MODEL_REASONING_LEVELS, validateProfileSpec,
+} = await import('@dsh-desktop-pro/protocol')
+const { CATALOG_MODEL_ID: SERVER_CATALOG_MODEL_ID } = await import('../apps/server/src/metering.ts')
+const {
+  ALLOWED_SVG_ATTRS: CONSOLE_SVG_ATTRS, ALLOWED_SVG_ELEMENTS: CONSOLE_SVG_ELEMENTS, MAX_SVG_DEPTH: CONSOLE_MAX_SVG_DEPTH,
+} = await import('../apps/console/page-branding.js')
+const { isAllowedOidcIssuer } = await import('../apps/console/page-identity.js')
 
 // Smart paste: curl, dotenv/OpenAI-style variables, OpenCode JSON and labelled plain text.
 const curl = parsePastedConfig('curl https://api.deepseek.com/chat/completions -H "Authorization: Bearer sk-test123456789" -d \'{"model":"deepseek-chat"}\'')
@@ -236,5 +245,34 @@ for (const pack of SCENE_PACKS) {
   if (pack.cliNote) assert.ok(Object.hasOwn(EN, pack.cliNote), 'missing EN for pack cliNote: ' + pack.cliNote)
 }
 console.log('✓ built-in scene-pack templates, matching, model routing and EN strings are valid')
+
+assert.deepEqual(REASONING_LEVELS, [...MODEL_REASONING_LEVELS])
+assert.deepEqual(INPUT_MODALITIES, [...MODEL_INPUT_MODALITIES])
+assert.deepEqual(CATALOG_MODEL_ID, SERVER_CATALOG_MODEL_ID)
+assert.equal(CONSOLE_MAX_SVG_DEPTH, MAX_SVG_DEPTH)
+assert.deepEqual([...CONSOLE_SVG_ELEMENTS].sort(), [...ALLOWED_SVG_ELEMENTS].sort())
+assert.deepEqual([...CONSOLE_SVG_ATTRS].sort(), [...ALLOWED_SVG_ATTRS].sort())
+console.log('✓ console model ID validation matches the server catalog; reasoning levels, input modalities and SVG whitelist match the protocol package')
+
+assert.equal(isAllowedOidcIssuer('http://idp.example'), false)
+assert.equal(isAllowedOidcIssuer('https://idp.example'), true)
+assert.equal(isAllowedOidcIssuer('http://127.0.0.1'), true)
+assert.equal(isAllowedOidcIssuer('http://127.0.0.1:9999'), true)
+assert.equal(isAllowedOidcIssuer('http://localhost'), true)
+assert.equal(isAllowedOidcIssuer('http://foo.localhost'), true)
+assert.equal(isAllowedOidcIssuer('http://[::1]'), true)
+assert.equal(isAllowedOidcIssuer('https://idp.example/?x=1'), false)
+assert.equal(isAllowedOidcIssuer('https://idp.example/#frag'), false)
+assert.equal(isAllowedOidcIssuer('https://user:pass@idp.example'), false)
+assert.equal(isAllowedOidcIssuer('ftp://idp.example'), false)
+console.log('✓ OIDC issuer client check rejects remote HTTP and accepts https plus loopback HTTP')
+
+assert.equal(safeHttpUrl('https://example.com/path'), 'https://example.com/path')
+assert.equal(safeHttpUrl('http://127.0.0.1/x'), 'http://127.0.0.1/x')
+assert.equal(safeHttpUrl('javascript:alert(1)'), undefined)
+assert.equal(safeHttpUrl('data:text/html,x'), undefined)
+assert.equal(safeHttpUrl('//evil.example'), undefined)
+assert.equal(safeHttpUrl('https://example.com'), 'https://example.com')
+console.log('✓ safeHttpUrl keeps http(s) hrefs and drops javascript/data/protocol-relative URLs')
 
 console.log('console-logic: PASS')

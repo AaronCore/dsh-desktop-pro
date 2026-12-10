@@ -19,6 +19,7 @@ import {
   installInProgress,
   manualCheckAnswer,
   RELEASES_PAGE_URL,
+  resolveManagedUpdateSource,
   type UpdateInfo,
   type UpdateState
 } from './updater.ts'
@@ -110,11 +111,15 @@ export function createUpdateController(services: Options) {
     // Same gate as devOverride(): the packaged client keeps its own feed, its own
     // timeouts, and its own answer to "should I check at all".
     const allowEnvOverrides = !app.isPackaged || process.env.DSH_DESKTOP_ALLOW_UNSAFE === '1'
+    const updateSource = () => resolveManagedUpdateSource(services.managedUpdates?.(), {
+      feedUrl: defaultUpdateFeedUrl(allowEnvOverrides),
+      githubApiUrl: defaultGithubApiUrl(allowEnvOverrides),
+    })
     return new DesktopUpdater({
       fetchImpl: updaterFetch,
       currentVersion: desktopClientVersion(),
-      feedUrl: services.managedUpdates?.()?.feedUrl ?? defaultUpdateFeedUrl(allowEnvOverrides),
-      githubApiUrl: defaultGithubApiUrl(allowEnvOverrides),
+      get feedUrl() { return updateSource().feedUrl },
+      get githubApiUrl() { return updateSource().githubApiUrl },
       allowEnvOverrides,
       platform: process.platform,
       arch: process.arch,

@@ -5,15 +5,14 @@ import { contextTokens, price } from './format.js'
 import { effectiveProfilesForUser } from './page-profiles.js'
 import { parsePastedConfig } from './paste.js'
 import {
-  addReasoningLevel, findPresetByUrl, guessModelSpec, PRESET_GROUPS, presetText, PROVIDER_PRESETS,
+  addReasoningLevel, CATALOG_MODEL_ID, findPresetByUrl, guessModelSpec, INPUT_MODALITIES, PRESET_GROUPS, presetText, PROVIDER_PRESETS,
   REASONING_LEVELS, removeReasoningLevel, renameReasoningLevel, setReasoningWire,
 } from './presets.js'
 import { badge, busy, button, callout, confirmAction, empty, field, h, openDialog, pageHead, panel, searchBox, select, setFieldError, table, toast } from './ui.js'
 
-const INPUT_MODALITIES = [['text', t('文本')], ['image', t('图片')]]
+const INPUT_MODALITY_LABELS = { text: t('文本'), image: t('图片') }
 const INITIAL_REASONING_EFFORTS = { off: null, low: 'low', medium: 'medium', high: 'high' }
 const HTTP_URL_RE = /^https?:\/\/[^\s#]+$/i
-const MODEL_ID_RE = /^[A-Za-z0-9._:/@-]+$/
 
 export async function render(ctx) {
   const [catalog, profileList, bindings, users, departments] = await Promise.all([
@@ -508,12 +507,12 @@ function modelDialog(ctx, catalog, model, upstreamId) {
   const maxTokensInput = h('input', { type: 'number', min: '1', step: '1', value: draft.maxTokens ?? '', placeholder: t('例如：16384') })
   const num = (value) => (value === '' || value === null || value === undefined ? null : Number(value))
 
-  const inputCheckboxes = INPUT_MODALITIES.map(([value]) => h('input', {
+  const inputCheckboxes = INPUT_MODALITIES.map((value) => h('input', {
     type: 'checkbox',
     value,
     checked: draft.input.includes(value),
     onchange: (event) => {
-      const next = INPUT_MODALITIES.map(([v]) => v).filter(v => (v === value ? event.target.checked : draft.input.includes(v)))
+      const next = INPUT_MODALITIES.filter(v => (v === value ? event.target.checked : draft.input.includes(v)))
       if (next.length === 0) return
       draft.input = next
       syncInputCheckboxes()
@@ -711,8 +710,8 @@ function modelDialog(ctx, catalog, model, upstreamId) {
         if (!id) {
           setFieldError(idInput, idError, t('请填写模型 ID'))
           firstInvalid ??= idInput
-        } else if (!MODEL_ID_RE.test(id)) {
-          setFieldError(idInput, idError, t('模型 ID 仅支持字母、数字和 . _ : / @ -'))
+        } else if (!CATALOG_MODEL_ID.test(id)) {
+          setFieldError(idInput, idError, t('模型 ID 须以字母或数字开头，仅支持字母、数字和 . _ : / @ -，最长 100 个字符'))
           firstInvalid ??= idInput
         }
         const badPrice = (v) => v !== null && (!Number.isFinite(v) || v < 0)
@@ -783,7 +782,7 @@ function modelDialog(ctx, catalog, model, upstreamId) {
           h('div', { class: 'field-row' },
             field(t('上下文窗口（Token）'), ctxInput, null, ctxError),
             field(t('最大输出 Token 数'), maxTokensInput, null, maxTokensError)),
-          field(t('输入类型'), h('div', { class: 'checks inline' }, INPUT_MODALITIES.map(([, label], idx) => h('label', { class: 'check' }, inputCheckboxes[idx], label)))),
+          field(t('输入类型'), h('div', { class: 'checks inline' }, INPUT_MODALITIES.map((value, idx) => h('label', { class: 'check' }, inputCheckboxes[idx], INPUT_MODALITY_LABELS[value] ?? value)))),
           field(t('推理等级'), [
             h('div', { class: 'checks inline' },
               h('label', { class: 'check' }, reasoningToggle, t('支持推理（向客户端下发推理等级选项）'))),

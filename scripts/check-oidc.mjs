@@ -140,7 +140,13 @@ try {
   assert.equal(alice.signedIn, true, 'a verified e-mail finds the member')
   const relinked = await signIn({ sub: 'alice-at-idp', email: 'changed@elsewhere.example', email_verified: false })
   assert.equal(relinked.signedIn, true, 'once linked, the provider subject identifies the member whatever the e-mail says')
-  console.log('✓ a verified e-mail links the member; afterwards the provider subject is enough')
+  const secondSub = await signIn({ sub: 'alice-other-sub', email: 'alice@acme.example', email_verified: true })
+  assert.equal(secondSub.signedIn, false, 'a second verified subject cannot attach to a member already linked at this provider')
+  assert.deepEqual([secondSub.error, secondSub.errorDescription], ['access_denied', 'identity_conflict'])
+  assert.equal(await app.store.userByIdentity('oidc', 'alice-other-sub'), undefined)
+  const refusedEmail = await app.store.db.get("SELECT detail FROM audit_events WHERE action = 'login.refused' AND detail LIKE '%email_already_linked%'")
+  assert.ok(refusedEmail, 'the second-subject attempt is audited as email_already_linked')
+  console.log('✓ a verified e-mail links the member; afterwards the provider subject is enough and a second sub is refused')
 
   config.oidc.trustEmail = true
   const trusted = await signIn({ sub: 'bob-at-idp', email: 'bob@acme.example' })

@@ -191,7 +191,7 @@ Grab the installer for your OS from [GitHub Releases](https://github.com/bruc3va
 - **Q: Does organisation mode touch my personal `~/.dsh` data?** No. Organisation mode uses a separate data directory; if your org allows switching back to personal mode, your sessions and plugins remain intact.
 - **Q: Can the bundled Office Core and preset open-source skills be used in air-gapped intranets?** Yes. The management server image bundles all 4 official Anthropic Office skills (`docx`, `xlsx`, `pptx`, `pdf`) and 70 curated open-source skills from official Feishu/DingTalk/WeCom CLI repos and `skills.sh` canonical repos (74 skills total, MIT / Apache-2.0, SHA-256 verified) offline inside the image, requiring zero Internet or GitHub access when enabling or importing.
 - **Q: Is this just a browser wrapper?** No. While the window renders the official Web UI, the client handles runtime lifecycle, native Enterprise Workbench injection, tray/notifications, permission boundaries, SHA-256 updates, and organisation config verification without forking the core UI.
-- **Q: How do I inquire about commercial licensing or enterprise customization?** For commercial licensing, private deployment support, identity/gateway integration, or custom enterprise features, please email [brucevan@foxmail.com](mailto:brucevan@foxmail.com).
+- **Q: How do I inquire about paid support?** For deployment assistance, upgrade and incident response, identity/gateway integration, or custom integrations, please email [brucevan@foxmail.com](mailto:brucevan@foxmail.com). All features are open source; there is no paid edition. Paid support is a service. Prices and response times will be published once they are set.
 
 ### Community & Contact
 

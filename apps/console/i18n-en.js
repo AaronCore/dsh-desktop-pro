@@ -2100,7 +2100,7 @@ export const EN = {
   '仍有模型归属该服务商，请先修改或删除相关模型': 'Models are still linked to this provider. Edit or delete those models first.',
   '未找到该模型服务商': 'Model provider not found',
   '接口地址格式不正确，请以 http:// 或 https:// 开头': 'Enter an endpoint URL starting with http:// or https://',
-  '模型 ID 仅支持字母、数字和 . _ : / @ -': 'Model ID may only use letters, digits, and . _ : / @ -',
+  '模型 ID 须以字母或数字开头，仅支持字母、数字和 . _ : / @ -，最长 100 个字符': 'Start the model ID with a letter or digit. Use only letters, digits, and . _ : / @ - (max 100 characters).',
   '该模型 ID 已存在': 'This model ID already exists',
   '该模型仍被场景包或额度备用规则使用，请先移除引用后再删除': 'This model is still used by a profile or a quota fallback rule. Remove those references before deleting.',
   '上限必须大于 0': 'Limit must be greater than 0',

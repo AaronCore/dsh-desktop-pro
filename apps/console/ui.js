@@ -14,6 +14,17 @@ export function h(tag, attrs = {}, ...children) {
   return node
 }
 
+export function safeHttpUrl(value) {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!/^https?:\/\//i.test(trimmed)) return undefined
+  try {
+    const url = new URL(trimmed)
+    if (url.protocol === 'http:' || url.protocol === 'https:') return trimmed
+  } catch { /* not an absolute http(s) URL */ }
+  return undefined
+}
+
 function append(node, children) {
   for (const child of children.flat(Infinity)) {
     if (child === null || child === undefined || child === false) continue

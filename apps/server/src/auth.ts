@@ -7,8 +7,9 @@
  * provider, the organisation's Feishu, DingTalk or WeCom, or a development
  * login for evaluation. People are matched by the provider's subject first.
  * For a directory source that is the only match: its people come from its
- * directory. For OIDC a verified e-mail can find a member, and unknown people
- * are refused unless automatic provisioning is on.
+ * directory. For OIDC a verified e-mail can find a member who is not already
+ * linked at this provider, and unknown people are refused unless automatic
+ * provisioning is on.
  *
  * Tokens are opaque random strings stored only as SHA-256 hashes. Refresh
  * tokens rotate on every use, and presenting one that was already rotated
@@ -155,7 +156,17 @@ export function createAuth(store: Store, config: ServerConfig, initialConnectors
     if (identity.email !== undefined && !identity.emailVerified) {
       await store.audit({ actorType: 'system', action: 'login.email_unverified', detail: { provider, email: identity.email } })
     }
-    if (person === undefined && email !== undefined) person = await store.userByEmail(email)
+    async function claimIfUnlinked(candidate: User, detail: Record<string, string>): Promise<User> {
+      if (await store.hasIdentity(candidate.id, provider)) {
+        await store.audit({ actorType: 'system', action: 'login.refused', detail: { provider, ...detail } })
+        throw new HttpError(403, 'identity_conflict', 'This member is already linked to another sign-in account. Ask your IT administrator.')
+      }
+      return candidate
+    }
+    if (person === undefined && email !== undefined) {
+      const byEmail = await store.userByEmail(email)
+      if (byEmail !== undefined) person = await claimIfUnlinked(byEmail, { reason: 'email_already_linked' })
+    }
     if (person === undefined && identity.matchAttribute !== undefined) {
       const matchValue = identity.attributes?.[identity.matchAttribute]
       if (matchValue !== undefined && matchValue !== '') {
@@ -165,11 +176,7 @@ export function createAuth(store: Store, config: ServerConfig, initialConnectors
           throw new HttpError(403, 'ambiguous_identity', 'Multiple organisation members match this sign-in attribute. Ask your IT administrator.')
         }
         if (matched.match !== undefined) {
-          if (await store.hasIdentity(matched.match.id, provider)) {
-            await store.audit({ actorType: 'system', action: 'login.refused', detail: { provider, reason: 'attribute_already_linked', attribute: identity.matchAttribute } })
-            throw new HttpError(403, 'identity_conflict', 'This member is already linked to another sign-in account. Ask your IT administrator.')
-          }
-          person = matched.match
+          person = await claimIfUnlinked(matched.match, { reason: 'attribute_already_linked', attribute: identity.matchAttribute })
         }
       }
     }

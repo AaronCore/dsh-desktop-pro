@@ -3,6 +3,8 @@
 !package.json
 !pnpm-lock.yaml
 !pnpm-workspace.yaml
+!LICENSE
+!NOTICE
 !patches
 !dsh-runtime/package.json
 !packages/protocol

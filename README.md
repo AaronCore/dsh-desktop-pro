@@ -191,7 +191,7 @@ docker pull ghcr.io/bruc3van/dsh-desktop-pro-server:latest
 - **Q：企业模式会读取或改动我的个人数据吗？** 不会。企业模式使用独立数据目录，不读写个人 `~/.dsh`；在组织策略允许时切回个人模式，原有会话与插件仍完整保留。
 - **Q：纯内网环境可以使用内置与预置的开源 Skill 吗？** 可以。管理服务端已将 4 个 Anthropic 官方办公 Skill（Word / Excel / PPT / PDF）以及 70 个官方 IM（飞书 / 钉钉 / 企业微信）与 `skills.sh` 精选开源 Skill（共 74 个，全部 MIT / Apache-2.0 协议并附带 SHA-256 清单）随服务端镜像离线打包，启用与导入过程完全不访问外网或 GitHub。
 - **Q：这是浏览器套壳吗？** 窗口加载官方 Web UI，同时由客户端负责内置运行时管理、原生企业工作台注入、托盘、通知、权限边界、SHA-256 更新与企业配置校验，不维护分叉产品界面。
-- **Q：有商业版授权或企业定制需求怎么联系？** 如需商业授权、私有化部署支持、身份源/网关对接或企业专属功能定制，欢迎发邮件联系：[brucevan@foxmail.com](mailto:brucevan@foxmail.com)。
+- **Q：如何咨询付费支持？** 如需部署协助、升级与故障响应、身份源/网关对接或定制集成，欢迎发邮件联系：[brucevan@foxmail.com](mailto:brucevan@foxmail.com)。功能全部开源，没有付费版；付费支持卖的是服务。价格与响应时限确定前不在此承诺。
 
 ### 交流群与联系
 

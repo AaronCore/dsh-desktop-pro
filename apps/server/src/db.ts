@@ -27,16 +27,31 @@ export interface Db {
   close(): Promise<void>
 }
 
-export function isSerializationFailure(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === '40001'
+function postgresErrorCode(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : undefined
 }
 
-/** Retry a database-only transaction once if PostgreSQL rolls it back on a serialization conflict. */
+export function isSerializationFailure(error: unknown): boolean {
+  return postgresErrorCode(error) === '40001'
+}
+
+/**
+ * PostgreSQL SERIALIZABLE often surfaces unique_violation (23505) when two
+ * sessions insert the same primary key after reading one snapshot — the audit
+ * chain tip is the usual case. Retry once; a genuine duplicate still fails the
+ * second attempt. This is not a blanket swallow of unique constraints.
+ */
+export function isRetryable(error: unknown): boolean {
+  const code = postgresErrorCode(error)
+  return code === '40001' || code === '23505'
+}
+
+/** Retry a database-only transaction once on PostgreSQL SSI / unique conflicts. */
 export async function retryTransaction<T>(db: Db, work: (tx: Db) => Promise<T>): Promise<T> {
   try {
     return await db.transaction(work)
   } catch (error) {
-    if (!isSerializationFailure(error)) throw error
+    if (!isRetryable(error)) throw error
     return db.transaction(work)
   }
 }

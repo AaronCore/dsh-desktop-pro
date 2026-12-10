@@ -90,9 +90,87 @@ export function assertClientIdentity() {
   console.log('✓ identity: ' + EXPECTED.name + ' ' + String(version) + ' / ' + EXPECTED.productName)
 }
 
+/**
+ * I30–I32 distribution pins that belong with identity: FAQ copy, the server
+ * image's LICENSE/NOTICE, and console as a workspace package. Kept out of
+ * `checkClientIdentity` so the Playwright audit still only reads the two
+ * fingerprint files.
+ */
+export function assertDistributionContract() {
+  const failures = []
+  const read = relative => readFileSync(join(APP_DIR, relative), 'utf8')
+  const has = (text, needle) => text.toLowerCase().includes(needle.toLowerCase())
+
+  const banned = [
+    ['README.md', ['商业授权', '企业专属功能']],
+    ['README_EN.md', ['commercial licensing', 'custom enterprise features']],
+    ['docs/enterprise.zh.md', ['商业授权', '企业专属功能']],
+    ['docs/enterprise.md', ['commercial licensing', 'custom enterprise features']],
+  ]
+  for (const [relative, needles] of banned) {
+    let text
+    try { text = read(relative) } catch (error) {
+      failures.push(relative + ' is unreadable: ' + (error instanceof Error ? error.message : String(error)))
+      continue
+    }
+    for (const needle of needles) {
+      if (has(text, needle)) failures.push(relative + ' still offers ' + needle)
+    }
+  }
+
+  try {
+    const zh = read('README.md')
+    const en = read('README_EN.md')
+    if (!zh.includes('付费支持')) failures.push('README.md FAQ must describe 付费支持')
+    if (!has(en, 'paid support')) failures.push('README_EN.md FAQ must describe paid support')
+  } catch (error) {
+    failures.push('README is unreadable: ' + (error instanceof Error ? error.message : String(error)))
+  }
+
+  try {
+    const docker = read('apps/server/Dockerfile')
+    if (!/COPY\s+LICENSE\s+NOTICE\b/.test(docker)) {
+      failures.push('apps/server/Dockerfile must COPY LICENSE NOTICE into the image')
+    }
+  } catch (error) {
+    failures.push('apps/server/Dockerfile is unreadable: ' + (error instanceof Error ? error.message : String(error)))
+  }
+
+  try {
+    const consolePkg = JSON.parse(read('apps/console/package.json'))
+    const serverPkg = JSON.parse(read('apps/server/package.json'))
+    if (consolePkg.name !== '@dsh-desktop-pro/console') {
+      failures.push('apps/console/package.json name: ' + String(consolePkg.name))
+    }
+    if (consolePkg.private !== true) failures.push('apps/console/package.json must be private')
+    if (consolePkg.license !== 'Apache-2.0') {
+      failures.push('apps/console/package.json license: ' + String(consolePkg.license))
+    }
+    if (consolePkg.type !== 'module') {
+      failures.push('apps/console/package.json type: ' + String(consolePkg.type))
+    }
+    if (consolePkg.scripts?.build !== undefined) {
+      failures.push('apps/console/package.json must not have a build script')
+    }
+    if (consolePkg.version !== serverPkg.version) {
+      failures.push('apps/console/package.json version ' + String(consolePkg.version)
+        + ' must match apps/server/package.json ' + String(serverPkg.version))
+    }
+  } catch (error) {
+    failures.push('apps/console/package.json is unreadable: ' + (error instanceof Error ? error.message : String(error)))
+  }
+
+  if (failures.length > 0) {
+    for (const failure of failures) console.log('✗ identity: ' + failure)
+    process.exit(1)
+  }
+  console.log('✓ identity: FAQ copy, server LICENSE/NOTICE, console workspace package')
+}
+
 // Only when run as the script, so importing it costs nothing. pathToFileURL,
 // not a string concat: a Windows argv[1] is `C:\...`, which does not survive
 // being pasted after `file://`.
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   assertClientIdentity()
+  assertDistributionContract()
 }

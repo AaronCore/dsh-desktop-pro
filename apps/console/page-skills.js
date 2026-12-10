@@ -5,7 +5,7 @@ import { full } from './format.js'
 import { presetDescription, presetSourceLabel, presetTitle } from './page-scene-packs.js'
 import { SCENE_CATEGORIES } from './scene-packs.js'
 import {
-  badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, setFieldError, timeCell, toast,
+  badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, safeHttpUrl, searchBox, setFieldError, timeCell, toast,
 } from './ui.js'
 
 export const DISTRIBUTION = {
@@ -68,6 +68,7 @@ export async function renderList(ctx) {
         ctx.refresh()
       }) })
       : null
+    const snapshotUrl = safeHttpUrl(office.source.repository + '/tree/' + office.source.commit)
     officePanel = panel({
       title: t('内置办公安全核心包'),
       description: tf('Anthropic 官方 Word、Excel、PowerPoint、PDF Skill，快照固定到上游提交 {commit} 并随服务端分发；启用时只创建缺失项，不覆盖同名 Skill。Skill 内脚本以文本下发，实际执行仍受场景包工具权限约束。', { commit: office.source.commit.slice(0, 8) }),
@@ -81,8 +82,9 @@ export async function renderList(ctx) {
             item.currentDistribution !== undefined && item.currentDistribution !== item.distribution && ' · ' + tf('当前：{distribution}', { distribution: DISTRIBUTION[item.currentDistribution]?.label ?? item.currentDistribution })),
         ))),
         h('p', { class: 'muted' },
-          h('a', { href: office.source.repository + '/tree/' + office.source.commit, target: '_blank', rel: 'noreferrer' }, t('查看上游快照')),
-          ' · ', tf('许可证：{license}', { license: office.source.license }), ' · ', h('span', { class: 'mono' }, office.catalogVersion)),
+          snapshotUrl && h('a', { href: snapshotUrl, target: '_blank', rel: 'noreferrer' }, t('查看上游快照')),
+          snapshotUrl && ' · ',
+          tf('许可证：{license}', { license: office.source.license }), ' · ', h('span', { class: 'mono' }, office.catalogVersion)),
       ],
     })
   }
@@ -133,6 +135,7 @@ export async function renderList(ctx) {
 async function previewPresetSkillDialog(item) {
   const title = presetTitle(item)
   const desc = presetDescription(item)
+  const upstreamUrl = safeHttpUrl(item.upstream?.url)
   const pre = h('pre', { class: 'code notice-text' }, t('正在加载…'))
   const fileList = h('p', { class: 'muted' }, tf('共 {n} 个文件', { n: full(item.fileCount) }))
   void api('GET', '/admin/api/preset-skills/' + encodeURIComponent(item.id) + '?preview=1')
@@ -155,7 +158,7 @@ async function previewPresetSkillDialog(item) {
         desc && h('p', { class: 'muted' }, desc),
         h('div', { class: 'title-line' },
           fileList,
-          item.upstream?.url && h('a', { href: item.upstream.url, target: '_blank', rel: 'noreferrer' }, t('查看来源 ↗'))),
+          upstreamUrl && h('a', { href: upstreamUrl, target: '_blank', rel: 'noreferrer' }, t('查看来源 ↗'))),
         pre,
       ].filter(Boolean),
       actions: [button(t('关闭'), { onclick: () => close() })],

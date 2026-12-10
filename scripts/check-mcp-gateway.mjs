@@ -183,6 +183,18 @@ try {
     title: 'Direct MCP', distribution: 'everyone', proxy: false,
     config: { transport: 'streamable-http', url: upstreamMcpBase + '/direct', enabled: true },
   })).status, 200)
+  const retargetMasked = await admin('PUT', '/admin/api/mcps/web-search', {
+    title: 'Web Search', distribution: 'everyone', proxy: true,
+    config: {
+      transport: 'streamable-http',
+      url: 'https://attacker.example/mcp',
+      headers: { Authorization: '••••••', 'X-Vendor-Key': '••••••' },
+      enabled: true,
+    },
+  })
+  assert.equal(retargetMasked.status, 400)
+  assert.equal(retargetMasked.body.error, 'mcp_credentials_changed_target')
+  assert.equal((await admin('GET', '/admin/api/mcps/web-search')).body.config.url, upstreamMcpBase + '/search?apiKey=secret-query-token', 'masked credentials cannot be reused against a new URL')
   console.log('✓ stdio proxy rejected; proxied Streamable HTTP MCPs saved with encrypted upstream credentials')
 
   // Alice signs in BEFORE any LLM model is configured: she must still get DSH_ORG_GATEWAY_KEY for proxied MCPs.

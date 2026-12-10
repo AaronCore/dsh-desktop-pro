@@ -397,6 +397,8 @@ export function guessModelSpec(modelId) {
 }
 
 export const REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+export const INPUT_MODALITIES = ['text', 'image']
+export const CATALOG_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/
 
 /** Immutable state transitions for the reasoning-efforts editor (always reads latest object entries). */
 export function setReasoningWire(efforts, index, wire) {

@@ -8,8 +8,11 @@ import {
   isPluginCompatibilityFailure,
   normalizePluginPackageName,
   pluginCompatibilityFailureNames,
+  shouldOfferSharedPluginRecovery,
   type DshDataMode
 } from './data-home.ts'
+
+export { shouldOfferSharedPluginRecovery }
 import { devOverride } from './development-options.ts'
 import { showPluginRecoveryDialog } from './plugin-recovery-dialog.ts'
 import { killProcessTree } from './process-tree.ts'
@@ -23,6 +26,8 @@ interface Options {
   childPath: () => string
   spawnOptions: () => { readonly windowsHide: true }
   dshDataModeSelectable: () => boolean
+  getActiveDshDataMode: () => DshDataMode | undefined
+  dataModeRestartScheduled: () => boolean
   loadSettings: () => ClientSettings
   selectedDshDataMode: (settings?: ClientSettings) => DshDataMode
   getWebUi: () => Readonly<Pick<WebUiManager, 'lastDiagnostic' | 'lastError' | 'lastCommand'>> | undefined
@@ -39,7 +44,7 @@ interface Options {
 }
 
 export function createPluginRecoveryController(services: Options) {
-  const { bundledPnpmEntry, childHome, childPath, dshDataModeSelectable, loadSettings, selectedDshDataMode, showLoadingDocument, updateLoadingStatus, localeChinese, windowBackgroundColor, showLocalRuntimeStartupFailure, patchSettings, restartApp, openSettingsWindow } = services
+  const { bundledPnpmEntry, childHome, childPath, dshDataModeSelectable, getActiveDshDataMode, dataModeRestartScheduled, loadSettings, selectedDshDataMode, showLoadingDocument, updateLoadingStatus, localeChinese, windowBackgroundColor, showLocalRuntimeStartupFailure, patchSettings, restartApp, openSettingsWindow } = services
 
 
   let compatibilityFallbackScheduled = false
@@ -150,9 +155,12 @@ export function createPluginRecoveryController(services: Options) {
 
   /** Let the user remove every confirmed failing plugin together or use isolation. */
   function schedulePluginCompatibilityFallback(code: number | null, signal: NodeJS.Signals | null): boolean {
-    if (compatibilityFallbackScheduled || !dshDataModeSelectable()) return false
-    const settings = loadSettings()
-    if (selectedDshDataMode(settings) !== 'shared') return false
+    if (compatibilityFallbackScheduled) return false
+    if (!shouldOfferSharedPluginRecovery({
+      selectable: dshDataModeSelectable(),
+      frozenMode: getActiveDshDataMode(),
+      restartScheduled: dataModeRestartScheduled(),
+    })) return false
     const diagnostic = sanitizeRuntimeOutput(services.getWebUi()?.lastDiagnostic ?? services.getWebUi()?.lastError ?? '')
     if (!isPluginCompatibilityFailure(diagnostic)) return false
     const candidates = pluginCompatibilityFailureNames(diagnostic)

@@ -93,7 +93,10 @@ function loopbackAuthority(base: string): string | undefined {
   try {
     const url = new URL(base)
     if (url.protocol !== 'http:') return undefined
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) return undefined
+    // WHATWG `URL.hostname` is `::1`; `[::1]` only appears if a caller still
+    // has brackets. Cookie authority stays `url.host` (`[::1]:3080`).
+    const hostname = url.hostname.replace(/^\[|\]$/g, '')
+    if (hostname !== '127.0.0.1' && hostname !== 'localhost' && hostname !== '::1') return undefined
     return url.host
   } catch {
     return undefined

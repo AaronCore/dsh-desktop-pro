@@ -11,9 +11,9 @@ export const MAX_LOGO_DATA_URL_LENGTH = 65_536
 export const SAFE_RASTER_DATA_URL = /^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/]+=*$/
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
-const MAX_SVG_DEPTH = 32
+export const MAX_SVG_DEPTH = 32
 
-const ALLOWED_SVG_ELEMENTS = new Set([
+export const ALLOWED_SVG_ELEMENTS = new Set([
   'svg',
   'g',
   'path',
@@ -31,7 +31,7 @@ const ALLOWED_SVG_ELEMENTS = new Set([
   'mask',
 ])
 
-const ALLOWED_SVG_ATTRS = new Set([
+export const ALLOWED_SVG_ATTRS = new Set([
   'id',
   'class',
   'viewbox',

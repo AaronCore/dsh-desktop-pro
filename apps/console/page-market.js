@@ -3,7 +3,7 @@ import { lang, t, tf } from './i18n.js'
 import { api, apiBinary } from './api.js'
 import { loc } from './localized.js'
 import { full } from './format.js'
-import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, searchBox, select, setFieldError, tabs, timeCell, toast } from './ui.js'
+import { badge, busy, button, callout, cardGrid, confirmAction, empty, field, h, icon, openDialog, pageHead, panel, resourceCard, safeHttpUrl, searchBox, select, setFieldError, tabs, timeCell, toast } from './ui.js'
 
 /** The community index this client offers to personal users. */
 const COMMUNITY_INDEX = 'https://bruc3van.com/dsh-plugins/index.json'
@@ -562,13 +562,15 @@ function browseDialog(ctx, market, sourceId = market.sources[0]?.id, focus) {
       const pickRow = (entry) => {
         const chosen = { version: entry.versions.find(item => !item.version.includes('-'))?.version ?? entry.versions[0].version }
         const status = entry.company?.status === 'approved' ? badge(tf('已上架 {v}', { v: entry.company.version }), 'ok') : entry.company?.status === 'blocked' ? badge(t('已禁用'), 'bad') : null
+        const repoUrl = safeHttpUrl(entry.repository?.url)
+        const homeUrl = safeHttpUrl(entry.homepage)
         return h('div', { class: 'pick-row' },
           pluginTitle(entry, status, entry.category && badge(loc(entry.category.title), 'plain')),
           h('p', { class: 'pick-desc' }, loc(entry.description) || h('span', { class: 'faint' }, t('没有介绍'))),
           h('div', { class: 'pick-meta' },
             entry.author && h('span', {}, entry.author),
-            entry.repository && h('a', { href: entry.repository.url, target: '_blank', rel: 'noopener noreferrer' }, t('源码')),
-            entry.homepage && h('a', { href: entry.homepage, target: '_blank', rel: 'noopener noreferrer' }, t('主页'))),
+            repoUrl && h('a', { href: repoUrl, target: '_blank', rel: 'noopener noreferrer' }, t('源码')),
+            homeUrl && h('a', { href: homeUrl, target: '_blank', rel: 'noopener noreferrer' }, t('主页'))),
           ctx.canWrite() && h('div', { class: 'pick-actions' },
             select(entry.versions.map(item => [item.version, item.version + ' / ' + new Date(item.publishTimestamp * 1000).toLocaleDateString(lang === 'en' ? 'en' : 'zh-CN') + (item.engines.dsh ? ' / dsh ' + item.engines.dsh : '')]), chosen.version, (value) => { chosen.version = value }, t('版本')),
             button(entry.company?.status === 'approved' ? t('换成这个版本') : t('上架'), { kind: 'small primary', onclick: async () => {

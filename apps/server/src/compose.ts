@@ -372,13 +372,30 @@ export function createComposer(
     const row = await keyRow(deviceId)
     if (row !== undefined && (row.expires_at === null || row.expires_at - Date.now() > RENEW_BEFORE_MS)) return sealer.open(row.key_sealed)
     const issued = await gateway.issue(person, models, deviceId)
-    await store.db.transaction(async (tx) => {
-      await tx.run('DELETE FROM device_keys WHERE tenant_id = $1 AND device_id = $2 AND gateway = $3', [store.tenantId, deviceId, gateway.kind])
-      await tx.run('INSERT INTO device_keys (tenant_id, device_id, user_id, gateway, key_sealed, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-        [store.tenantId, deviceId, person.id, gateway.kind, sealer.seal(issued.key), issued.expiresAt ?? null, Date.now()])
-    })
+    // Replace the stored key only after the previous one is gone from the
+    // gateway. LiteLLM does not consult device/member status, so an old virtual
+    // key that is no longer in `device_keys` would survive revokeDeviceKey.
+    if (row !== undefined) {
+      try {
+        await gateway.revoke(sealer.open(row.key_sealed))
+      } catch (error) {
+        await gateway.revoke(issued.key).catch(() => undefined)
+        await store.audit({ actorType: 'system', action: 'gateway.key.revoke_failed', target: deviceId, detail: { gateway: gateway.kind, user: person.id } })
+        if (row.expires_at === null || row.expires_at > Date.now()) return sealer.open(row.key_sealed)
+        throw error
+      }
+    }
+    try {
+      await store.db.transaction(async (tx) => {
+        await tx.run('DELETE FROM device_keys WHERE tenant_id = $1 AND device_id = $2 AND gateway = $3', [store.tenantId, deviceId, gateway.kind])
+        await tx.run('INSERT INTO device_keys (tenant_id, device_id, user_id, gateway, key_sealed, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+          [store.tenantId, deviceId, person.id, gateway.kind, sealer.seal(issued.key), issued.expiresAt ?? null, Date.now()])
+      })
+    } catch (error) {
+      await gateway.revoke(issued.key).catch(() => undefined)
+      throw error
+    }
     await store.audit({ actorType: 'system', action: 'gateway.key.issued', target: deviceId, detail: { gateway: gateway.kind, user: person.id, models } })
-    if (row !== undefined) await gateway.revoke(sealer.open(row.key_sealed)).catch(() => undefined)
     return issued.key
   }
 
@@ -426,10 +443,15 @@ export function createComposer(
     async expected(devices) {
       const out = new Map<string, string>()
       if (devices.length === 0) return out
+      // Watch is one device; the admin list is a batch. Neither path should scan the whole tenant.
+      const deviceIds = [...new Set(devices.map(device => device.id))]
+      const userIds = [...new Set(devices.map(device => device.user_id))]
       const keys = gateway === undefined ? [] : await store.db.all<{ device_id: string; created_at: number }>(
-        'SELECT device_id, created_at FROM device_keys WHERE tenant_id = $1 AND gateway = $2', [store.tenantId, gateway.kind])
+        'SELECT device_id, created_at FROM device_keys WHERE tenant_id = $1 AND gateway = $2 AND device_id IN (' +
+          deviceIds.map((_, index) => '$' + String(index + 3)).join(', ') + ')',
+        [store.tenantId, gateway.kind, ...deviceIds])
       const keyOf = new Map(keys.map(row => [row.device_id, row]))
-      const people = new Map((await store.users()).map(person => [person.id, person]))
+      const people = new Map((await store.usersByIds(userIds)).map(person => [person.id, person]))
       for (const device of devices) {
         const person = people.get(device.user_id)
         if (person !== undefined) {

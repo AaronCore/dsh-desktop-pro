@@ -6,6 +6,18 @@ import { absolute, badge, busy, button, callout, confirmAction, copyButton, empt
 
 export const SOURCE_LABEL = { feishu: t('飞书'), dingtalk: t('钉钉'), wecom: t('企业微信'), oidc: 'OIDC' }
 
+export function isAllowedOidcIssuer(value) {
+  let url
+  try { url = new URL(value) } catch { return false }
+  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return false
+  if (url.protocol === 'https:') return true
+  if (url.protocol !== 'http:') return false
+  const host = url.hostname.toLowerCase()
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]') return true
+  const octets = host.split('.')
+  return octets.length === 4 && Number(octets[0]) === 127 && octets.every(part => /^\d+$/.test(part) && Number(part) >= 0 && Number(part) <= 255)
+}
+
 const IM_PROVIDERS = [
   {
     id: 'feishu',
@@ -350,7 +362,7 @@ export function oidcConfigDialog(ctx, info) {
       const clientIdInput = h('input', { class: 'mono', value: draft.clientId, oninput: (e) => { draft.clientId = e.target.value; setFieldError(clientIdInput, clientIdError, '') } })
       const save = button(t('保存'), { kind: 'primary', onclick: () => busy(save, async () => {
         let firstInvalid = null
-        if (setFieldError(issuerInput, issuerError, !/^https?:\/\/[^\s#?]+$/i.test(draft.issuer.trim()) ? t('请填写正确的 Issuer 地址（生产环境须使用 https://）') : '')) firstInvalid ??= issuerInput
+        if (setFieldError(issuerInput, issuerError, !isAllowedOidcIssuer(draft.issuer.trim()) ? t('OIDC Issuer 须使用 https://；仅本机开发可使用 http:// 回环地址，且不能包含凭据、查询参数或锚点') : '')) firstInvalid ??= issuerInput
         if (setFieldError(clientIdInput, clientIdError, draft.clientId.trim() === '' ? t('请填写 Client ID') : '')) firstInvalid ??= clientIdInput
         if (firstInvalid) { firstInvalid.focus(); return }
         await api('PUT', '/admin/api/identity/oidc', {

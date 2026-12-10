@@ -36,6 +36,7 @@
     "check:dsh-browser-session": "node scripts/check-dsh-browser-session.mjs",
     "check:auth-occupancy": "node scripts/check-auth-occupancy.mjs",
     "check:identity": "node scripts/check-identity.mjs",
+    "check:dco": "node scripts/check-dco.mjs",
     "check:permissions": "node scripts/check-permissions.mjs",
     "check:release-artifacts": "node scripts/check-release-artifacts.mjs",
     "check:runtime-lock": "node scripts/check-runtime-lock.mjs",

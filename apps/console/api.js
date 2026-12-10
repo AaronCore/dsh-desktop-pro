@@ -87,7 +87,7 @@ function describeError(code, status) {
     upstream_in_use: t('仍有模型归属该服务商，请先修改或删除相关模型'),
     upstream_not_found: t('未找到该模型服务商'),
     invalid_base_url: t('接口地址格式不正确，请以 http:// 或 https:// 开头'),
-    invalid_model_id: t('模型 ID 仅支持字母、数字和 . _ : / @ -'),
+    invalid_model_id: t('模型 ID 须以字母或数字开头，仅支持字母、数字和 . _ : / @ -，最长 100 个字符'),
     model_id_taken: t('该模型 ID 已存在'),
     model_in_use: t('该模型仍被场景包或额度备用规则使用，请先移除引用后再删除'),
     invalid_price: t('单价必须为 0 或正数'),

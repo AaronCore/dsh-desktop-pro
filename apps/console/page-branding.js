@@ -5,11 +5,12 @@ import { busy, button, field, h, icon, orgDisplayName, pageHead, panel, setField
 const SAFE_RASTER_DATA_URL = /^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/]+=*$/
 const MAX_LOGO_DATA_URL_LENGTH = 65_536
 const SVG_NS = 'http://www.w3.org/2000/svg'
-const ALLOWED_SVG_ELEMENTS = new Set([
+export const MAX_SVG_DEPTH = 32
+export const ALLOWED_SVG_ELEMENTS = new Set([
   'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
   'defs', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask',
 ])
-const ALLOWED_SVG_ATTRS = new Set([
+export const ALLOWED_SVG_ATTRS = new Set([
   'id', 'class', 'viewbox', 'width', 'height', 'preserveaspectratio',
   'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-linecap',
   'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
@@ -24,7 +25,8 @@ const UNSAFE_ATTR_VALUE = /&#|&(?!(?:amp|lt|gt|quot|apos);)|(?:javascript|vbscri
 
 function hasOnlyWhitelistedSvgNodes(root) {
   if (root.tagName.toLowerCase() !== 'svg') return false
-  const walk = (el) => {
+  const walk = (el, depth) => {
+    if (depth > MAX_SVG_DEPTH) return false
     const tag = el.tagName.toLowerCase()
     if (!ALLOWED_SVG_ELEMENTS.has(tag)) return false
     for (const attr of el.attributes) {
@@ -38,7 +40,7 @@ function hasOnlyWhitelistedSvgNodes(root) {
     }
     for (const child of el.childNodes) {
       if (child.nodeType === 1) {
-        if (!walk(child)) return false
+        if (!walk(child, depth + 1)) return false
       } else if (child.nodeType === 3) {
         if (child.textContent.trim() !== '') return false
       } else {
@@ -47,7 +49,7 @@ function hasOnlyWhitelistedSvgNodes(root) {
     }
     return true
   }
-  return walk(root)
+  return walk(root, 1)
 }
 
 function svgToSafeDataUrl(raw) {

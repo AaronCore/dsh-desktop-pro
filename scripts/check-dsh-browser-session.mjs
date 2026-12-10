@@ -108,6 +108,20 @@ const expectedSignature = createHmac('sha256', secret).update(body).digest('base
 if (signature !== expectedSignature) throw new Error('cookie signature does not match the stored DSH secret')
 console.log('✓ the desktop cookie matches DSH v1 signing, authority, and lifetime')
 
+const ipv6 = createDshBrowserSessionCookie(home, 'http://[::1]:3080', now)
+if (ipv6 === undefined) throw new Error('IPv6 loopback http://[::1]:3080 minted no cookie')
+const expectedIpv6Name = 'dsh-auth-' + createHash('sha256').update('[::1]:3080').digest('base64url')
+if (ipv6.name !== expectedIpv6Name || ipv6.header !== `${ipv6.name}=${ipv6.value}`) {
+  throw new Error('IPv6 loopback cookie is not bound to [::1]:3080')
+}
+const ipv6Body = ipv6.value.split('.')[1]
+if (ipv6Body === undefined) throw new Error('IPv6 cookie is missing a payload')
+const ipv6Payload = JSON.parse(Buffer.from(ipv6Body, 'base64url').toString('utf8'))
+if (ipv6Payload.authority !== '[::1]:3080') {
+  throw new Error('IPv6 cookie authority is not url.host [::1]:3080')
+}
+console.log('✓ IPv6 loopback http://[::1]:3080 receives native admission')
+
 for (const remote of ['https://127.0.0.1:3080', 'http://example.com:3080', 'file:///tmp/index.html']) {
   if (createDshBrowserSessionCookie(home, remote, now) !== undefined) {
     throw new Error('a non-loopback HTTP origin received native admission: ' + remote)

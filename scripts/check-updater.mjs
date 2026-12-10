@@ -148,7 +148,7 @@ await esbuild.build({
   outfile: updaterBundle,
   logLevel: 'silent',
 })
-const { compareVersions, describeFetchError, manualCheckAnswer, safeDownloadFileName, DesktopUpdater } =
+const { compareVersions, describeFetchError, manualCheckAnswer, resolveManagedUpdateSource, safeDownloadFileName, DesktopUpdater } =
   await import(pathToFileURL(updaterBundle).href)
 const pageBundle = join(work, 'update-page.mjs')
 await esbuild.build({ entryPoints: [join(APP_DIR, 'src/main/pages/update.ts')], bundle: true, format: 'esm', platform: 'node', outfile: pageBundle, logLevel: 'silent' })
@@ -427,6 +427,35 @@ assert.equal(linuxApiResult.hasUpdate, true)
 assert.equal(linuxApiResult.info.fileName, linuxFile)
 assert.equal(linuxApiResult.info.sha256, linuxHash)
 console.log('✓ GitHub fallback maps linux-x64 to the actual x86_64 AppImage asset and checksum')
+
+const defaultUpdateSource = {
+  feedUrl: 'https://github.com/bruc3van/dsh-desktop-pro/releases/latest/download/latest.json',
+  githubApiUrl: 'https://api.github.com/repos/bruc3van/dsh-desktop-pro/releases/latest',
+}
+const managedUpdateSource = resolveManagedUpdateSource({ feedUrl: 'https://mirror.example/latest.json' }, defaultUpdateSource)
+assert.equal(managedUpdateSource.feedUrl, 'https://mirror.example/latest.json')
+assert.equal(managedUpdateSource.githubApiUrl, undefined)
+assert.equal('githubApiUrl' in managedUpdateSource, false)
+const personalUpdateSource = resolveManagedUpdateSource(undefined, defaultUpdateSource)
+assert.equal(personalUpdateSource.feedUrl, defaultUpdateSource.feedUrl)
+assert.equal(personalUpdateSource.githubApiUrl, defaultUpdateSource.githubApiUrl)
+console.log('✓ organisation feedUrl omits githubApiUrl; personal mode keeps the default GitHub API')
+
+const orgFeedUrl = 'https://mirror.example/latest.json'
+const orgFeedFetches = []
+const orgFeedUpdater = new DesktopUpdater({
+  currentVersion: '0.0.1', feedUrl: orgFeedUrl,
+  platform: 'win32', arch: 'x64', packaged: true, downloadDir: work,
+  loadPersistence: () => ({}), savePersistence() {}, dryRun: true,
+  fetchImpl: async input => {
+    orgFeedFetches.push(String(input))
+    return new Response('not found', { status: 404 })
+  },
+})
+assert.equal((await orgFeedUpdater.check()).hasUpdate, false)
+assert.deepEqual(orgFeedFetches, [orgFeedUrl])
+assert.match(orgFeedUpdater.getState().error ?? '', /HTTP 404/)
+console.log('✓ organisation json 404 does not fetch GitHub and reports the json-source error')
 
 const unbuiltPlatform = feedOnlyUpdater('linux', 'x64')
 const unbuiltResult = await unbuiltPlatform.check()
