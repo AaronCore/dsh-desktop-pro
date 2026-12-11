@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron } from 'playwright-core'
 import { sanitizedElectronEnv } from './lib/electron-env.mjs'
+import { makeTreeWritable } from './lib/writable-tree.mjs'
 import { initWebProfile } from '../src/main/profile-boot.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -212,5 +213,6 @@ try {
 } finally {
   await app?.close().catch(() => {})
   gateway.close()
+  await makeTreeWritable(join(home, 'desktop', 'runtimes'))
   rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
 }
