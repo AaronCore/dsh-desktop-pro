@@ -212,5 +212,5 @@ try {
 } finally {
   await app?.close().catch(() => {})
   gateway.close()
-  rmSync(home, { recursive: true, force: true })
+  rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
 }
