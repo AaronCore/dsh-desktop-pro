@@ -2119,11 +2119,6 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, await clientReleases.publishedFeed())
   })
 
-  router.get('/v1/client-updates/disabled.json', (ctx) => {
-    ctx.res.setHeader('cache-control', 'no-cache')
-    sendJson(ctx.res, 200, { version: '0.0.0', platforms: {} })
-  })
-
   router.get('/v1/client-updates/files/:sha256/:filename', async (ctx) => {
     const resolved = await clientReleases.resolveDownload(ctx.params['sha256'] ?? '')
     if (resolved === undefined) throw new HttpError(404, 'client_asset_not_found')
@@ -2197,7 +2192,6 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, {
       policy: tenantClientUpdatePolicy(tenant),
       hostedFeedUrl: base + '/v1/client-updates/latest.json',
-      disabledFeedUrl: base + '/v1/client-updates/disabled.json',
       serverVersion: SERVER_VERSION,
       maxBytes: config.clientReleaseMaxBytes,
       releases,
@@ -2214,7 +2208,6 @@ export async function createApp(options: AppOptions): Promise<App> {
     const me = await admin(ctx)
     const body = await readJsonObject(ctx.req) as {
       mode?: unknown
-      feedUrl?: unknown
       autoCheck?: unknown
       force?: unknown
       minVersion?: unknown

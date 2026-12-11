@@ -916,8 +916,6 @@ try {
   // Server-hosted client releases & mandatory upgrade policy (Requirement 1).
   const emptyFeed = await (await fetch(base + '/v1/client-updates/latest.json')).json()
   assert.deepEqual(emptyFeed, { version: '0.0.0', platforms: {} }, 'unpublished hosted feed returns silent 0.0.0 so clients stay put')
-  const disabledFeed = await (await fetch(base + '/v1/client-updates/disabled.json')).json()
-  assert.deepEqual(disabledFeed, { version: '0.0.0', platforms: {} })
 
   // Auditor cannot modify client update policy or upload releases.
   assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'hosted' }, auditorCookie)).status, 403)
@@ -967,7 +965,7 @@ try {
   const delPub = await admin('DELETE', '/admin/api/client-updates/releases/0.11.0', undefined, adaCookie)
   assert.deepEqual([delPub.status, delPub.body.error], [409, 'client_release_is_published'])
 
-  // Reject invalid JSON top-level types, URL fragments, and >2048-char feed URLs before persisting.
+  // Reject invalid JSON top-level types and unsupported update modes before persisting.
   for (const rawBody of ['null', '[]']) {
     const badPolicyJson = await fetch(base + '/admin/api/client-updates/policy', {
       method: 'PATCH', headers: { cookie: adaCookie, 'content-type': 'application/json' }, body: rawBody,
@@ -978,19 +976,10 @@ try {
     })
     assert.equal(badReleaseJson.status, 400, 'release POST rejects non-object JSON ' + rawBody)
   }
-  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'custom', feedUrl: 'https://intranet.example/latest.json#frag' }, adaCookie)).status, 400)
-  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'custom', feedUrl: 'https://intranet.example/' + 'a'.repeat(2040) }, adaCookie)).status, 400)
-  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'custom', feedUrl: null }, adaCookie)).status, 400)
-  const customPolicyRes = await admin('PATCH', '/admin/api/client-updates/policy', {
-    mode: 'custom', feedUrl: 'https://mirror.acme.example/dsh/latest.json', force: true, minVersion: '0.11.0',
-  }, adaCookie)
-  assert.equal(customPolicyRes.status, 200)
-  assert.deepEqual((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates, {
-    feedUrl: 'https://mirror.acme.example/dsh/latest.json',
-    autoCheck: true,
-    force: true,
-    minVersion: '0.11.0',
-  })
+  for (const unsupportedMode of ['custom', 'disabled', 'other']) {
+    const badMode = await admin('PATCH', '/admin/api/client-updates/policy', { mode: unsupportedMode }, adaCookie)
+    assert.deepEqual([badMode.status, badMode.body.error], [400, 'invalid_client_update_mode'])
+  }
 
   // Enable server-hosted + mandatory upgrade policy; verify protocol-7 vs protocol-6 capability gating over both compose and HTTP /v1/desired-state.
   const policyRes = await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'hosted', force: true, minVersion: null }, adaCookie)
@@ -1083,17 +1072,34 @@ try {
   assert.equal(await app.clientReleases.publishedVersion(), undefined, 'publishedVersion returns undefined when disk assets are gone')
   await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'hosted', force: true, minVersion: '0.11.0' }, adaCookie)
   assert.equal((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates?.force, undefined, 'hosted compose omits force when published assets are missing on disk')
-  // Disabled mode locks clients to empty server feed.
-  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'disabled' }, adaCookie)).status, 200)
-  assert.deepEqual((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates, {
-    feedUrl: base + '/v1/client-updates/disabled.json',
-    autoCheck: false,
-  })
   // Unpublish and delete releases cleanly.
   assert.equal((await admin('POST', '/admin/api/client-updates/unpublish', undefined, adaCookie)).status, 200)
   assert.equal((await admin('DELETE', '/admin/api/client-updates/releases/0.11.0', undefined, adaCookie)).status, 200)
   assert.equal((await admin('DELETE', '/admin/api/client-updates/releases/0.12.0', undefined, adaCookie)).status, 200)
   assert.equal((await fetch(up11.downloadUrl)).status, 404)
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'official', force: false, autoCheck: null, minVersion: null }, adaCookie)).status, 200)
+  assert.equal((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates, undefined, 'default official policy emits no updates override')
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'official', autoCheck: false, force: false, minVersion: null }, adaCookie)).status, 200)
+  assert.deepEqual((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates, { autoCheck: false })
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'official', autoCheck: false, force: true, minVersion: '0.12.0' }, adaCookie)).status, 200)
+  assert.deepEqual((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates, {
+    autoCheck: false,
+    force: true,
+    minVersion: '0.12.0',
+  }, 'official mode forwards autoCheck, force, and minVersion to protocol-7 clients')
+  assert.deepEqual((await app.composer.compose(joUser, undefined, { forceUpdates: false })).updates, {
+    autoCheck: false,
+  }, 'official mode strips force and minVersion for protocol-6 clients')
+  // Legacy mode strings stored in pre-cleanup databases fail closed to hosted mode instead of public GitHub.
+  for (const legacyMode of ['disabled', 'custom']) {
+    await app.store.db.run('UPDATE tenants SET client_update_mode = $1, config_revision = config_revision + 1 WHERE id = $2', [legacyMode, app.store.tenantId])
+    const legacyPolicy = (await admin('GET', '/admin/api/client-updates', undefined, adaCookie)).body.policy
+    assert.equal(legacyPolicy.mode, 'hosted', `legacy mode ${legacyMode} maps defensively to hosted`)
+    assert.deepEqual((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates, {
+      feedUrl: base + '/v1/client-updates/latest.json',
+      autoCheck: false,
+    }, `legacy mode ${legacyMode} stays on hosted feed instead of falling back to official`)
+  }
   assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'official', force: false, autoCheck: null, minVersion: null }, adaCookie)).status, 200)
 
   // Verify client-update audit events are persisted and chained validly.
@@ -1117,7 +1123,7 @@ try {
     assert.equal(lastTen[i].prev_hash, lastTen[i - 1].hash, 'client-update audit events maintain continuous prev_hash chain')
   }
   assert.ok(createHash('sha256').update(lastTen[lastTen.length - 1].hash).digest('hex').length === 64)
-  console.log('✓ server-hosted client releases, URL/JSON validation, custom mode, single-asset delete, HTTP protocol gating, and audit chain verified')
+  console.log('✓ server-hosted client releases, JSON/mode validation, single-asset delete, HTTP protocol gating, and audit chain verified')
 } finally {
   await app.close()
   gateway.close()

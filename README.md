@@ -145,8 +145,8 @@ docker pull ghcr.io/bruc3van/dsh-desktop-pro-server:latest
 
 ### 独立版本与交付状态
 
-- **管理控制台与服务端（`console-v1.6.0`）**：采用独立版本号（`console-v*`）与容器镜像发布。`console-v1.6.0` 新增 Agent 离线 Python 运行时策略下发（`bundled` / `local-first`）、平台包 SHA-256 校验、内网 `/admin/api/runtime-packs` 与 `/api/runtime-packs` 托管流式分发以及终端运行时状态上报（协议 v6）；`console-v1.5.1` 对齐 DSH 模型能力 schema（协议 v5）与 MCP 同步一致性；`console-v1.5.0` 交付场景包与 Skill 库单源互通、19 套场景模板、70 个预置开源 Skill、内网 npm 镜像与 `.tgz` 插件托管及 OIDC/MCP 身份头透传；`console-v1.4.0` 新增部门预置模板与品牌白标、`console-v1.3.0` 交付内置办公安全核心包、`console-v1.2.0` 交付软归档与乐观锁、`console-v1.1.0` 交付远程 MCP 代理与统一额度。详见[控制台更新日志](apps/console/CHANGELOG.md)。
-- **桌面客户端（`v0.10.0`）**：`v0.10.0` 在 Windows x64 / macOS arm64 安装包内离线集成签名 `Python 3.12.16` 及常用办公/数据处理库（支持按需导入、启动签名与树完整性校验、自动修复与只读加固部署），并适配协议 v6 企业运行时策略下发与状态上报；`v0.9.1` 收紧企业托管模型与插件策略并支持协议 v5 模型能力与组织更名实时同步；`v0.9.0` 新增原生 **「企业工作台」** 与 **组织品牌白标实时热同步**，`v0.8.2` 支持企业文件 / 服务端双模式。详见[客户端更新日志](CHANGELOG.md)。
+- **管理控制台与服务端（`console-v1.7.0`）**：采用独立版本号（`console-v*`）与容器镜像发布。`console-v1.7.0` 新增客户端安装包托管、更新策略与用量状态筛选（协议 v7）；`console-v1.6.0` 新增 Agent 离线 Python 运行时策略下发（`bundled` / `local-first`）、平台包 SHA-256 校验、内网 `/admin/api/runtime-packs` 与 `/api/runtime-packs` 托管流式分发以及终端运行时状态上报（协议 v6）；`console-v1.5.1` 对齐 DSH 模型能力 schema（协议 v5）与 MCP 同步一致性；`console-v1.5.0` 交付场景包与 Skill 库单源互通、19 套场景模板、70 个预置开源 Skill、内网 npm 镜像与 `.tgz` 插件托管及 OIDC/MCP 身份头透传；`console-v1.4.0` 新增部门预置模板与品牌白标、`console-v1.3.0` 交付内置办公安全核心包、`console-v1.2.0` 交付软归档与乐观锁、`console-v1.1.0` 交付远程 MCP 代理与统一额度。详见[控制台更新日志](apps/console/CHANGELOG.md)。
+- **桌面客户端（`v0.11.0`）**：`v0.11.0` 新增企业托管更新与强制升级，统一 Agent 运行时管理界面，并内置 DSH Market Pro `1.26.0`；`v0.10.0` 在 Windows x64 / macOS arm64 安装包内离线集成签名 `Python 3.12.16` 及常用办公/数据处理库（支持按需导入、启动签名与树完整性校验、自动修复与只读加固部署），并适配协议 v6 企业运行时策略下发与状态上报；`v0.9.1` 收紧企业托管模型与插件策略并支持协议 v5 模型能力与组织更名实时同步；`v0.9.0` 新增原生 **「企业工作台」** 与 **组织品牌白标实时热同步**，`v0.8.2` 支持企业文件 / 服务端双模式。详见[客户端更新日志](CHANGELOG.md)。
 - **后续方向**：更细粒度的审计筛选与导出；员工自研 Skill 提交至公司 Skill 库审核上架流程。详见[路线图](docs/roadmap.md)。
 
 ---

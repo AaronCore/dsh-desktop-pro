@@ -320,9 +320,8 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
   {
     id: 19,
     statements: [
-      // Organisation-level desktop client update policy (server-hosted, custom intranet mirror, locked/disabled, or official).
+      // Organisation-level desktop client update policy (server-hosted or official).
       'ALTER TABLE tenants ADD COLUMN client_update_mode TEXT',
-      'ALTER TABLE tenants ADD COLUMN client_update_feed_url TEXT',
       'ALTER TABLE tenants ADD COLUMN client_update_auto_check INTEGER',
       'ALTER TABLE tenants ADD COLUMN client_update_force INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE tenants ADD COLUMN client_update_min_version TEXT',

@@ -45,12 +45,11 @@ export interface Department { id: string; parent_id: string | null; name: string
 
 const USER_COLUMNS = 'id, name, email, role, status, department_id, source, disabled_by, attributes'
 
-export const CLIENT_UPDATE_MODES = ['official', 'hosted', 'custom', 'disabled'] as const
+export const CLIENT_UPDATE_MODES = ['official', 'hosted'] as const
 export type ClientUpdateMode = typeof CLIENT_UPDATE_MODES[number]
 
 export interface ClientUpdatePolicy {
   mode: ClientUpdateMode
-  feedUrl?: string
   autoCheck?: boolean
   force: boolean
   minVersion?: string
@@ -67,44 +66,19 @@ export interface TenantRecord {
   plugin_registry: string | null
   plugin_fallback_registries: string | null
   client_update_mode: string | null
-  client_update_feed_url: string | null
   client_update_auto_check: number | null
   client_update_force: number
   client_update_min_version: string | null
 }
 
-function normalizeHttpUrl(value: unknown, code: string): string {
-  if (typeof value !== 'string') throw new HttpError(400, code)
-  const trimmed = value.trim()
-  if (trimmed.length > 2048) throw new HttpError(400, code)
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    throw new HttpError(400, code)
-  }
-  if (
-    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
-    || parsed.username !== ''
-    || parsed.password !== ''
-    || parsed.hash !== ''
-    || parsed.href.length > 2048
-  ) {
-    throw new HttpError(400, code)
-  }
-  return parsed.href
-}
-
 export function tenantClientUpdatePolicy(
-  row: Pick<TenantRecord, 'client_update_mode' | 'client_update_feed_url' | 'client_update_auto_check' | 'client_update_force' | 'client_update_min_version'>,
+  row: Pick<TenantRecord, 'client_update_mode' | 'client_update_auto_check' | 'client_update_force' | 'client_update_min_version'>,
 ): ClientUpdatePolicy {
   const rawMode = row.client_update_mode
-  const mode: ClientUpdateMode = typeof rawMode === 'string' && (CLIENT_UPDATE_MODES as readonly string[]).includes(rawMode)
-    ? rawMode as ClientUpdateMode
+  // Removed intranet/locked modes fall back to hosted rather than official so clients stay off public GitHub.
+  const mode: ClientUpdateMode = rawMode === 'hosted' || rawMode === 'custom' || rawMode === 'disabled'
+    ? 'hosted'
     : 'official'
-  const feedUrl = typeof row.client_update_feed_url === 'string' && row.client_update_feed_url.trim() !== ''
-    ? row.client_update_feed_url.trim()
-    : undefined
   const autoCheck = row.client_update_auto_check === null || row.client_update_auto_check === undefined
     ? undefined
     : Number(row.client_update_auto_check) !== 0
@@ -114,7 +88,6 @@ export function tenantClientUpdatePolicy(
     : undefined
   return {
     mode,
-    ...feedUrl !== undefined && { feedUrl },
     ...autoCheck !== undefined && { autoCheck },
     force,
     ...minVersion !== undefined && { minVersion },
@@ -204,7 +177,7 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     branding?: { appName?: unknown; workbenchTitle?: unknown; logoSvg?: unknown }
     pluginRegistry?: unknown
     pluginFallbackRegistries?: unknown
-    clientUpdatePolicy?: { mode?: unknown; feedUrl?: unknown; autoCheck?: unknown; force?: unknown; minVersion?: unknown }
+    clientUpdatePolicy?: { mode?: unknown; autoCheck?: unknown; force?: unknown; minVersion?: unknown }
   }): Promise<TenantRecord> {
     const updates: string[] = []
     const params: Param[] = []
@@ -271,99 +244,53 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
       }
       updates.push('plugin_fallback_registries = $' + String(params.length))
     }
-    let parsedPolicyPatch: {
-      mode?: ClientUpdateMode
-      feedUrl?: string | null
-      autoCheck?: number | null
-      force?: number
-      minVersion?: string | null
-    } | undefined
     if (patch.clientUpdatePolicy !== undefined) {
-      parsedPolicyPatch = {}
       if (patch.clientUpdatePolicy.mode !== undefined) {
         if (typeof patch.clientUpdatePolicy.mode !== 'string' || !(CLIENT_UPDATE_MODES as readonly string[]).includes(patch.clientUpdatePolicy.mode)) {
           throw new HttpError(400, 'invalid_client_update_mode')
         }
-        parsedPolicyPatch.mode = patch.clientUpdatePolicy.mode as ClientUpdateMode
-      }
-      if (patch.clientUpdatePolicy.feedUrl !== undefined) {
-        if (patch.clientUpdatePolicy.feedUrl === null || (typeof patch.clientUpdatePolicy.feedUrl === 'string' && patch.clientUpdatePolicy.feedUrl.trim() === '')) {
-          parsedPolicyPatch.feedUrl = null
-        } else {
-          parsedPolicyPatch.feedUrl = normalizeHttpUrl(patch.clientUpdatePolicy.feedUrl, 'invalid_client_update_feed_url')
-        }
+        params.push(patch.clientUpdatePolicy.mode)
+        updates.push('client_update_mode = $' + String(params.length))
       }
       if (patch.clientUpdatePolicy.autoCheck !== undefined) {
         if (patch.clientUpdatePolicy.autoCheck === null) {
-          parsedPolicyPatch.autoCheck = null
+          params.push(null)
         } else if (typeof patch.clientUpdatePolicy.autoCheck === 'boolean') {
-          parsedPolicyPatch.autoCheck = patch.clientUpdatePolicy.autoCheck ? 1 : 0
+          params.push(patch.clientUpdatePolicy.autoCheck ? 1 : 0)
         } else {
           throw new HttpError(400, 'invalid_client_update_auto_check')
         }
+        updates.push('client_update_auto_check = $' + String(params.length))
       }
       if (patch.clientUpdatePolicy.force !== undefined) {
         if (typeof patch.clientUpdatePolicy.force !== 'boolean') {
           throw new HttpError(400, 'invalid_client_update_force')
         }
-        parsedPolicyPatch.force = patch.clientUpdatePolicy.force ? 1 : 0
+        params.push(patch.clientUpdatePolicy.force ? 1 : 0)
+        updates.push('client_update_force = $' + String(params.length))
       }
       if (patch.clientUpdatePolicy.minVersion !== undefined) {
         if (patch.clientUpdatePolicy.minVersion === null || (typeof patch.clientUpdatePolicy.minVersion === 'string' && patch.clientUpdatePolicy.minVersion.trim() === '')) {
-          parsedPolicyPatch.minVersion = null
+          params.push(null)
         } else if (typeof patch.clientUpdatePolicy.minVersion === 'string') {
           const cleaned = patch.clientUpdatePolicy.minVersion.trim().replace(/^v/i, '')
           if (cleaned.length > 64 || !CLIENT_VERSION_RE.test(cleaned)) {
             throw new HttpError(400, 'invalid_client_update_min_version')
           }
-          parsedPolicyPatch.minVersion = cleaned
+          params.push(cleaned)
         } else {
           throw new HttpError(400, 'invalid_client_update_min_version')
         }
+        updates.push('client_update_min_version = $' + String(params.length))
       }
     }
     return retryTransaction(db, async (tx) => {
-      const txUpdates = [...updates]
-      const txParams = [...params]
-      if (parsedPolicyPatch !== undefined) {
-        const currentRow = await tx.get<TenantRecord>(
-          'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg, plugin_registry, plugin_fallback_registries, client_update_mode, client_update_feed_url, client_update_auto_check, client_update_force, client_update_min_version FROM tenants WHERE id = $1',
-          [tenantId],
-        )
-        if (currentRow === undefined) throw new Error('tenant missing')
-        const currentPolicy = tenantClientUpdatePolicy(currentRow)
-        const nextMode = parsedPolicyPatch.mode ?? currentPolicy.mode
-        const nextFeedUrl = parsedPolicyPatch.feedUrl !== undefined ? parsedPolicyPatch.feedUrl : (currentPolicy.feedUrl ?? null)
-        if (nextMode === 'custom' && nextFeedUrl === null) {
-          throw new HttpError(400, 'invalid_client_update_feed_url')
-        }
-        if (parsedPolicyPatch.mode !== undefined) {
-          txParams.push(parsedPolicyPatch.mode)
-          txUpdates.push('client_update_mode = $' + String(txParams.length))
-        }
-        if (parsedPolicyPatch.feedUrl !== undefined) {
-          txParams.push(parsedPolicyPatch.feedUrl)
-          txUpdates.push('client_update_feed_url = $' + String(txParams.length))
-        }
-        if (parsedPolicyPatch.autoCheck !== undefined) {
-          txParams.push(parsedPolicyPatch.autoCheck)
-          txUpdates.push('client_update_auto_check = $' + String(txParams.length))
-        }
-        if (parsedPolicyPatch.force !== undefined) {
-          txParams.push(parsedPolicyPatch.force)
-          txUpdates.push('client_update_force = $' + String(txParams.length))
-        }
-        if (parsedPolicyPatch.minVersion !== undefined) {
-          txParams.push(parsedPolicyPatch.minVersion)
-          txUpdates.push('client_update_min_version = $' + String(txParams.length))
-        }
-      }
-      if (txUpdates.length > 0) {
-        txParams.push(tenantId)
-        await tx.run('UPDATE tenants SET ' + txUpdates.join(', ') + ', config_revision = config_revision + 1 WHERE id = $' + String(txParams.length), txParams)
+      if (updates.length > 0) {
+        const txParams = [...params, tenantId]
+        await tx.run('UPDATE tenants SET ' + updates.join(', ') + ', config_revision = config_revision + 1 WHERE id = $' + String(txParams.length), txParams)
       }
       const updated = await tx.get<TenantRecord>(
-        'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg, plugin_registry, plugin_fallback_registries, client_update_mode, client_update_feed_url, client_update_auto_check, client_update_force, client_update_min_version FROM tenants WHERE id = $1',
+        'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg, plugin_registry, plugin_fallback_registries, client_update_mode, client_update_auto_check, client_update_force, client_update_min_version FROM tenants WHERE id = $1',
         [tenantId],
       )
       if (updated === undefined) throw new Error('tenant missing')
@@ -378,7 +305,7 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   async function tenant(): Promise<TenantRecord> {
     const row = await db.get<TenantRecord>(
-      'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg, plugin_registry, plugin_fallback_registries, client_update_mode, client_update_feed_url, client_update_auto_check, client_update_force, client_update_min_version FROM tenants WHERE id = $1',
+      'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg, plugin_registry, plugin_fallback_registries, client_update_mode, client_update_auto_check, client_update_force, client_update_min_version FROM tenants WHERE id = $1',
       [tenantId],
     )
     if (row === undefined) throw new Error('tenant missing')
@@ -391,7 +318,6 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
       plugin_registry: row.plugin_registry ?? null,
       plugin_fallback_registries: row.plugin_fallback_registries ?? null,
       client_update_mode: row.client_update_mode ?? null,
-      client_update_feed_url: row.client_update_feed_url ?? null,
       client_update_auto_check: row.client_update_auto_check === null || row.client_update_auto_check === undefined ? null : Number(row.client_update_auto_check),
       client_update_force: Number(row.client_update_force ?? 0),
       client_update_min_version: row.client_update_min_version ?? null,

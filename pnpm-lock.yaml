@@ -109,8 +109,8 @@ importers:
         specifier: 0.2.2-rc.5
         version: 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
       dsh-market-pro:
-        specifier: 1.21.6
-        version: 1.21.6(fe1b574298808f03ee9e06451ce1a56b)
+        specifier: 1.26.0
+        version: 1.26.0(fe1b574298808f03ee9e06451ce1a56b)
       pnpm:
         specifier: 11.16.0
         version: 11.16.0
@@ -4351,8 +4351,8 @@ packages:
     resolution: {integrity: sha512-ZmdL2rui+eB2YwhsWzjInR8LldtZHGDoQ1ugH85ppHKwpUHL7j7rN0Ti9NCnGiQbhaZ11FpR+7ao1dNsmduNUg==}
     engines: {node: '>=12'}
 
-  dsh-market-pro@1.21.6:
-    resolution: {integrity: sha512-Z7QTb1qgHSwFsmxJFCEHitWcQA6Ffy/5tk4iDpVg8B4PQ3t583i4d7pJlI7+tAPBZxMmzM+NOUr4RcRn3QGxKQ==}
+  dsh-market-pro@1.26.0:
+    resolution: {integrity: sha512-Wy7243tA6+pV4zdGKvc1ZbtRGntCdLctRR6NgYR5qbixyimVLtLP8T13/V0Qgv2e9I44+6OHgGyg7Mo3mxV5SA==}
     engines: {dsh: '>=0.2.2-rc.1 <0.3.0'}
     peerDependencies:
       '@deepseek-ai/cordis': ^4.0.4 || ^4.2.0-alpha.2
@@ -11074,7 +11074,7 @@ snapshots:
 
   dotenv@16.4.5: {}
 
-  dsh-market-pro@1.21.6(fe1b574298808f03ee9e06451ce1a56b):
+  dsh-market-pro@1.26.0(fe1b574298808f03ee9e06451ce1a56b):
     dependencies:
       yaml: 2.9.0
       zod: 4.6.6

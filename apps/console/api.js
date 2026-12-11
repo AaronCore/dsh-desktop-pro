@@ -67,7 +67,6 @@ const KNOWN_ERRORS = {
   runtime_pack_not_found: t('未找到指定的托管运行时包'),
   runtime_pack_in_use: t('该运行时包仍被场景包引用，请先从相关场景包移除或确认强制删除'),
   invalid_client_update_mode: t('客户端更新源模式无效'),
-  invalid_client_update_feed_url: t('请填写有效的 http:// 或 https:// 更新源地址'),
   invalid_client_update_auto_check: t('自动检查更新设置无效'),
   invalid_client_update_force: t('强制升级设置无效'),
   invalid_client_update_min_version: t('最低客户端版本号格式无效（例如 0.11.0）'),

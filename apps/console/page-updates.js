@@ -92,7 +92,6 @@ export async function render(ctx) {
 
   const draft = {
     mode: data.policy.mode ?? 'official',
-    feedUrl: data.policy.feedUrl ?? '',
     autoCheck: data.policy.autoCheck === undefined ? '' : (data.policy.autoCheck ? 'on' : 'off'),
     force: data.policy.force === true,
     minVersion: data.policy.minVersion ?? '',
@@ -100,40 +99,26 @@ export async function render(ctx) {
 
   const MODES = [
     ['hosted', t('跟随服务端托管（推荐 · 企业内网）'), t('客户端仅从本服务端获取已发布的版本，不访问 GitHub；服务端未发布新版时客户端保持当前版本不升级')],
-    ['custom', t('自定义内网更新源'), t('指向企业自建静态服务或镜像站的 latest.json 地址，客户端不访问 GitHub')],
-    ['disabled', t('锁定版本（禁止客户端升级）'), t('关闭自动检查并将更新源指向服务端空清单，自动与手动检查均不触发升级')],
     ['official', t('官方 GitHub 更新源'), t('使用官方 GitHub Releases 自动检查更新，适用于可直连公网的环境')],
   ]
 
   const policyHost = h('div')
-  const feedError = h('div', { class: 'error', role: 'alert' })
   const minVerError = h('div', { class: 'error', role: 'alert' })
-  let currentFeedInput = null
   let currentMinVerInput = null
 
   const savePolicy = async (btn) => busy(btn, async () => {
-    setFieldError(currentFeedInput, feedError, '')
     setFieldError(currentMinVerInput, minVerError, '')
-    if (draft.mode === 'custom') {
-      const trimmed = draft.feedUrl.trim()
-      if (!/^https?:\/\//i.test(trimmed)) {
-        setFieldError(currentFeedInput, feedError, t('请填写以 http:// 或 https:// 开头的 latest.json 地址'))
-        currentFeedInput?.focus()
-        return
-      }
-    }
     const cleanMinVer = draft.minVersion.trim().replace(/^v/i, '')
-    if (draft.mode !== 'disabled' && draft.force && cleanMinVer !== '' && !VERSION_RE.test(cleanMinVer)) {
+    if (draft.force && cleanMinVer !== '' && !VERSION_RE.test(cleanMinVer)) {
       setFieldError(currentMinVerInput, minVerError, t('版本号格式须为 x.y.z，例如 0.11.0'))
       currentMinVerInput?.focus()
       return
     }
     const payload = {
       mode: draft.mode,
-      feedUrl: draft.mode === 'custom' ? draft.feedUrl.trim() : null,
-      autoCheck: draft.mode === 'disabled' ? false : (draft.autoCheck === '' ? null : draft.autoCheck === 'on'),
-      force: draft.mode === 'disabled' ? false : draft.force,
-      minVersion: (draft.mode === 'disabled' || !draft.force || cleanMinVer === '') ? null : cleanMinVer,
+      autoCheck: draft.autoCheck === '' ? null : draft.autoCheck === 'on',
+      force: draft.force,
+      minVersion: (!draft.force || cleanMinVer === '') ? null : cleanMinVer,
     }
     const res = await api('PATCH', '/admin/api/client-updates/policy', payload)
     ctx.me.organization.revision = res.revision
@@ -151,19 +136,11 @@ export async function render(ctx) {
           disabled: !writable,
           onchange: () => {
             draft.mode = id
-            setFieldError(null, feedError, '')
             setFieldError(null, minVerError, '')
             drawPolicy()
           },
         }),
         h('div', {}, h('div', { class: 'check-title' }, title), h('div', { class: 'check-desc' }, desc)))))
-
-    const feedInput = h('input', {
-      value: draft.feedUrl,
-      disabled: !writable,
-      placeholder: 'https://intranet.example.com/dsh/latest.json',
-      oninput: (event) => { draft.feedUrl = event.target.value; setFieldError(feedInput, feedError, '') },
-    })
 
     const minVerInput = h('input', {
       value: draft.minVersion,
@@ -172,8 +149,7 @@ export async function render(ctx) {
       oninput: (event) => { draft.minVersion = event.target.value; setFieldError(minVerInput, minVerError, '') },
     })
 
-    currentFeedInput = draft.mode === 'custom' ? feedInput : null
-    currentMinVerInput = (draft.mode !== 'disabled' && draft.force) ? minVerInput : null
+    currentMinVerInput = draft.force ? minVerInput : null
 
     const saveBtn = writable ? button(t('保存升级策略'), { kind: 'primary', onclick: () => savePolicy(saveBtn) }) : null
 
@@ -187,8 +163,7 @@ export async function render(ctx) {
         h('dt', {}, t('托管更新源地址')),
         h('dd', {}, h('div', { class: 'title-line' }, h('code', { class: 'mono' }, data.hostedFeedUrl), copyButton(data.hostedFeedUrl)))),
       h('div', { class: 'field' }, h('div', { class: 'label' }, t('更新源模式')), modeCards),
-      draft.mode === 'custom' && field(t('内网更新源地址（latest.json）'), feedInput, t('客户端将从该地址读取更新清单并下载同源安装包'), feedError),
-      draft.mode !== 'disabled' && h('div', { class: 'field-row' },
+      h('div', { class: 'field-row' },
         field(
           t('强制升级'),
           select([['off', t('关闭（允许员工稍后或忽略）')], ['on', t('开启（低于目标版本必须升级）')]], draft.force ? 'on' : 'off', (value) => {
@@ -215,7 +190,7 @@ export async function render(ctx) {
         ),
       ),
       draft.mode === 'hosted' && !published && callout('info', t('当前尚未发布任何客户端版本。客户端切换到服务端托管模式后将保持现有版本不升级，待您上传并发布新版本后才会一起升级。')),
-      draft.mode !== 'disabled' && draft.force && data.fleet.legacyProtocolCount > 0 && callout('warn', tf('当前有 {n} 台在用设备运行旧版客户端（协议低于 v7）。这些设备会先通过已下发的内网更新源升级到新版，升级完成后即可全程受强制升级策略管控。', { n: data.fleet.legacyProtocolCount })),
+      draft.force && data.fleet.legacyProtocolCount > 0 && callout('warn', tf('当前有 {n} 台在用设备运行旧版客户端（协议低于 v7）。这些设备会先通过已下发的内网更新源升级到新版，升级完成后即可全程受强制升级策略管控。', { n: data.fleet.legacyProtocolCount })),
       saveBtn && h('div', { class: 'inline-add' }, saveBtn),
     ].filter(Boolean))
     if (!writable) {

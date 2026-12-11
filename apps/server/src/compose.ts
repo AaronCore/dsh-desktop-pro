@@ -180,21 +180,6 @@ export function createComposer(
         updates.minVersion = orgUpdatePolicy.minVersion ?? publishedVer
       }
       base.updates = updates
-    } else if (orgUpdatePolicy.mode === 'custom' && orgUpdatePolicy.feedUrl !== undefined) {
-      const updates: NonNullable<ProfileSpec['updates']> = {
-        feedUrl: orgUpdatePolicy.feedUrl,
-        autoCheck: orgUpdatePolicy.autoCheck ?? true,
-      }
-      if (orgUpdatePolicy.force) {
-        updates.force = true
-        if (orgUpdatePolicy.minVersion !== undefined) updates.minVersion = orgUpdatePolicy.minVersion
-      }
-      base.updates = updates
-    } else if (orgUpdatePolicy.mode === 'disabled') {
-      base.updates = {
-        feedUrl: publicBase + '/v1/client-updates/disabled.json',
-        autoCheck: false,
-      }
     } else {
       const updates: NonNullable<ProfileSpec['updates']> = {}
       if (orgUpdatePolicy.autoCheck !== undefined) updates.autoCheck = orgUpdatePolicy.autoCheck

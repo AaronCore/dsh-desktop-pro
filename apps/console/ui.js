@@ -46,6 +46,9 @@ const PATHS = {
   plus: ['M12 5v14', 'M5 12h14'],
   x: ['M18 6 6 18', 'm6 6 12 12'],
   check: ['M20 6 9 17l-5-5'],
+  checkCircle: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'm8.5 12.2 2.4 2.4 4.8-5'],
+  xCircle: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'm9 9 6 6', 'm15 9-6 6'],
+  warnCircle: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M12 8v4.5', 'M12 16h.01'],
   alert: ['M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z', 'M12 9v4', 'M12 17h.01'],
   info: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M12 16v-4', 'M12 8h.01'],
   upload: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm17 8-5-5-5 5', 'M12 3v12'],
@@ -243,13 +246,24 @@ export function timestampCell(ms, timeZone) {
 }
 
 // ---------- toast ----------
+const TOAST_TONES = {
+  ok: { className: 'ok', icon: 'checkCircle', role: 'status' },
+  bad: { className: 'bad', icon: 'xCircle', role: 'alert' },
+  warn: { className: 'warn', icon: 'warnCircle', role: 'status' },
+  info: { className: 'info', icon: 'info', role: 'status' },
+}
+
 let toastHost
 export function toast(message, tone = '', action = null) {
-  toastHost ??= document.body.appendChild(h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite', popover: 'manual' }))
+  toastHost ??= document.body.appendChild(h('div', { class: 'toasts', 'aria-live': 'polite', popover: 'manual' }))
+  const meta = TOAST_TONES[tone] ?? TOAST_TONES.ok
   let node
+  let timer
   const dismiss = () => {
     if (!node) return
+    clearTimeout(timer)
     node.remove()
+    node = null
     if (toastHost.childElementCount === 0 && toastHost.matches?.(':popover-open')) toastHost.hidePopover()
   }
   const actionNode = action
@@ -257,10 +271,15 @@ export function toast(message, tone = '', action = null) {
       ? h('a', { class: 'toast-action', href: action.href, onclick: dismiss }, action.label)
       : h('button', { type: 'button', class: 'toast-action', onclick: () => { dismiss(); action.onclick?.() } }, action.label))
     : null
-  node = h('div', { class: 'toast ' + tone }, icon(tone === 'bad' ? 'alert' : 'check'), h('div', { class: 'toast-msg' }, message), actionNode)
+  node = h('div', { class: 'toast ' + meta.className, role: meta.role },
+    h('span', { class: 'toast-icon' }, icon(meta.icon)),
+    h('div', { class: 'toast-body' },
+      h('div', { class: 'toast-msg' }, message),
+      actionNode && h('div', { class: 'toast-actions' }, actionNode)),
+    h('button', { type: 'button', class: 'toast-close', 'aria-label': t('关闭'), onclick: dismiss }, icon('x')))
   toastHost.append(node)
   raiseToasts()
-  setTimeout(dismiss, tone === 'bad' ? 7000 : action ? 6000 : 4000)
+  timer = setTimeout(dismiss, tone === 'bad' ? 7000 : action ? 6000 : 4000)
 }
 
 /**
