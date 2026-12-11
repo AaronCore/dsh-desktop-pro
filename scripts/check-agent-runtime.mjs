@@ -1223,7 +1223,7 @@ try {
     expectedSha256: unsignedSha,
     allowOrgPinnedUnsigned: true,
     publicKeys: rotatedKeys,
-    secrets: testCodec,
+    secrets: () => testCodec,
   })
   assert.ok(typeof sealedRec.manifestSha256Sealed === 'string', 'sealed anchor persisted when encrypted SecretCodec provided')
   const sealedVerDir = join(sealedHome, 'runtimes', 'agent', sealedRec.runtimeVersion)
@@ -1235,7 +1235,7 @@ try {
     platform: testPlatform,
     publicKeys: rotatedKeys,
     expectedOrgSha256: unsignedSha,
-    secrets: testCodec,
+    secrets: () => testCodec,
   })
   assert.equal(noAnchorCheck.ok, false)
   assert.match(noAnchorCheck.reason, /without source zip or sealed anchor/)
@@ -1245,7 +1245,7 @@ try {
     platform: testPlatform,
     publicKeys: rotatedKeys,
     expectedOrgSha256: unsignedSha,
-    secrets: testCodec,
+    secrets: () => testCodec,
   })
   assert.equal(validAnchorCheck.ok, true, 'sealed anchor passes Channel B startup verification without local zip')
 

@@ -25,7 +25,7 @@ import { ENROLLMENT_FILE, loadManagedSource, type ManagedSource } from './manage
 import { planPluginSync, pluginRegistries, redactMarketTokens, removeManagedPlugins, syncManagedPlugins, type PluginCommandRunner } from './plugin-sync.ts'
 import { WEB_PROFILE } from '../web-profile.ts'
 import { applyDesiredState, DENIAL_LOG_FILE, removeManagedConfiguration } from './reconcile.ts'
-import { discoverServer, ServerSession, SessionError, type SecretCodec } from './server-session.ts'
+import { discoverServer, LOCAL_SESSION_FILE, ServerSession, SessionError, type SecretCodec } from './server-session.ts'
 
 export { MANAGED_STATE_VARIABLE }
 
@@ -52,7 +52,7 @@ export interface EnterpriseOptions {
   chinese(): boolean
   /** Absolute path of the shipped policy plugin, when this build has one. */
   policyPluginPath(): string | undefined
-  secrets(): SecretCodec
+  secrets(): SecretCodec | Promise<SecretCodec>
   openBrowser(url: string): Promise<void>
   /** Bring the client back in front once the browser sign-in has finished. */
   focusApp?(): void
@@ -288,11 +288,17 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   function dshHome(): string { return join(root, 'dsh') }
 
   function serverSession(): ServerSession | undefined {
-    if (source.kind !== 'server') return undefined
+    return source.kind === 'server' ? session : undefined
+  }
+
+  async function openServerSession(): Promise<ServerSession | undefined> {
+    if (session !== undefined || source.kind !== 'server') return serverSession()
+    const { enrollment } = source
+    const secrets = await options.secrets()
     session ??= new ServerSession({
-      enrollment: source.enrollment,
+      enrollment,
       home: root,
-      secrets: options.secrets(),
+      secrets,
       openBrowser: options.openBrowser,
       clientVersion: options.clientVersion,
       chinese: options.chinese,
@@ -415,21 +421,17 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       accept(source.state, 'file')
       return { kind: 'ready' }
     }
-    const current = serverSession()
-    if (current === undefined) return { kind: 'ready' }
     const organization = organizationName() ?? source.enrollment.organization.name
     const personalAllowed = isPersonalAllowed()
     const gate = { organization, server: source.enrollment.server, personalAllowed }
+    const notice = readRetiredNotice()
+    const signIn: Readiness = { kind: 'sign-in', ...gate, ...notice !== undefined && { reason: notice.reason, reasonKind: notice.kind } }
+    if (!interactive && !existsSync(join(root, LOCAL_SESSION_FILE))) return signIn
+    const current = await openServerSession()
+    if (current === undefined) return { kind: 'ready' }
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!current.isSignedIn()) {
-        if (!interactive) {
-          const notice = readRetiredNotice()
-          return {
-            kind: 'sign-in',
-            ...gate,
-            ...notice !== undefined && { reason: notice.reason, reasonKind: notice.kind },
-          }
-        }
+        if (!interactive) return signIn
         try {
           await current.signIn(signal)
           options.focusApp?.()
@@ -791,7 +793,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       ...cached !== undefined && { revision: cached.state.revision, receivedAt: cached.receivedAt },
       offline: offlineReason !== undefined,
       problems: source.kind === 'invalid' ? [invalidSourceProblem()] : knownProblems(),
-      ...source.kind === 'server' && { credentialProtection: options.secrets().encrypted ? 'os' : 'file-permissions' },
+      ...session !== undefined && { credentialProtection: session.credentialProtection() },
       ...lastCheckedAt !== undefined && { lastCheckedAt },
       ...source.kind === 'file' && { managedFile: join(source.dir, 'managed.json') },
       ...isPersonalAllowed() && { personalAllowed: true },
@@ -901,7 +903,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
    */
   async function signOut(): Promise<void> {
     if (source.kind !== 'server') return
-    const current = serverSession()
+    const current = existsSync(join(root, LOCAL_SESSION_FILE)) ? await openServerSession() : serverSession()
     if (current !== undefined) await current.leave().catch(() => undefined)
     await wipe(joined ? 'the person left the organisation' : 'the person signed out')
     session = undefined
@@ -952,11 +954,17 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       return { ok: false, error: checkCodeMismatch() }
     }
     if (!await confirm(organization.name, server, { checked: fingerprint !== undefined, plainHttp: server.startsWith('http:') })) return { ok: false, cancelled: true }
+    let secrets: SecretCodec
+    try {
+      secrets = await options.secrets()
+    } catch (error) {
+      return { ok: false, error: zh('企业登录已暂停。', 'Organisation sign-in is paused. ') + errorDetail(error) }
+    }
     const trial = new ServerSession({
       // Keys are not known yet; nothing signed is verified before fetchEnrollment.
       enrollment: { schema: ENROLLMENT_SCHEMA, version: 1, server, organization, keys: [] },
       home: root,
-      secrets: options.secrets(),
+      secrets,
       openBrowser: options.openBrowser,
       clientVersion: options.clientVersion,
       chinese: options.chinese,

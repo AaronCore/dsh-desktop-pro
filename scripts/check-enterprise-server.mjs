@@ -19,6 +19,7 @@ import { createApp } from '../apps/server/src/app.ts'
 import { loadConfig } from '../apps/server/src/config.ts'
 import { openDb } from '../apps/server/src/db.ts'
 import { sanitizedElectronEnv } from './lib/electron-env.mjs'
+import { makeTreeWritable } from './lib/writable-tree.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const home = mkdtempSync(join(tmpdir(), 'dsh-enterprise-server-'))
@@ -78,7 +79,9 @@ try {
   app = await electron.launch({
     args: [join(root, '.build/main.mjs'), '--user-data-dir=' + join(home, 'chromium')],
     env: {
-      ...sanitizedElectronEnv(), HOME: home, USERPROFILE: home, DSH_DESKTOP_HOME: join(home, 'desktop'), DSH_DESKTOP_MANAGED_DIR: managedDir,
+      ...sanitizedElectronEnv(),
+      ...process.platform !== 'darwin' && { HOME: home, USERPROFILE: home },
+      DSH_HOME: join(home, 'dsh'), DSH_DESKTOP_HOME: join(home, 'desktop'), DSH_DESKTOP_MANAGED_DIR: managedDir,
       DSH_DESKTOP_SKIP_PROBE: '1', DSH_DESKTOP_SKIP_INSTALLED_DSH: '1', DSH_DESKTOP_SKIP_UPDATE_PROMPT: '1',
       // Off-boarding restarts the client; a test must not leave the successor running.
       DSH_DESKTOP_SKIP_RELAUNCH: '1',
@@ -122,6 +125,18 @@ try {
     .catch(error => { throw new Error(String(error) + '\n' + log.slice(-3000)) })
   const status = await page.evaluate(() => window.desktop.connection.getStatus())
   assert.deepEqual([status.enterprise.mode, status.enterprise.organization, status.enterprise.user], ['server', 'Acme', 'Alice'])
+  if (process.platform === 'darwin') {
+    assert.equal(status.enterprise.credentialProtection, 'os')
+    const session = JSON.parse(readFileSync(join(home, 'desktop', 'enterprise', 'session.json'), 'utf8'))
+    const device = JSON.parse(readFileSync(join(home, 'desktop', 'enterprise', 'device.json'), 'utf8'))
+    assert.equal(session.encrypted, true)
+    const decrypted = await app.evaluate(({ safeStorage }, { token, key }) => ({
+      token: safeStorage.decryptString(Buffer.from(token, 'base64')).length > 0,
+      key: safeStorage.decryptString(Buffer.from(key, 'base64')).startsWith('-----BEGIN PRIVATE KEY-----'),
+    }), { token: session.sealed, key: device.privateKey })
+    assert.deepEqual(decrypted, { token: true, key: true })
+    console.log('✓ macOS Safe Storage encrypts the session token and device private key')
+  }
   assert.match(readFileSync(join(home, 'desktop', 'enterprise', 'dsh', '.credentials.yaml'), 'utf8'), /DSH_ORG_GATEWAY_KEY: sk-personal-1/)
   console.log('✓ sign-in in the browser enrolls the device and applies a document with a personal gateway key')
 
@@ -197,5 +212,6 @@ try {
   await app?.close().catch(() => {})
   await server.close()
   upstream.close()
-  rmSync(home, { recursive: true, force: true })
+  await makeTreeWritable(join(home, 'desktop', 'runtimes'))
+  rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
 }

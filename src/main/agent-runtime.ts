@@ -1226,7 +1226,7 @@ export interface ImportRuntimeZipOptions {
   minAllowedVersion?: string
   publicKeys?: readonly PublicKeyRecord[]
   allowOrgPinnedUnsigned?: boolean
-  secrets?: SecretCodec
+  secrets?: () => SecretCodec | Promise<SecretCodec>
   onProgress?: (percent: number) => void
   onProgressDetail?: (detail: ImportProgressDetail) => void
   baseProgress?: number
@@ -1461,6 +1461,10 @@ export async function importRuntimeZip(options: ImportRuntimeZipOptions): Promis
       })
     })
     emitProgress({ percent: 99, phase: 'finalizing', doneFiles: fileEntries.length, totalFiles: fileEntries.length }, true)
+    const anchorSecrets = trust === 'org-pinned' ? await secrets?.() : undefined
+    const sealedAnchor = anchorSecrets?.encrypted === true
+      ? anchorSecrets.seal(JSON.stringify({ zipSha256, manifestSha256 }))
+      : undefined
     if (existsSync(versionDir)) {
       oldBackup = join(agentRoot, '.old-' + manifest.runtimeVersion + '-' + randomBytes(6).toString('hex'))
       await renameWithRetry(versionDir, oldBackup)
@@ -1478,10 +1482,6 @@ export async function importRuntimeZip(options: ImportRuntimeZipOptions): Promis
       await setWritableTree(oldBackup, hostPlatform)
       await rm(oldBackup, { recursive: true, force: true }).catch(() => undefined)
     }
-
-    const sealedAnchor = secrets?.encrypted === true && expectedSha256 !== undefined
-      ? secrets.seal(JSON.stringify({ zipSha256, manifestSha256 }))
-      : undefined
 
     const record: InstalledRuntimeRecord = {
       runtimeVersion: manifest.runtimeVersion,
@@ -1708,7 +1708,7 @@ export async function verifyInstalledRuntime(options: {
   publicKeys?: readonly PublicKeyRecord[]
   expectedOrgSha256?: string
   orgZipManifestSha256?: string
-  secrets?: SecretCodec
+  secrets?: () => SecretCodec | Promise<SecretCodec>
 }): Promise<{ ok: true } | { ok: false; reason: string }> {
   const {
     versionDir,
@@ -1741,44 +1741,32 @@ export async function verifyInstalledRuntime(options: {
     return { ok: false, reason: 'invalid runtime.json' }
   }
 
-  const normalizedOrgSha = expectedOrgSha256?.toLowerCase()
-  let sealedMatches = false
-  if (secrets?.encrypted === true && typeof record.manifestSha256Sealed === 'string' && normalizedOrgSha !== undefined) {
-    try {
-      const opened = JSON.parse(secrets.open(record.manifestSha256Sealed)) as { zipSha256?: unknown; manifestSha256?: unknown }
-      sealedMatches = typeof opened.zipSha256 === 'string'
-        && typeof opened.manifestSha256 === 'string'
-        && opened.zipSha256.toLowerCase() === normalizedOrgSha
-        && opened.manifestSha256.toLowerCase() === actualManifestSha
-    } catch {
-      sealedMatches = false
-    }
-  }
-  const sourceZipMatches = orgZipManifestSha256 !== undefined && actualManifestSha === orgZipManifestSha256.toLowerCase()
-  const hardenedManifestPinned = record.hardened === true && normalizedOrgSha !== undefined && actualManifestSha === normalizedOrgSha
-  const orgPinnedMatches = record.trust === 'org-pinned'
-    && normalizedOrgSha !== undefined
-    && record.zipSha256.toLowerCase() === normalizedOrgSha
-    && (sourceZipMatches || sealedMatches || hardenedManifestPinned)
-
+  const signed = isSignedDocument(rawDoc) ? rawDoc : undefined
+  const signature = signed === undefined ? undefined : verifyDocument(signed, publicKeys)
   let payload: unknown
-  if (isSignedDocument(rawDoc)) {
-    const verified = verifyDocument(rawDoc, publicKeys)
-    if (verified.ok) {
-      payload = verified.value
-    } else if (orgPinnedMatches) {
-      payload = rawDoc.payload
-    } else if (record.trust === 'org-pinned' && normalizedOrgSha !== undefined && record.zipSha256.toLowerCase() === normalizedOrgSha) {
-      return { ok: false, reason: 'org-pinned manifest cannot be verified without source zip or sealed anchor' }
-    } else {
-      return { ok: false, reason: `manifest signature invalid (${verified.reason})` }
-    }
-  } else if (orgPinnedMatches) {
-    payload = rawDoc
-  } else if (record.trust === 'org-pinned' && normalizedOrgSha !== undefined && record.zipSha256.toLowerCase() === normalizedOrgSha) {
-    return { ok: false, reason: 'org-pinned manifest cannot be verified without source zip or sealed anchor' }
+  if (signature?.ok === true) {
+    payload = signature.value
   } else {
-    return { ok: false, reason: 'manifest is unsigned' }
+    const normalizedOrgSha = expectedOrgSha256?.toLowerCase()
+    if (record.trust !== 'org-pinned' || normalizedOrgSha === undefined || record.zipSha256.toLowerCase() !== normalizedOrgSha) {
+      return { ok: false, reason: signature === undefined ? 'manifest is unsigned' : `manifest signature invalid (${signature.reason})` }
+    }
+    let trusted = actualManifestSha === orgZipManifestSha256?.toLowerCase()
+      || (record.hardened === true && actualManifestSha === normalizedOrgSha)
+    if (!trusted && typeof record.manifestSha256Sealed === 'string') {
+      const anchorSecrets = await secrets?.()
+      if (anchorSecrets?.encrypted === true) {
+        try {
+          const opened = JSON.parse(anchorSecrets.open(record.manifestSha256Sealed)) as { zipSha256?: unknown; manifestSha256?: unknown }
+          trusted = typeof opened.zipSha256 === 'string' && opened.zipSha256.toLowerCase() === normalizedOrgSha
+            && typeof opened.manifestSha256 === 'string' && opened.manifestSha256.toLowerCase() === actualManifestSha
+        } catch {
+          trusted = false
+        }
+      }
+    }
+    if (!trusted) return { ok: false, reason: 'org-pinned manifest cannot be verified without source zip or sealed anchor' }
+    payload = signed === undefined ? rawDoc : signed.payload
   }
 
   const validated = validateAgentRuntimeManifest(payload, platform)
@@ -1948,7 +1936,7 @@ export interface AgentRuntimeControllerOptions {
   setAutoImportDisabled: (disabled: boolean) => void
   chinese: () => boolean
   publicKeys?: readonly PublicKeyRecord[]
-  secrets?: () => SecretCodec
+  secrets?: () => SecretCodec | Promise<SecretCodec>
   fetchImpl?: RuntimeFetch
   isDirReadOnly?: (dir: string) => boolean
   onStatusChanged?: () => void
@@ -2216,7 +2204,7 @@ export function createAgentRuntimeController(options: AgentRuntimeControllerOpti
         minAllowedVersion: pin?.minAllowedVersion,
         publicKeys,
         allowOrgPinnedUnsigned: opts.allowOrgPinnedUnsigned,
-        secrets: secrets?.(),
+        secrets,
         baseProgress: startPct,
         onProgressDetail: (detail) => {
           const prevPhase = installingDetail?.phase
@@ -2324,8 +2312,6 @@ export function createAgentRuntimeController(options: AgentRuntimeControllerOpti
         }
       }
 
-      const activeSecrets = secrets?.()
-
       // 1. Startup integrity verification if something is already installed.
       const rawInstalled = readInstalledRecordRaw()
       let installed = readInstalled()
@@ -2367,7 +2353,7 @@ export function createAgentRuntimeController(options: AgentRuntimeControllerOpti
             publicKeys,
             expectedOrgSha256: expectedOrgSha,
             orgZipManifestSha256,
-            secrets: activeSecrets,
+            secrets,
           })
         }
         if (!result.ok) {
@@ -2424,8 +2410,11 @@ export function createAgentRuntimeController(options: AgentRuntimeControllerOpti
           integrityState = 'checking'
           onStatusChanged?.()
           const treeCheck = await verifyExtractedTreeInWorker(hardened.dir, hardened.manifest.entries)
-          const sealedAnchor = activeSecrets?.encrypted === true && expectedOrgSha !== undefined
-            ? activeSecrets.seal(JSON.stringify({ zipSha256: hardened.zipSha256, manifestSha256: hardened.manifestSha256 }))
+          const anchorSecrets = treeCheck.ok && hardened.trust === 'org-pinned' && hardened.manifestSha256 !== expectedOrgSha?.toLowerCase()
+            ? await secrets?.()
+            : undefined
+          const sealedAnchor = anchorSecrets?.encrypted === true
+            ? anchorSecrets.seal(JSON.stringify({ zipSha256: hardened.zipSha256, manifestSha256: hardened.manifestSha256 }))
             : undefined
           const hardenedRecord: InstalledRuntimeRecord = {
             runtimeVersion: hardened.manifest.runtimeVersion,

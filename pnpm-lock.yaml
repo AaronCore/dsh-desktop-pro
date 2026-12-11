@@ -111,6 +111,9 @@ importers:
       dsh-market-pro:
         specifier: 1.26.0
         version: 1.26.0(fe1b574298808f03ee9e06451ce1a56b)
+      koffi:
+        specifier: 3.1.6
+        version: 3.1.6
       pnpm:
         specifier: 11.16.0
         version: 11.16.0

@@ -77,6 +77,7 @@ import { MARKET_BOOT_VARIABLE, type MarketBootRequest } from './bundled-market-b
 import { createEnterpriseController, MANAGED_STATE_VARIABLE, type Readiness } from './enterprise/controller.ts'
 import { systemManagedDir } from './enterprise/managed-source.ts'
 import { PLAIN_CODEC, type SecretCodec } from './enterprise/server-session.ts'
+import { openMacKeychain } from './mac-keychain.ts'
 import { killProcessTree } from './process-tree.ts'
 import {
 dshHomeForMode,
@@ -119,8 +120,14 @@ const enterprise = createEnterpriseController({
   clientVersion: desktopClientVersion(),
   chinese: () => localeChinese(),
   policyPluginPath,
-  secrets: secretCodec,
-  openBrowser: url => shell.openExternal(url),
+  secrets: () => secretCodec('credentials'),
+  openBrowser: (url) => {
+    if (admission.kind === 'pending' && activeSignInAbort !== undefined) {
+      admission = { kind: 'pending', interactive: true }
+      showAdmissionProgress(true)
+    }
+    return shell.openExternal(url)
+  },
   // The browser holds the user's attention after sign-in; take it back.
   focusApp: () => {
     if (process.platform === 'darwin' && !backgroundTestWindows) app.focus({ steal: true })
@@ -181,7 +188,7 @@ const agentRuntime = createAgentRuntimeController({
     else patchSettings({}, ['agentRuntimeAutoImportDisabled'])
   },
   chinese: () => localeChinese(),
-  secrets: secretCodec,
+  secrets: () => secretCodec('runtime'),
   fetchImpl: (url, init) => net.fetch(url, init),
   onStatusChanged: () => {
     enterprise.reportAgentRuntimeChange()
@@ -206,14 +213,77 @@ function policyPluginPath(): string | undefined {
   return existsSync(file) ? file : undefined
 }
 
-/** OS-backed encryption for the organisation session, where the OS offers it. */
-function secretCodec(): SecretCodec {
-  if (!safeStorage.isEncryptionAvailable()) return PLAIN_CODEC
-  return {
-    encrypted: true,
-    seal: plain => safeStorage.encryptString(plain).toString('base64'),
-    open: sealed => safeStorage.decryptString(Buffer.from(sealed, 'base64')),
+const encryptedCodec: SecretCodec = {
+  encrypted: true,
+  seal: plain => safeStorage.encryptString(plain).toString('base64'),
+  open: sealed => safeStorage.decryptString(Buffer.from(sealed, 'base64')),
+}
+
+let macCodecRequest: Promise<SecretCodec> | undefined
+let macKeychainRestartRequired = false
+
+class MacKeychainAccessError extends Error {}
+
+function secretCodec(purpose: 'credentials' | 'runtime'): SecretCodec | Promise<SecretCodec> {
+  if (process.platform !== 'darwin') return safeStorage.isEncryptionAvailable() ? encryptedCodec : PLAIN_CODEC
+  macCodecRequest ??= authorizeMacKeychain(purpose).catch((error: unknown) => {
+    macCodecRequest = undefined
+    throw error
+  })
+  return macCodecRequest
+}
+
+function activeDialogParent(): BrowserWindow | null {
+  if (settingsWindow !== null && !settingsWindow.isDestroyed() && (settingsWindow.isVisible() || backgroundTestWindows)) {
+    return settingsWindow
   }
+  if (mainWindow !== null && !mainWindow.isDestroyed() && (mainWindow.isVisible() || backgroundTestWindows)) {
+    return mainWindow
+  }
+  return null
+}
+
+async function authorizeMacKeychain(purpose: 'credentials' | 'runtime'): Promise<SecretCodec> {
+  const chinese = localeChinese()
+  const retryAfterRestart = chinese
+    ? '客户端未获得钥匙串访问权限。请重新启动客户端并重试，再在 macOS 弹窗中点按「允许」。'
+    : 'Keychain access was not granted. Restart the client and try again, then choose Allow in the macOS dialog.'
+  if (macKeychainRestartRequired) throw new MacKeychainAccessError(retryAfterRestart)
+
+  const application = app.isPackaged ? 'dsh-desktop-pro' : 'Electron'
+  let keychain: ReturnType<typeof openMacKeychain>
+  let needsAuthorization: boolean
+  try {
+    keychain = openMacKeychain(app.isPackaged ? join(process.resourcesPath, 'dsh-runtime', 'app.asar') : join(APP_DIR, 'dsh-runtime'))
+    needsAuthorization = keychain.needsAuthorization(application)
+  } catch (error) {
+    console.warn('[desktop] cannot check the login keychain:', error)
+    throw new MacKeychainAccessError(chinese
+      ? '无法访问登录钥匙串。请在「钥匙串访问」中确认已设置并解锁登录钥匙串，再重试。'
+      : 'The login keychain is unavailable. In Keychain Access, check that the login keychain is present and unlocked, then try again.')
+  }
+  if (needsAuthorization) {
+    const answer = await showConfirmationDialog(activeDialogParent(), {
+      type: 'question',
+      title: 'DSH Desktop Pro',
+      message: chinese ? '允许访问钥匙串' : 'Allow Keychain access',
+      detail: (purpose === 'credentials'
+        ? (chinese ? '客户端需要加密保存在本机的企业登录凭据。' : 'The client needs to encrypt your organisation sign-in credentials on this Mac. ')
+        : (chinese ? '客户端需要保护保存在本机的受管运行时校验记录。' : 'The client needs to protect the managed runtime verification record on this Mac. '))
+        + (chinese ? `macOS 将请求访问「${application} Safe Storage」这一项。请在系统弹窗中点按「允许」。`
+          : `macOS will request access to the “${application} Safe Storage” item. Choose Allow in the system dialog.`),
+      buttons: chinese ? ['稍后', '继续'] : ['Not Now', 'Continue'],
+      defaultId: 0,
+      cancelId: 0,
+    }, chinese, { icon: WINDOW_ICON_PNG, backgroundColor: windowBackgroundColor() })
+    if (answer !== 1) throw new MacKeychainAccessError(chinese ? '已取消钥匙串授权。需要时可重试。' : 'Keychain authorisation was cancelled. You can try again when ready.')
+  }
+
+  const available = needsAuthorization ? safeStorage.isEncryptionAvailable() : keychain.silently(() => safeStorage.isEncryptionAvailable())
+  if (available) return encryptedCodec
+  // Chromium caches a failed macOS key lookup for the lifetime of the process.
+  macKeychainRestartRequired = true
+  throw new MacKeychainAccessError(retryAfterRestart)
 }
 
 /** `dsh <args>` against the enterprise DSH home (never personal ~/.dsh even when leaving from personal mode). */
@@ -998,6 +1068,10 @@ function reportConnectionFailureWithoutWindow(failure: ConnectionFailure): void 
 /** The failure surface's 重试: re-resolve the connection from the saved settings. */
 function retryConnection(): void {
   if (isQuitting()) return
+  if (admission.kind === 'refused' && macKeychainRestartRequired) {
+    restartApp()
+    return
+  }
   // An explicit retry may recover a repaired disk/configuration. The manager
   // keeps failures latched when a previous tree's disposal is unconfirmed.
   webUi?.clearFatalError()
@@ -2195,10 +2269,10 @@ async function completeAdmittedStartup(settings: ClientSettings, force: boolean)
  */
 async function startConnection(settings: ClientSettings, force: boolean, interactive: boolean): Promise<void> {
   if (enterprise.active()) {
-    admission = { kind: 'pending', interactive }
+    admission = { kind: 'pending', interactive: false }
     if (mainWindowRequested) {
       showLoadingDocument()
-      showAdmissionProgress(interactive)
+      showAdmissionProgress(false)
     }
     let readiness: Readiness
     const signInAbort = interactive ? new AbortController() : undefined
@@ -2206,7 +2280,10 @@ async function startConnection(settings: ClientSettings, force: boolean, interac
     try {
       readiness = await enterprise.prepare(interactive, signInAbort?.signal)
     } catch (error) {
-      readiness = { kind: 'blocked', title: localeChinese() ? '企业配置无法应用' : 'The organisation configuration could not be applied', reason: error instanceof Error ? error.message : String(error) }
+      const chinese = localeChinese()
+      readiness = error instanceof MacKeychainAccessError
+        ? { kind: 'blocked', title: chinese ? '企业登录已暂停' : 'Organisation sign-in paused', reason: error.message, personalAllowed: enterprise.personalOption() !== undefined }
+        : { kind: 'blocked', title: chinese ? '企业配置无法应用' : 'The organisation configuration could not be applied', reason: error instanceof Error ? error.message : String(error) }
     } finally {
       if (activeSignInAbort === signInAbort) activeSignInAbort = undefined
     }
@@ -2258,7 +2335,8 @@ function showEnterpriseGate(readiness: Exclude<Readiness, { kind: 'ready' }>): v
       zh('团队插件与公司 Skill', 'Team plugins and company skills'),
       zh('工具权限与更新策略', 'Tool permissions and update policy'),
     ] },
-    primary: signIn ? zh('使用企业账号登录', 'Sign in with organisation account') : zh('重试', 'Retry'),
+    primary: macKeychainRestartRequired ? zh('重新启动并重试', 'Restart and retry')
+      : signIn ? zh('使用企业账号登录', 'Sign in with organisation account') : zh('重试', 'Retry'),
     ...signIn && { primaryNote: zh('将在浏览器打开 ', 'Opens in browser: ') + new URL(readiness.server).host },
     ...(signIn
       ? readiness.reason !== undefined && readiness.reason !== '' && {
@@ -2348,7 +2426,7 @@ async function joinOrganisation(value: unknown): Promise<{ saved: boolean; error
       : check.checked
         ? (chinese ? '\n\n登录后会用加入地址里的校验码核对组织公钥。' : '\n\nAfter sign-in the organisation\'s keys are checked against the code in the join address.')
         : ''
-    const answer = await showConfirmationDialog(mainWindow, {
+    const answer = await showConfirmationDialog(activeDialogParent(), {
       type: 'question',
       title: 'DSH Desktop Pro',
       buttons: [chinese ? '取消' : 'Cancel', chinese ? '登录并加入' : 'Sign In and Join'],
@@ -2465,7 +2543,13 @@ async function signOutOfOrganisation(): Promise<void> {
     detail: chinese ? '会移除组织下发的模型凭据、插件配置和 Skill，并重启客户端。你的会话记录保留。' : 'This removes the organisation\'s model credentials, plugin settings and skills, then restarts the client. Your sessions are kept.',
   }, chinese, { icon: WINDOW_ICON_PNG, backgroundColor: windowBackgroundColor() })
   if (answer !== 1) return
-  await enterprise.signOut()
+  try {
+    await enterprise.signOut()
+  } catch (error) {
+    if (!(error instanceof MacKeychainAccessError)) throw error
+    dialog.showErrorBox(chinese ? '暂时无法退出企业账号' : 'Unable to sign out', error.message)
+    return
+  }
   if (leaving) patchSettings({ onboardingCompleted: false })
   restartApp()
 }

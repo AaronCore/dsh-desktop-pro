@@ -35,6 +35,7 @@ export interface SecretCodec {
 
 /** Plain codec for platforms without an OS keyring; the files are still 0600. */
 export const PLAIN_CODEC: SecretCodec = { encrypted: false, seal: plain => plain, open: sealed => sealed }
+export const LOCAL_SESSION_FILE = 'session.json'
 
 export type SessionErrorKind = 'sign-in-required' | 'device-revoked' | 'network' | 'invalid-response' | 'cancelled'
 
@@ -268,7 +269,9 @@ export class ServerSession {
 
   private get server(): string { return this.options.enrollment.server }
   private get deviceFile(): string { return join(this.options.home, 'device.json') }
-  private get sessionFile(): string { return join(this.options.home, 'session.json') }
+  private get sessionFile(): string { return join(this.options.home, LOCAL_SESSION_FILE) }
+
+  credentialProtection(): 'os' | 'file-permissions' { return this.options.secrets.encrypted ? 'os' : 'file-permissions' }
 
   private readSession(): SessionFile | undefined {
     const stored = readJson<SessionFile & { sealed?: string }>(this.sessionFile)
