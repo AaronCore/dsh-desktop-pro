@@ -1,3 +1,6 @@
+import type { AgentRuntimeDiagnosticsView } from '../../main/agent-runtime-copy.ts'
+
+export type { AgentRuntimeDiagnosticsView }
 export type SmartRuntimeId = 'probe' | 'installed' | 'npx' | 'bundled'
 
 export interface EnterpriseBranding {
@@ -74,6 +77,7 @@ export interface ConnectionStatus {
   bundledMarketEnabled?: boolean
   marketRestartAvailable?: boolean
   bundledMarketInstallation?: MarketInstallation
+  agentRuntime?: AgentRuntimeDiagnosticsView
   enterprise?: {
     mode: 'personal' | 'file' | 'server' | 'invalid'
     organization?: string
@@ -83,7 +87,7 @@ export interface ConnectionStatus {
     signed?: boolean
     lastCheckedAt?: number
     managedFile?: string
-    updates?: { feedManaged: boolean; autoCheck?: boolean }
+    updates?: { feedManaged: boolean; autoCheck?: boolean; force?: boolean; minVersion?: string }
     available?: string
     personalAllowed?: boolean
     joinable?: boolean
@@ -110,11 +114,12 @@ export interface UpdateState {
   progress: { total: number; downloaded: number; percent: number } | null
   error: string | null
   dismissed: boolean
+  mandatory?: boolean
 }
 
 export interface WorkbenchNavigatePayload {
   target: 'workbench' | 'settings'
-  tab?: 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'enterprise' | 'updates'
+  tab?: 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'runtime' | 'enterprise' | 'updates'
 }
 
 export interface DesktopBridge {
@@ -138,6 +143,15 @@ export interface DesktopBridge {
     setLocalWebPort(port: number | string): Promise<{ saved: boolean; localWebPort: number; applied?: boolean; error?: string }>
     setDshDataMode(mode: 'shared' | 'isolated'): Promise<{ saved: boolean; dshDataMode: 'shared' | 'isolated'; applied?: boolean; error?: string }>
     subscribe?(listener: (status: ConnectionStatus) => void): () => void
+  }
+  agentRuntime?: {
+    setSource(source: 'auto' | 'bundled'): Promise<{ saved: boolean; needsInstall?: boolean; error?: string }>
+    importZip(): Promise<{ ok: boolean; version?: string; activated?: boolean; error?: string; cancelled?: boolean }>
+    installBuiltin?(): Promise<{ ok: boolean; version?: string; error?: string }>
+    recheck?(): Promise<{ ok: boolean; error?: string }>
+    repair(): Promise<{ ok: boolean; error?: string }>
+    remove(): Promise<{ ok: boolean; error?: string }>
+    copyInfo(): Promise<{ ok: boolean; text?: string; error?: string }>
   }
   update: {
     getStatus(): Promise<UpdateState>

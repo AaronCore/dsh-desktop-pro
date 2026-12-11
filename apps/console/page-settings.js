@@ -151,6 +151,7 @@ export async function renderDistribution(ctx) {
     tabs([
       { id: 'devices', label: t('已接入设备'), href: '#/devices' },
       { id: 'distribution', label: t('员工接入'), href: '#/distribution' },
+      { id: 'updates', label: t('客户端更新'), href: '#/updates' },
     ], 'distribution'),
     modeSwitch,
     ...(mode === 'mdm' ? mdmView : selfView),

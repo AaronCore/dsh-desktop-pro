@@ -648,6 +648,7 @@ try {
       // Switching from local Python to bundled triggers activation restart once import completes
       const switchHome = join(work, 'personal-switch-home')
       let switchSrc = 'auto'
+      let switchAutoDisabled = false
       let switchActivations = 0
       const switchCtrl = ar.createAgentRuntimeController({
         appDir: personalAppDir,
@@ -660,8 +661,8 @@ try {
         enterpriseRuntimePolicy: () => undefined,
         personalPythonSource: () => switchSrc,
         setPersonalPythonSource: (s) => { switchSrc = s },
-        autoImportDisabled: () => false,
-        setAutoImportDisabled: () => {},
+        autoImportDisabled: () => switchAutoDisabled,
+        setAutoImportDisabled: (d) => { switchAutoDisabled = d },
         chinese: () => true,
         publicKeys: rotatedKeys,
         onRuntimeActivated: () => { switchActivations += 1 },
@@ -676,6 +677,139 @@ try {
         await new Promise(r => setTimeout(r, 50))
       }
       assert.equal(switchActivations, 1, 'triggers runtime activation once after explicit switch import finishes')
+      const diagBeforeRemove = switchCtrl.getDiagnostics(true)
+      assert.equal(diagBeforeRemove.hasBuiltinPack, true)
+      assert.equal(diagBeforeRemove.capabilities?.word, true)
+      assert.equal(diagBeforeRemove.capabilities?.data, true)
+
+      // Remove -> one-click reinstall via installBuiltin() works cleanly even when a newer signed system zip exists,
+      // and never flashes python.kind === 'missing' while installing.
+      const systemOverrideManaged = join(work, 'managed-with-system-zip')
+      const systemOverrideRuntimes = join(systemOverrideManaged, 'runtimes')
+      mkdirSync(systemOverrideRuntimes, { recursive: true })
+      const systemNewerZip = join(systemOverrideRuntimes, `dsh-agent-runtime-3.12.10-r9-${testPlatform}.zip`)
+      await buildSignedZip(systemNewerZip, { runtimeVersion: '3.12.10-r9', signingKey: key2.privateKeyPem })
+
+      const builtinVsSystemHome = join(work, 'builtin-vs-system-home')
+      let bvsSrc = 'auto'
+      let bvsAutoDisabled = true
+      const bvsKinds = []
+      const bvsCtrl = ar.createAgentRuntimeController({
+        appDir: personalAppDir,
+        clientHome: () => builtinVsSystemHome,
+        resourcesPath: join(work, 'resources'),
+        isPackaged: false,
+        managedDir: () => systemOverrideManaged,
+        enterpriseActive: () => false,
+        enterprisePythonMode: () => 'local-first',
+        enterpriseRuntimePolicy: () => undefined,
+        personalPythonSource: () => bvsSrc,
+        setPersonalPythonSource: (s) => { bvsSrc = s },
+        autoImportDisabled: () => bvsAutoDisabled,
+        setAutoImportDisabled: (d) => { bvsAutoDisabled = d },
+        chinese: () => true,
+        publicKeys: rotatedKeys,
+        onStatusChanged: () => { bvsKinds.push(bvsCtrl.getDiagnostics(true).python.kind) },
+        log: () => {},
+      })
+      const bvsInstalled = await bvsCtrl.installBuiltin()
+      assert.equal(bvsInstalled.ok, true)
+      assert.equal(bvsInstalled.version, '3.12.10-r2', 'installBuiltin() must import the bundled builtin zip instead of a newer system-pool zip')
+      assert.equal(bvsCtrl.getDiagnostics(true).installedVersion, '3.12.10-r2')
+      assert.equal(bvsKinds.includes('missing'), false, 'installBuiltin() must never briefly report python.kind === missing while installing')
+      const bvsRecord = JSON.parse(readFileSync(join(builtinVsSystemHome, 'runtimes', 'agent', 'installed.json'), 'utf8'))
+      assert.equal(bvsRecord.sourceKind, 'builtin')
+
+      const removed = await switchCtrl.remove()
+      assert.equal(removed.ok, true)
+      assert.equal(switchAutoDisabled, true)
+      assert.equal(switchSrc, 'auto')
+      assert.equal(switchCtrl.getDiagnostics(true).installedVersion, undefined)
+
+      const reinstalled = await switchCtrl.installBuiltin()
+      assert.equal(reinstalled.ok, true)
+      assert.equal(reinstalled.version, '3.12.10-r2')
+      assert.equal(switchAutoDisabled, false)
+      assert.equal(switchSrc, 'bundled')
+      assert.equal(switchCtrl.getDiagnostics(true).installedVersion, '3.12.10-r2')
+
+      // recheck() clears memoized probes and returns fresh diagnostics
+      const rechecked = switchCtrl.recheck()
+      assert.equal(rechecked.ok, true)
+      assert.equal(rechecked.diagnostics.installedVersion, '3.12.10-r2')
+
+      // probeLocalOfficeCapabilities parses clean stdout, stdout with leading warnings, and non-zero exits
+      assert.deepEqual(
+        ar.probeLocalOfficeCapabilities('/fake/python', () => ({ status: 0, stdout: '1 0 1 1 1\n' })),
+        { word: true, excel: false, ppt: true, pdf: true, data: true },
+      )
+      assert.deepEqual(
+        ar.probeLocalOfficeCapabilities('/fake/python', () => ({ status: 0, stdout: 'UserWarning: site notice\n1 1 1 0 1\n' })),
+        { word: true, excel: true, ppt: true, pdf: false, data: true },
+      )
+      assert.deepEqual(
+        ar.probeLocalOfficeCapabilities('/fake/python', () => ({ status: 1, stdout: '1 1 1 1 1\n' })),
+        { word: false, excel: false, ppt: false, pdf: false, data: false },
+      )
+
+      // Manual import while personalPythonSource === 'auto' clears autoImportDisabled & switches source when local Python exists
+      const manualHome = join(work, 'personal-manual-home')
+      let manualSrc = 'auto'
+      let manualAutoDisabled = true
+      let manualActivations = 0
+      const manualCtrl = ar.createAgentRuntimeController({
+        appDir: personalAppDir,
+        clientHome: () => manualHome,
+        resourcesPath: join(work, 'resources'),
+        isPackaged: false,
+        managedDir: () => join(work, 'managed-none'),
+        enterpriseActive: () => false,
+        enterprisePythonMode: () => 'local-first',
+        enterpriseRuntimePolicy: () => undefined,
+        personalPythonSource: () => manualSrc,
+        setPersonalPythonSource: (s) => { manualSrc = s },
+        autoImportDisabled: () => manualAutoDisabled,
+        setAutoImportDisabled: (d) => { manualAutoDisabled = d },
+        chinese: () => true,
+        publicKeys: rotatedKeys,
+        onRuntimeActivated: () => { manualActivations += 1 },
+        log: () => {},
+      })
+      const manualZipPath = join(personalAppDir, '.agent-runtime', testPlatform, `dsh-agent-runtime-3.12.10-r2-${testPlatform}.zip`)
+      const manualRes = await manualCtrl.manualImport(manualZipPath)
+      assert.equal(manualRes.ok, true)
+      assert.equal(manualAutoDisabled, false)
+      if (manualCtrl.getDiagnostics(true).python.kind === 'bundled') {
+        assert.equal(manualActivations <= 1, true, 'manual import must not trigger duplicate activation restarts')
+      }
+
+      // Verify importRuntimeZip emits phase-aware throttled progress details and hashes the opened archive
+      // even when precomputedZipSha256 matches expectedSha256 (blocking TOCTOU archive swap).
+      const progressHome = join(work, 'progress-detail-home')
+      const progressEvents = []
+      const preSha = await ar.sha256File(manualZipPath)
+      await ar.importRuntimeZip({
+        zipPath: manualZipPath,
+        clientHome: progressHome,
+        platform: testPlatform,
+        sourceKind: 'builtin',
+        expectedSha256: preSha,
+        precomputedZipSha256: preSha,
+        publicKeys: rotatedKeys,
+        onProgressDetail: (detail) => { progressEvents.push(detail) },
+      })
+      const phases = progressEvents.map(e => e.phase)
+      assert.ok(phases.includes('verifying') && phases.includes('extracting') && phases.includes('finalizing'), 'must emit verifying, extracting, and finalizing progress phases')
+      assert.equal(progressEvents.at(-1)?.percent, 100)
+      await assert.rejects(() => ar.importRuntimeZip({
+        zipPath: systemNewerZip,
+        clientHome: join(work, 'toctou-home'),
+        platform: testPlatform,
+        sourceKind: 'system',
+        expectedSha256: preSha,
+        precomputedZipSha256: preSha,
+        publicKeys: rotatedKeys,
+      }), /sha256 mismatch/, 'importRuntimeZip must hash the opened FileHandle rather than trusting precomputedZipSha256')
     } finally {
       process.env['PATH'] = savedPath
     }
@@ -1292,6 +1426,86 @@ try {
     DSH_PUBLIC_URL: 'http://127.0.0.1', DSH_SERVER_SECRET: 's'.repeat(40),
     DSH_DEV_LOGIN: '1', DSH_TENANT_ID: '../escape',
   }), /DSH_TENANT_ID/)
+
+  // 10k. Zero-byte Deflate (method 8) ZIP entry extracts cleanly without RangeError
+  {
+    const { deflateRawSync } = await import('node:zlib')
+    const emptyDeflated = deflateRawSync(Buffer.alloc(0))
+    const nameBuf = Buffer.from('pkg/__init__.py', 'utf8')
+    const lfh = Buffer.alloc(30)
+    lfh.writeUInt32LE(0x04034b50, 0)
+    lfh.writeUInt16LE(20, 4)
+    lfh.writeUInt16LE(8, 8)
+    lfh.writeUInt32LE(0, 14)
+    lfh.writeUInt32LE(emptyDeflated.length, 18)
+    lfh.writeUInt32LE(0, 22)
+    lfh.writeUInt16LE(nameBuf.length, 26)
+    const cd = Buffer.alloc(46)
+    cd.writeUInt32LE(0x02014b50, 0)
+    cd.writeUInt16LE(20, 4)
+    cd.writeUInt16LE(20, 6)
+    cd.writeUInt16LE(8, 10)
+    cd.writeUInt32LE(0, 16)
+    cd.writeUInt32LE(emptyDeflated.length, 20)
+    cd.writeUInt32LE(0, 24)
+    cd.writeUInt16LE(nameBuf.length, 28)
+    cd.writeUInt32LE(0, 42)
+    const cdOffset = lfh.length + nameBuf.length + emptyDeflated.length
+    const cdSize = cd.length + nameBuf.length
+    const eocd = Buffer.alloc(22)
+    eocd.writeUInt32LE(0x06054b50, 0)
+    eocd.writeUInt16LE(1, 8)
+    eocd.writeUInt16LE(1, 10)
+    eocd.writeUInt32LE(cdSize, 12)
+    eocd.writeUInt32LE(cdOffset, 16)
+    const zeroDeflateZip = join(badZipsDir, 'zero-deflate.zip')
+    writeFileSync(zeroDeflateZip, Buffer.concat([lfh, nameBuf, emptyDeflated, cd, nameBuf, eocd]))
+    const zeroOutDir = join(work, 'zero-deflate-out')
+    mkdirSync(join(zeroOutDir, 'pkg'), { recursive: true })
+    const zeroArchive = await zipMod.openZipArchive(zeroDeflateZip)
+    try {
+      const zeroEntry = zeroArchive.entries.find(e => e.name === 'pkg/__init__.py')
+      assert.ok(zeroEntry !== undefined)
+      const extracted = await zeroArchive.extractEntryToFile(zeroEntry, join(zeroOutDir, 'pkg', '__init__.py'), 1024 * 1024)
+      assert.equal(extracted.size, 0, 'zero-byte Deflate entry extracts with size 0')
+      assert.equal(readFileSync(join(zeroOutDir, 'pkg', '__init__.py')).length, 0)
+    } finally {
+      await zeroArchive.close()
+    }
+  }
+
+  // 10l. setPersonalSource('bundled') during background first import still triggers onRuntimeActivated
+  if (hostSupported) {
+    const raceHome = join(work, 'source-race-home')
+    let raceSource = 'auto'
+    let raceDisabled = false
+    let activatedCount = 0
+    const raceCtrl = ar.createAgentRuntimeController({
+      appDir: personalAppDir,
+      clientHome: () => raceHome,
+      resourcesPath: join(work, 'resources'),
+      isPackaged: false,
+      managedDir: () => join(work, 'managed-none'),
+      enterpriseActive: () => false,
+      enterprisePythonMode: () => 'local-first',
+      enterpriseRuntimePolicy: () => undefined,
+      personalPythonSource: () => raceSource,
+      setPersonalPythonSource: (s) => { raceSource = s },
+      autoImportDisabled: () => raceDisabled,
+      setAutoImportDisabled: (d) => { raceDisabled = d },
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      onRuntimeActivated: () => { activatedCount += 1 },
+      log: () => {},
+    })
+    raceCtrl.startBackgroundMaintenance()
+    const switched = raceCtrl.setPersonalSource('bundled')
+    assert.equal(switched.ok, true)
+    for (let i = 0; i < 120 && activatedCount === 0; i++) {
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.ok(activatedCount >= 1, 'switching to bundled while initial import runs must invoke onRuntimeActivated')
+  }
 
   console.log('✓ blind-review security and edge-case regressions verified')
 

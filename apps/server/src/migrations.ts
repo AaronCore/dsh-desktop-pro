@@ -317,6 +317,29 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
         PRIMARY KEY (tenant_id, sha256))`,
     ],
   },
+  {
+    id: 19,
+    statements: [
+      // Organisation-level desktop client update policy (server-hosted, custom intranet mirror, locked/disabled, or official).
+      'ALTER TABLE tenants ADD COLUMN client_update_mode TEXT',
+      'ALTER TABLE tenants ADD COLUMN client_update_feed_url TEXT',
+      'ALTER TABLE tenants ADD COLUMN client_update_auto_check INTEGER',
+      'ALTER TABLE tenants ADD COLUMN client_update_force INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE tenants ADD COLUMN client_update_min_version TEXT',
+      // Server-hosted client releases and platform installer assets (for intranet / air-gapped rollouts).
+      `CREATE TABLE IF NOT EXISTS client_releases (
+        tenant_id TEXT NOT NULL, version TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL, published_at BIGINT,
+        created_by TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
+        PRIMARY KEY (tenant_id, version))`,
+      `CREATE TABLE IF NOT EXISTS client_release_assets (
+        tenant_id TEXT NOT NULL, version TEXT NOT NULL, platform TEXT NOT NULL,
+        filename TEXT NOT NULL, sha256 TEXT NOT NULL, size_bytes BIGINT NOT NULL,
+        uploaded_by TEXT, uploaded_at BIGINT NOT NULL,
+        PRIMARY KEY (tenant_id, version, platform))`,
+      'CREATE INDEX IF NOT EXISTS client_release_assets_sha256 ON client_release_assets (tenant_id, sha256)',
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

@@ -148,7 +148,7 @@ await esbuild.build({
   outfile: updaterBundle,
   logLevel: 'silent',
 })
-const { compareVersions, describeFetchError, manualCheckAnswer, resolveManagedUpdateSource, safeDownloadFileName, DesktopUpdater } =
+const { compareVersions, describeFetchError, isMandatoryUpdate, manualCheckAnswer, resolveManagedUpdateSource, safeDownloadFileName, DesktopUpdater } =
   await import(pathToFileURL(updaterBundle).href)
 const pageBundle = join(work, 'update-page.mjs')
 await esbuild.build({ entryPoints: [join(APP_DIR, 'src/main/pages/update.ts')], bundle: true, format: 'esm', platform: 'node', outfile: pageBundle, logLevel: 'silent' })
@@ -181,8 +181,203 @@ for (const chinese of [true, false]) {
   const html = decodeURIComponent(renderUpdatePromptPageUrl({ currentVersion: '1', availableVersion: '2', fileName: 'update.deb' }, chinese, '', { found: '', later: '', ignore: '', install: '' }, 'linux'))
   assert.ok(html.includes('sudo apt install'))
   assert.ok(!html.includes('AppImage'))
+  const mandatoryHtml = decodeURIComponent(renderUpdatePromptPageUrl({ currentVersion: '0.10.0', availableVersion: '0.11.0', downloadUrl: 'https://server.local/setup.exe', fileName: 'setup.exe' }, chinese, '', { found: '', later: '', ignore: '', install: '' }, 'win32', true))
+  assert.ok(mandatoryHtml.includes('dsh-update-action:quit'), 'mandatory prompt replaces later with quit action')
+  assert.ok(!mandatoryHtml.includes('dsh-update-action:later'), 'mandatory prompt has no later action')
+  assert.ok(mandatoryHtml.includes('id="update-ignore" class="button" href="dsh-update-action:ignore" target="_blank" hidden'), 'mandatory prompt hides ignore button')
+  assert.ok(mandatoryHtml.includes(chinese ? '需要升级到新版本' : 'Update required'))
 }
-console.log('✓ update prompt copy matches each platform in both languages')
+assert.equal(isMandatoryUpdate(undefined, '0.10.0', '0.11.0'), false)
+assert.equal(isMandatoryUpdate({ force: false, minVersion: '0.11.0' }, '0.10.0', '0.11.0'), false)
+assert.equal(isMandatoryUpdate({ force: true, minVersion: '0.11.0' }, '0.10.0', '0.11.0'), true)
+assert.equal(isMandatoryUpdate({ force: true, minVersion: '0.11.0' }, '0.11.0', '0.12.0'), false, 'already at minVersion is not mandatory')
+assert.equal(isMandatoryUpdate({ force: true, minVersion: '0.11.0' }, '0.12.0', '0.12.0'), false)
+assert.equal(isMandatoryUpdate({ force: true }, '0.10.0', '0.11.0'), true, 'force without minVersion forces any newer feed version')
+assert.equal(isMandatoryUpdate({ force: true }, '0.11.0', '0.11.0'), false)
+{
+  let savedPersistence = { lastCheckedAt: Date.now() }
+  const mandatoryUpdater = new DesktopUpdater({
+    currentVersion: '0.10.0',
+    feedUrl: 'https://intranet.local/v1/client-updates/latest.json',
+    managedPolicy: () => ({ feedUrl: 'https://intranet.local/v1/client-updates/latest.json', force: true, minVersion: '0.11.0' }),
+    platform: 'win32',
+    arch: 'x64',
+    packaged: true,
+    downloadDir: join(work, 'mandatory-unit'),
+    loadPersistence: () => savedPersistence,
+    savePersistence: (next) => { savedPersistence = next },
+    dryRun: true,
+    fetchImpl: async () => new Response(JSON.stringify({
+      version: '0.11.0',
+      platforms: { 'win-x64': { url: 'https://intranet.local/v1/client-updates/files/' + 'a'.repeat(64) + '/setup.exe', sha256: 'a'.repeat(64) } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  })
+  assert.equal(mandatoryUpdater.shouldAutoCheck(), true, 'mandatory update bypasses 12h auto-check throttle')
+  const checked = await mandatoryUpdater.check()
+  assert.equal(checked.hasUpdate, true)
+  assert.equal(mandatoryUpdater.getState().mandatory, true)
+  mandatoryUpdater.dismiss()
+  assert.equal(mandatoryUpdater.getState().dismissed, false, 'mandatory update cannot be dismissed')
+
+  const blankMinUpdater = new DesktopUpdater({
+    currentVersion: '0.10.0',
+    feedUrl: 'https://intranet.local/v1/client-updates/latest.json',
+    managedPolicy: () => ({ feedUrl: 'https://intranet.local/v1/client-updates/latest.json', force: true, minVersion: '   ' }),
+    platform: 'win32',
+    arch: 'x64',
+    packaged: true,
+    downloadDir: join(work, 'mandatory-blank-min'),
+    loadPersistence: () => savedPersistence,
+    savePersistence: () => {},
+    dryRun: true,
+    fetchImpl: async () => new Response(JSON.stringify({ version: '0.10.0', platforms: {} }), { status: 200 }),
+  })
+  assert.equal(blankMinUpdater.shouldAutoCheck(), true, 'blank minVersion is treated as unset in shouldAutoCheck')
+}
+// Regression tests for enforceMandatoryUpdate (Bug 1 & Bug 2):
+// - Never blocks startup or opens a non-dismissible prompt on empty feed / unsupportedPlatform.
+// - Awaits prompt loadURL; a loadURL rejection destroys the window and returns false (never bricks startup).
+// - When a mandatory prompt is open and policy clears force, closes the prompt and calls onMandatoryUpdateCleared.
+{
+  const controllerElectronStub = join(work, 'electron-controller-stub.mjs')
+  writeFileSync(controllerElectronStub, `
+    import { EventEmitter } from 'node:events'
+    export const app = { isPackaged: true, quit: () => {}, getPath: () => '' }
+    export const dialog = { showMessageBox: async () => ({ response: 0 }) }
+    export const shell = { openPath: async () => '', showItemInFolder: () => {} }
+    export const net = { fetch: (...args) => globalThis.__controllerFetch(...args) }
+    export class BrowserWindow extends EventEmitter {
+      constructor(opts) {
+        super()
+        this.opts = opts
+        this._destroyed = false
+        this.webContents = new EventEmitter()
+        this.webContents.isDestroyed = () => this._destroyed
+        this.webContents.executeJavaScript = async () => 480
+        this.webContents.setWindowOpenHandler = () => {}
+        globalThis.__createdPromptWindows.push(this)
+      }
+      isDestroyed() { return this._destroyed }
+      isVisible() { return false }
+      focus() {}
+      show() {}
+      showInactive() {}
+      getContentSize() { return [580, 520] }
+      setContentSize() {}
+      close() {
+        const ev = { prevented: false, preventDefault() { this.prevented = true } }
+        this.emit('close', ev)
+        if (!ev.prevented) this.destroy()
+      }
+      destroy() {
+        if (this._destroyed) return
+        this._destroyed = true
+        this.emit('closed')
+      }
+      async loadURL(url) {
+        if (globalThis.__failPromptLoadUrl) throw new Error('ERR_INVALID_URL: data URL too large')
+        this.loadedUrl = url
+        this.webContents.emit('did-finish-load')
+      }
+    }
+  `)
+  const controllerBundle = join(work, 'update-controller.mjs')
+  await esbuild.build({
+    entryPoints: [join(APP_DIR, 'src', 'main', 'update-controller.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    alias: { electron: controllerElectronStub },
+    outfile: controllerBundle,
+    logLevel: 'silent',
+  })
+  const { createUpdateController } = await import(pathToFileURL(controllerBundle).href)
+  const platKey = process.platform === 'win32'
+    ? (process.arch === 'arm64' ? 'win-arm64' : 'win-x64')
+    : process.platform === 'darwin'
+      ? (process.arch === 'arm64' ? 'mac-arm64' : 'mac-x64')
+      : (process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64')
+  const makeHarness = () => {
+    globalThis.__createdPromptWindows = []
+    globalThis.__failPromptLoadUrl = false
+    let policy = { feedUrl: 'https://intranet.local/v1/client-updates/latest.json', force: true, minVersion: '99.0.0' }
+    let clearedCount = 0
+    let updaterRef
+    const ctrl = createUpdateController({
+      loadSettings: () => ({}),
+      patchSettings: () => {},
+      desktopClientVersion: () => '0.10.0',
+      clientHome: () => join(work, 'ctrl-home'),
+      getMainWindow: () => null,
+      mainWindowShowsRemote: () => false,
+      refreshTrayMenu: () => {},
+      localeChinese: () => true,
+      loadingIconTag: () => '',
+      windowIcon: () => '',
+      windowBackgroundColor: () => '#ffffff',
+      getDesktopUpdater: () => updaterRef,
+      openExternal: () => {},
+      launchWindow: () => {},
+      getQuitting: () => false,
+      getWebUiEverLoaded: () => true,
+      confirmClose: async () => true,
+      stopRuntimeForUpdate: async () => {},
+      managedUpdates: () => policy,
+      onMandatoryUpdateCleared: () => { clearedCount += 1 },
+    })
+    updaterRef = ctrl.createDesktopUpdater()
+    return { ctrl, setPolicy: (next) => { policy = next }, clearedCount: () => clearedCount }
+  }
+
+  // Case 1: Empty hosted feed (0.0.0) with force + minVersion must NOT block startup or open prompt.
+  globalThis.__controllerFetch = async () => new Response(JSON.stringify({ version: '0.0.0', platforms: {} }), { status: 200 })
+  const hEmpty = makeHarness()
+  assert.equal(await hEmpty.ctrl.enforceMandatoryUpdate(), false, 'empty feed must not halt startup')
+  assert.equal(globalThis.__createdPromptWindows.length, 0, 'empty feed must not open a mandatory prompt')
+
+  // Case 2: Missing platform installer (unsupportedPlatform) must NOT block startup or open prompt.
+  globalThis.__controllerFetch = async () => new Response(JSON.stringify({
+    version: '99.0.0',
+    platforms: { 'other-os-arch': { url: 'https://intranet.local/v1/client-updates/files/' + 'b'.repeat(64) + '/other.bin', sha256: 'b'.repeat(64) } },
+  }), { status: 200 })
+  const hMissingPlat = makeHarness()
+  assert.equal(await hMissingPlat.ctrl.enforceMandatoryUpdate(), false, 'unsupportedPlatform must not halt startup')
+  assert.equal(globalThis.__createdPromptWindows.length, 0, 'unsupportedPlatform must not open a mandatory prompt')
+
+  // Case 3: Real installer exists, but prompt loadURL fails -> must destroy window and return false (never brick startup).
+  globalThis.__controllerFetch = async () => new Response(JSON.stringify({
+    version: '99.0.0',
+    platforms: { [platKey]: { url: 'https://intranet.local/v1/client-updates/files/' + 'c'.repeat(64) + '/setup.bin', sha256: 'c'.repeat(64) } },
+  }), { status: 200 })
+  const hLoadFail = makeHarness()
+  globalThis.__failPromptLoadUrl = true
+  assert.equal(await hLoadFail.ctrl.enforceMandatoryUpdate(), false, 'failed prompt loadURL must not halt startup')
+  assert.equal(hLoadFail.ctrl.getUpdatePromptWindow(), null, 'failed prompt window must be cleaned up')
+
+  // Case 4: Real installer + loadURL succeeds -> returns true; reloading prompt via recheck repaints state; lifting force destroys prompt and fires onMandatoryUpdateCleared.
+  const hOk = makeHarness()
+  assert.equal(await hOk.ctrl.enforceMandatoryUpdate(), true, 'valid mandatory update opens prompt and halts startup')
+  const promptWin = hOk.ctrl.getUpdatePromptWindow()
+  assert.ok(promptWin !== null)
+  let paintCalls = 0
+  const origExec = promptWin.webContents.executeJavaScript
+  promptWin.webContents.executeJavaScript = async (...args) => {
+    paintCalls += 1
+    return origExec.apply(promptWin.webContents, args)
+  }
+  await promptWin.loadURL('data:text/html,rechecked')
+  assert.ok(paintCalls >= 1, 'reloading prompt window after recheck must repaint update state')
+  hOk.setPolicy({ feedUrl: 'https://intranet.local/v1/client-updates/latest.json', force: false })
+  hOk.ctrl.onManagedUpdatesChanged()
+  assert.equal(hOk.ctrl.getUpdatePromptWindow(), null, 'lifting force destroys mandatory prompt')
+  assert.equal(hOk.clearedCount(), 1, 'lifting force notifies startup to resume')
+
+  // Verify main entrypoint guards launchWindow against haltedForMandatoryUpdate and restores full startup when cleared.
+  const mainIndexSource = readFileSync(join(APP_DIR, 'src', 'main', 'index.ts'), 'utf8')
+  assert.ok(mainIndexSource.includes('if (haltedForMandatoryUpdate) {'), 'launchWindow must block web UI loading while haltedForMandatoryUpdate is set')
+  assert.ok(mainIndexSource.includes('completeAdmittedStartup(loadSettings(), true)'), 'onMandatoryUpdateCleared must resume full admitted startup sequence')
+}
+console.log('✓ update prompt copy matches each platform in both languages (including mandatory mode and startup-halt safety)')
 const orderings = [
   // Numeric prerelease identifiers rank by value: the string comparison this
   // replaced put rc.10 BELOW rc.9 and reported a newer build as current.

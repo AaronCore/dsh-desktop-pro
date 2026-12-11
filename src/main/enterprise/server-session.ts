@@ -141,6 +141,14 @@ function readJson<T>(file: string): T | undefined {
   try { return JSON.parse(readFileSync(file, 'utf8')) as T } catch { return undefined }
 }
 
+async function drainResponse(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel()
+  } catch {
+    // Best effort: releasing an unused body keeps undici's HTTP/1.1 pool healthy.
+  }
+}
+
 const CALLBACK_TICK = '<path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
 const CALLBACK_CROSS = '<path d="M8.5 8.5l7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>'
 const CALLBACK_WAIT = '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" opacity=".25"/><path d="M12 7v5l3.5 2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
@@ -447,9 +455,13 @@ export class ServerSession {
       if (reason.error === 'user_disabled') throw new SessionError('device-revoked', retiredMessage(this.options.chinese, 'user_disabled'))
     }
     if (response.status === 400 || response.status === 401 || response.status === 403) {
+      await drainResponse(response)
       throw new SessionError('sign-in-required', signInRefusedMessage(this.options.chinese, 'the server refused the sign-in (HTTP ' + String(response.status) + ')'))
     }
-    if (!response.ok) throw new SessionError('network', serverUnavailableMessage(this.options.chinese, 'token endpoint answered HTTP ' + String(response.status)))
+    if (!response.ok) {
+      await drainResponse(response)
+      throw new SessionError('network', serverUnavailableMessage(this.options.chinese, 'token endpoint answered HTTP ' + String(response.status)))
+    }
     const token = await response.json().catch(() => undefined) as Partial<TokenResponse> | undefined
     if (token === undefined || typeof token.access_token !== 'string' || typeof token.refresh_token !== 'string' || typeof token.user?.id !== 'string') {
       throw new SessionError('invalid-response', malformedServerMessage(this.options.chinese, 'the token response is incomplete'))
@@ -537,17 +549,25 @@ export class ServerSession {
         throw new SessionError('network', unreachableMessage(this.options.chinese, 'cannot reach ' + this.server + ': ' + errorDetail(error)))
       }
       if (response.status === 401 && attempt === 0) {
+        await drainResponse(response)
         this.accessToken = undefined
         this.accessExpiresAt = 0
         continue
       }
-      if (response.status === 401) { this.forgetSession(); throw new SessionError('sign-in-required', signInAgainMessage(this.options.chinese, 'the session is no longer valid')) }
+      if (response.status === 401) {
+        await drainResponse(response)
+        this.forgetSession()
+        throw new SessionError('sign-in-required', signInAgainMessage(this.options.chinese, 'the session is no longer valid'))
+      }
       if (response.status === 403) {
         const reason = await response.json().catch(() => ({})) as { error?: string }
         if (reason.error === 'device_revoked' || reason.error === 'user_disabled') throw new SessionError('device-revoked', retiredMessage(this.options.chinese, reason.error))
         throw new SessionError('sign-in-required', accessRefusedMessage(this.options.chinese, 'forbidden: ' + String(reason.error ?? 'unknown')))
       }
-      if (!response.ok) throw new SessionError('network', serverUnavailableMessage(this.options.chinese, method + ' ' + path + ' answered HTTP ' + String(response.status)))
+      if (!response.ok) {
+        await drainResponse(response)
+        throw new SessionError('network', serverUnavailableMessage(this.options.chinese, method + ' ' + path + ' answered HTTP ' + String(response.status)))
+      }
       return response
     }
     throw new SessionError('sign-in-required', signInAgainMessage(this.options.chinese, 'the session is no longer valid'))
@@ -569,8 +589,30 @@ export class ServerSession {
 
   /** The current signed document, verified against the pinned keys. */
   async fetchDesiredState(): Promise<DesiredState> {
-    const response = await this.call('GET', API.desiredState)
-    const verified = verifyDocument(await response.json().catch(() => undefined), this.options.enrollment.keys)
+    let raw: unknown
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await this.call('GET', API.desiredState)
+      let text: string
+      try {
+        text = await response.text()
+      } catch (error) {
+        if (attempt === 0) continue
+        throw new SessionError('network', unreachableMessage(this.options.chinese, 'interrupted while reading desired state: ' + errorDetail(error)))
+      }
+      if (text.trim() === '') {
+        if (attempt === 0) continue
+        throw new SessionError('network', serverUnavailableMessage(this.options.chinese, 'empty desired state response (HTTP ' + String(response.status) + ')'))
+      }
+      try {
+        raw = JSON.parse(text) as unknown
+        break
+      } catch (error) {
+        const contentType = response.headers.get('content-type') ?? 'unknown'
+        if (attempt === 0 && contentType.toLowerCase().includes('json')) continue
+        throw new SessionError('invalid-response', malformedServerMessage(this.options.chinese, 'desired state is not valid JSON (' + contentType + ', ' + String(text.length) + ' chars): ' + errorDetail(error)))
+      }
+    }
+    const verified = verifyDocument(raw, this.options.enrollment.keys)
     if (!verified.ok) throw new SessionError('invalid-response', desiredStateRejectedMessage(this.options.chinese, 'desired state signature ' + verified.path + ' ' + verified.reason))
     const state = validateDesiredState(verified.value)
     if (!state.ok) throw new SessionError('invalid-response', desiredStateRejectedMessage(this.options.chinese, 'desired state ' + state.path + ' ' + state.reason))
@@ -581,7 +623,8 @@ export class ServerSession {
   }
 
   async reportStatus(report: StatusReport): Promise<void> {
-    await this.call('POST', API.status, report)
+    const response = await this.call('POST', API.status, report)
+    await drainResponse(response)
   }
 
   /** Wait (about a minute at most) for the server to say the document may have changed. */
@@ -622,13 +665,16 @@ export class ServerSession {
   }
 
   async sendAudit(events: AuditEventInput[]): Promise<void> {
-    if (events.length > 0) await this.call('POST', API.audit, { events })
+    if (events.length === 0) return
+    const response = await this.call('POST', API.audit, { events })
+    await drainResponse(response)
   }
 
   /** Tell the server this device is leaving the organisation before forgetting credentials. */
   async leave(): Promise<void> {
     if (this.readSession() === undefined) return
-    await this.call('POST', API.leaveDevice).catch(() => undefined)
+    const response = await this.call('POST', API.leaveDevice).catch(() => undefined)
+    if (response !== undefined) await drainResponse(response)
   }
 
   /** Usage limits applying to this person, with spent amount and reset time. */
@@ -645,10 +691,11 @@ export class ServerSession {
   async signOut(): Promise<void> {
     const session = this.readSession()
     if (session !== undefined) {
-      await this.fetch(new URL(API.logout, this.server), {
+      const response = await this.fetch(new URL(API.logout, this.server), {
         method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ refresh_token: session.refreshToken }).toString(), signal: AbortSignal.timeout(10_000),
       }).catch(() => undefined)
+      if (response !== undefined) await drainResponse(response)
     }
     this.forgetSession()
   }

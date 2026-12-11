@@ -2,11 +2,13 @@
 import { t, tf } from './i18n.js'
 import { api } from './api.js'
 import { compact, duration, full, percent, shareBar, shiftDay, yuan } from './format.js'
-import { badge, busy, button, empty, h, icon, orgDisplayName, pageHead, panel, select, table, tabs, timeCell } from './ui.js'
+import { badge, busy, button, empty, h, icon, orgDisplayName, pageHead, panel, select, table, tabs, timestampCell } from './ui.js'
 import { orgTreePopover } from './org-tree.js'
 
 const RANGES = [['1', t('今天')], ['7', t('7 天')], ['30', t('30 天')], ['90', t('90 天')]]
 const MEASURES = { cost: t('费用'), tokens: 'Token', requests: t('请求') }
+export const MODEL_USAGE_STATUS_FILTERS = [['', t('全部状态')], ['ok', t('成功')], ['error', t('失败')], ['refused', t('被拦截')], ['fallback', t('已降级')]]
+export const MCP_USAGE_STATUS_FILTERS = [['', t('全部状态')], ['ok', t('成功')], ['error', t('失败')], ['refused', t('被拦截')]]
 
 export function usageNavTabs(active) {
   return tabs([
@@ -16,12 +18,14 @@ export function usageNavTabs(active) {
   ], active)
 }
 
-/** The usage filter from the page's query: range plus optional person, department and model. */
+/** The usage filter from the page's query: range plus optional person, department, model and outcome. */
 export function usageQuery(ctx) {
   const range = RANGES.some(([value]) => value === ctx.query.get('range')) ? ctx.query.get('range') : '30'
   const to = ctx.me.today
   const params = new URLSearchParams({ from: shiftDay(to, -(Number(range) - 1)), to })
   for (const key of ['user', 'department', 'model']) if (ctx.query.get(key)) params.set(key, ctx.query.get(key))
+  const status = ctx.query.get('status') ?? ''
+  if (status && MODEL_USAGE_STATUS_FILTERS.some(([value]) => value === status)) params.set('status', status)
   return { range, params }
 }
 
@@ -52,7 +56,7 @@ export async function render(ctx) {
   const go = (changes) => { location.hash = here(changes) }
   const measure = MEASURES[ctx.query.get('measure')] ? ctx.query.get('measure') : 'cost'
   const breakdown = ['user', 'department', 'model', 'client'].includes(ctx.query.get('by')) ? ctx.query.get('by') : 'user'
-  const filtered = ['user', 'department', 'model'].some(key => ctx.query.get(key))
+  const filtered = ['user', 'department', 'model', 'status'].some(key => params.has(key))
 
   const orgFilterValue = ctx.query.get('user')
     ? { type: 'user', id: ctx.query.get('user') }
@@ -74,7 +78,7 @@ export async function render(ctx) {
       },
     }),
     select([['', t('全部模型')], ...[...new Set([...catalog.models.map(model => model.id), ...summary.byModel.map(row => row.key)])].filter(Boolean).map(id => [id, modelName.get(id) ?? id])], ctx.query.get('model') ?? '', (value) => go({ model: value }), t('模型')),
-    filtered && h('a', { class: 'btn ghost small', href: here({ user: '', department: '', model: '' }) }, icon('x'), t('清除筛选')),
+    filtered && h('a', { class: 'btn ghost small', href: here({ user: '', department: '', model: '', status: '' }) }, icon('x'), t('清除筛选')),
     h('span', { class: 'spacer' }),
     h('span', { class: 'faint' }, summary.from === summary.to ? summary.to : summary.from + ' — ' + summary.to))
 
@@ -103,7 +107,10 @@ export async function render(ctx) {
     usageTabs,
     filters,
     totals.requests === 0
-      ? panel({ body: empty({ iconName: 'chart', title: t('暂无请求记录'), text: t('调整时间范围或筛选条件') }) })
+      ? [
+        panel({ body: empty({ iconName: 'chart', title: t('暂无请求记录'), text: t('调整时间范围或筛选条件') }) }),
+        filtered ? await requestsPanel(ctx, params, people, modelName) : null,
+      ].filter(Boolean)
       : [
         kpis,
         panel({
@@ -157,7 +164,13 @@ function trendChart(summary, measure) {
     h('div', { class: 'chart-axis' }, ticks.map(day => h('span', {}, day.slice(5)))))
 }
 
-const STATUS_FILTERS = [['', t('全部')], ['error', t('失败')], ['refused', t('被拦截')], ['fallback', t('已降级')]]
+export function usageStatusMeta(status) {
+  if (status === 'ok') return { label: t('成功'), tone: 'ok' }
+  if (status === 'refused') return { label: t('被拦截'), tone: 'warn' }
+  if (status === 'error') return { label: t('失败'), tone: 'bad' }
+  return { label: status || t('未知'), tone: 'plain' }
+}
+
 const ERROR_TEXT = {
   model_not_allowed: t('未授权该模型'),
   model_disabled: t('模型已停用'),
@@ -167,24 +180,47 @@ const ERROR_TEXT = {
   stream_interrupted: t('响应流中断'),
 }
 
+function detailHash(ctx, basePath, changes) {
+  const next = new URLSearchParams(ctx.query)
+  for (const [key, value] of Object.entries(changes)) { if (value === '' || value === null) next.delete(key); else next.set(key, value) }
+  return basePath + (next.toString() ? '?' + next : '')
+}
+
+function detailFilterControls(ctx, people, basePath, statusOptions, status) {
+  const go = (changes) => { location.hash = detailHash(ctx, basePath, changes) }
+  return [
+    select(statusOptions, status, value => go({ status: value }), t('状态')),
+    select([['', t('全部成员')], ...[...people.values()].map(user => [user.id, user.name])], ctx.query.get('user') ?? '', value => {
+      const changes = { user: value }
+      if (value) changes.department = ''
+      go(changes)
+    }, t('成员')),
+  ]
+}
+
 async function requestsPanel(ctx, params, people, modelName) {
-  const status = STATUS_FILTERS.some(([value]) => value === ctx.query.get('status')) ? ctx.query.get('status') ?? '' : ''
+  const status = MODEL_USAGE_STATUS_FILTERS.some(([value]) => value === ctx.query.get('status')) ? ctx.query.get('status') ?? '' : ''
   const query = new URLSearchParams(params)
-  if (status) query.set('status', status)
   query.set('limit', '12')
   const rows = await api('GET', '/admin/api/usage/requests?' + query)
   const host = h('div')
-  const here = (value) => { const next = new URLSearchParams(ctx.query); if (value) next.set('status', value); else next.delete('status'); return '#/usage?' + next }
+  const result = h('span', { class: 'result' })
   const columns = [
-    { label: t('时间'), cell: row => timeCell(row.started_at) },
+    { label: t('时间'), cell: row => timestampCell(row.started_at, ctx.me?.timeZone) },
     { label: t('成员'), cell: row => h('a', { href: '#/members/' + row.user_id }, people.get(row.user_id)?.name ?? row.user_id) },
-    { label: t('模型'), cell: row => h('div', {},
-      h('div', { class: 'cell-title' }, modelName.get(row.model) ?? row.model),
-      row.fallback_from && h('div', { class: 'cell-sub' }, badge(tf('从 {m} 降级', { m: modelName.get(row.fallback_from) ?? row.fallback_from }), 'warn'))) },
+    { label: t('模型'), cell: row => h('div', { class: 'cell-title' }, modelName.get(row.model) ?? row.model) },
     { label: t('输入 / 输出（Token）'), className: 'num', cell: row => compact(row.input_tokens + row.cache_read_tokens) + ' / ' + compact(row.output_tokens) },
     { label: t('费用'), className: 'num', cell: row => yuan(row.cost_micros) },
     { label: t('首字 / 总耗时'), className: 'num', cell: row => duration(row.ttft_ms) + ' / ' + duration(row.duration_ms) },
-    { label: t('结果'), cell: row => row.status === 'ok' ? h('span', { class: 'faint' }, t('成功')) : h('div', {}, badge(row.status === 'refused' ? t('被拦截') : t('失败'), row.status === 'refused' ? 'warn' : 'bad'), h('div', { class: 'cell-sub' }, ERROR_TEXT[row.error] ?? row.error ?? 'HTTP ' + row.http_status)) },
+    { label: t('状态'), cell: row => {
+      const meta = usageStatusMeta(row.status)
+      const detail = row.status === 'ok'
+        ? (row.fallback_from ? tf('从 {m} 降级', { m: modelName.get(row.fallback_from) ?? row.fallback_from }) : '')
+        : (ERROR_TEXT[row.error] ?? row.error ?? 'HTTP ' + row.http_status)
+      return h('div', {},
+        h('div', { class: 'title-line' }, badge(meta.label, meta.tone), row.fallback_from && badge(t('已降级'), 'warn')),
+        detail && h('div', { class: 'cell-sub' }, detail))
+    } },
   ]
   let cursor = rows.at(-1) === undefined ? '' : rows.at(-1).started_at + ':' + rows.at(-1).id
   const more = button(t('加载更多'), { kind: 'small', onclick: () => busy(more, async () => {
@@ -193,18 +229,20 @@ async function requestsPanel(ctx, params, people, modelName) {
     cursor = rows.at(-1) === undefined ? '' : rows.at(-1).started_at + ':' + rows.at(-1).id
     draw(next.length === 12)
   }) })
-  const draw = (hasMore) => host.replaceChildren(...[table(columns, rows, { emptyState: empty({ iconName: 'check', title: t('没有符合条件的请求') }) }), hasMore && h('div', { class: 'panel-more' }, more)].filter(Boolean))
+  const draw = (hasMore) => {
+    result.textContent = tf('{n} 条', { n: rows.length })
+    host.replaceChildren(...[table(columns, rows, { emptyState: empty({ iconName: 'check', title: t('没有符合条件的请求') }) }), hasMore && h('div', { class: 'panel-more' }, more)].filter(Boolean))
+  }
   draw(rows.length === 12)
   return panel({
     title: t('请求明细'),
     flush: true,
-    body: [h('div', { class: 'toolbar' }, tabs(STATUS_FILTERS.map(([value, label]) => ({ id: value, label, href: here(value) })), status)), host],
+    body: [h('div', { class: 'toolbar' }, ...detailFilterControls(ctx, people, '#/usage', MODEL_USAGE_STATUS_FILTERS, status), h('span', { class: 'spacer' }), result), host],
   })
 }
 
 // ---------- MCP usage ----------
 
-const MCP_STATUS_FILTERS = [['', t('全部')], ['error', t('失败')], ['refused', t('被拦截')]]
 const MCP_ERROR_TEXT = {
   mcp_not_allowed: t('未授权该 MCP'),
   mcp_disabled: t('MCP 服务已停用'),
@@ -220,6 +258,8 @@ function mcpUsageQuery(ctx) {
   const to = ctx.me.today
   const params = new URLSearchParams({ from: shiftDay(to, -(Number(range) - 1)), to })
   for (const key of ['user', 'department', 'mcp']) if (ctx.query.get(key)) params.set(key, ctx.query.get(key))
+  const status = ctx.query.get('status') ?? ''
+  if (status && MCP_USAGE_STATUS_FILTERS.some(([value]) => value === status)) params.set('status', status)
   return { range, params }
 }
 
@@ -248,7 +288,7 @@ export async function renderMcp(ctx) {
   }
   const go = (changes) => { location.hash = here(changes) }
   const breakdown = ['mcp', 'tool', 'user', 'department'].includes(ctx.query.get('by')) ? ctx.query.get('by') : 'mcp'
-  const filtered = ['user', 'department', 'mcp'].some(key => ctx.query.get(key))
+  const filtered = ['user', 'department', 'mcp', 'status'].some(key => params.has(key))
   const orgFilterValue = ctx.query.get('user')
     ? { type: 'user', id: ctx.query.get('user') }
     : ctx.query.get('department')
@@ -269,7 +309,7 @@ export async function renderMcp(ctx) {
       },
     }),
     select([['', t('全部 MCP')], ...[...new Set([...mcps.map(item => item.id), ...summary.byMcp.map(row => row.key)])].filter(Boolean).map(id => [id, mcpTitle.get(id) ?? id])], ctx.query.get('mcp') ?? '', (value) => go({ mcp: value }), 'MCP'),
-    filtered && h('a', { class: 'btn ghost small', href: here({ user: '', department: '', mcp: '' }) }, icon('x'), t('清除筛选')),
+    filtered && h('a', { class: 'btn ghost small', href: here({ user: '', department: '', mcp: '', status: '' }) }, icon('x'), t('清除筛选')),
     h('span', { class: 'spacer' }),
     h('span', { class: 'faint' }, summary.from === summary.to ? summary.to : summary.from + ' — ' + summary.to))
 
@@ -296,7 +336,15 @@ export async function renderMcp(ctx) {
     usageTabs,
     filters,
     totals.calls === 0
-      ? panel({ body: empty({ iconName: 'chart', title: t('暂无 MCP 调用记录'), text: t('在「MCP 库」中为远程 MCP 开启服务端代理后，工具调用记录将显示在此'), action: h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')) }) })
+      ? [
+        panel({ body: empty({
+          iconName: 'chart',
+          title: t('暂无 MCP 调用记录'),
+          text: filtered ? t('调整时间范围或筛选条件') : t('在「MCP 库」中为远程 MCP 开启服务端代理后，工具调用记录将显示在此'),
+          action: filtered ? null : h('a', { class: 'btn', href: '#/mcps' }, t('前往 MCP 库')),
+        }) }),
+        filtered ? await mcpRequestsPanel(ctx, params, people, mcpTitle) : null,
+      ].filter(Boolean)
       : [
         kpis,
         panel({ title: t('调用趋势'), body: mcpTrendChart(summary) }),
@@ -345,22 +393,25 @@ function mcpTrendChart(summary) {
 }
 
 async function mcpRequestsPanel(ctx, params, people, mcpTitle) {
-  const status = MCP_STATUS_FILTERS.some(([value]) => value === ctx.query.get('status')) ? ctx.query.get('status') ?? '' : ''
+  const status = MCP_USAGE_STATUS_FILTERS.some(([value]) => value === ctx.query.get('status')) ? ctx.query.get('status') ?? '' : ''
   const query = new URLSearchParams(params)
-  if (status) query.set('status', status)
   query.set('limit', '12')
   const rows = await api('GET', '/admin/api/usage/mcp/requests?' + query)
   const host = h('div')
-  const here = (value) => { const next = new URLSearchParams(ctx.query); if (value) next.set('status', value); else next.delete('status'); return '#/usage/mcp?' + next }
+  const result = h('span', { class: 'result' })
   const columns = [
-    { label: t('时间'), cell: row => timeCell(row.started_at) },
+    { label: t('时间'), cell: row => timestampCell(row.started_at, ctx.me?.timeZone) },
     { label: t('成员'), cell: row => h('a', { href: '#/members/' + row.user_id }, people.get(row.user_id)?.name ?? row.user_id) },
     { label: 'MCP', cell: row => h('div', {},
       h('div', { class: 'cell-title' }, mcpTitle.get(row.mcp_id) ?? row.mcp_id),
       mcpTitle.has(row.mcp_id) && h('div', { class: 'cell-sub mono' }, row.mcp_id)) },
     { label: t('工具'), cell: row => row.tool_name ? h('span', { class: 'mono' }, row.tool_name) : h('span', { class: 'faint' }, row.method) },
     { label: t('耗时'), className: 'num', cell: row => row.status === 'refused' ? '—' : duration(row.duration_ms) },
-    { label: t('结果'), cell: row => row.status === 'ok' ? h('span', { class: 'faint' }, t('成功')) : h('div', {}, badge(row.status === 'refused' ? t('被拦截') : t('失败'), row.status === 'refused' ? 'warn' : 'bad'), h('div', { class: 'cell-sub' }, MCP_ERROR_TEXT[row.error] ?? row.error ?? 'HTTP ' + row.http_status)) },
+    { label: t('状态'), cell: row => {
+      const meta = usageStatusMeta(row.status)
+      const detail = row.status === 'ok' ? '' : (MCP_ERROR_TEXT[row.error] ?? row.error ?? 'HTTP ' + row.http_status)
+      return h('div', {}, badge(meta.label, meta.tone), detail && h('div', { class: 'cell-sub' }, detail))
+    } },
   ]
   let cursor = rows.at(-1) === undefined ? '' : rows.at(-1).started_at + ':' + rows.at(-1).id
   const more = button(t('加载更多'), { kind: 'small', onclick: () => busy(more, async () => {
@@ -369,11 +420,14 @@ async function mcpRequestsPanel(ctx, params, people, mcpTitle) {
     cursor = rows.at(-1) === undefined ? '' : rows.at(-1).started_at + ':' + rows.at(-1).id
     draw(next.length === 12)
   }) })
-  const draw = (hasMore) => host.replaceChildren(...[table(columns, rows, { emptyState: empty({ iconName: 'check', title: t('没有符合条件的调用') }) }), hasMore && h('div', { class: 'panel-more' }, more)].filter(Boolean))
+  const draw = (hasMore) => {
+    result.textContent = tf('{n} 条', { n: rows.length })
+    host.replaceChildren(...[table(columns, rows, { emptyState: empty({ iconName: 'check', title: t('没有符合条件的调用') }) }), hasMore && h('div', { class: 'panel-more' }, more)].filter(Boolean))
+  }
   draw(rows.length === 12)
   return panel({
     title: t('调用明细'),
     flush: true,
-    body: [h('div', { class: 'toolbar' }, tabs(MCP_STATUS_FILTERS.map(([value, label]) => ({ id: value, label, href: here(value) })), status)), host],
+    body: [h('div', { class: 'toolbar' }, ...detailFilterControls(ctx, people, '#/usage/mcp', MCP_USAGE_STATUS_FILTERS, status), h('span', { class: 'spacer' }), result), host],
   })
 }

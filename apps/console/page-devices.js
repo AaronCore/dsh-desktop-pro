@@ -87,6 +87,7 @@ export async function render(ctx) {
     tabs([
       { id: 'devices', label: t('已接入设备'), href: '#/devices' },
       { id: 'distribution', label: t('员工接入'), href: '#/distribution' },
+      { id: 'updates', label: t('客户端更新'), href: '#/updates' },
     ], 'devices'),
     active.length > 0 && h('section', { class: 'panel' }, rolloutPanel(active, revision, { compact: true })),
     panel({

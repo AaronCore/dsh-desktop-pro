@@ -200,16 +200,18 @@ export function apply(ctx: CordisClientContext): void {
       mountSidebarPanel(status)
     }
 
-    if (!isEnterprise && currentHasFooter) {
+    const wantsFooter = status !== null
+    if (!wantsFooter && currentHasFooter) {
       clearEnterpriseFooter()
-    } else if (isEnterprise && !currentHasFooter) {
+    } else if (wantsFooter && !currentHasFooter) {
       currentHasFooter = true
       disposeEnterpriseFooter = ctx.slots.inject('shell.bottom', () => ctx.slots.register({
         name: 'shell.bottom',
         locale: NS,
         inject: () => ({
           hooks: { workbench: controller.store },
-          onOpenWorkbench: (tab?: 'overview' | 'quotas') => { openWorkbench(tab ?? 'overview') },
+          isChinese: () => isChineseLocale(ctx),
+          onOpenWorkbench: (tab?: WorkbenchTabId) => { openWorkbench(tab ?? 'overview') },
         }),
       }, EnterpriseStatusFooter))
     }

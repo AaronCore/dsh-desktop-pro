@@ -100,6 +100,10 @@ export interface ServerConfig {
   runtimePacksDir: string
   /** Maximum uploaded Agent runtime zip size in bytes. */
   runtimePackMaxBytes: number
+  /** Directory holding tenant-hosted desktop client installers. */
+  clientReleasesDir: string
+  /** Maximum uploaded desktop client installer size in bytes. */
+  clientReleaseMaxBytes: number
 }
 
 function directoryFrom(env: NodeJS.ProcessEnv): DirectoryConfig | undefined {
@@ -182,6 +186,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     }
     return './data/runtime-packs'
   })()
+  const defaultClientReleasesDir = (() => {
+    if (databaseUrl.startsWith('sqlite:')) {
+      const dbPath = databaseUrl.slice('sqlite:'.length)
+      if (dbPath !== '' && dbPath !== ':memory:') return join(dirname(dbPath), 'client-releases')
+    }
+    return './data/client-releases'
+  })()
   const tenantId = env['DSH_TENANT_ID']?.trim() || 'default'
   if (tenantId === '.' || tenantId === '..' || !TENANT_ID_RE.test(tenantId)) {
     throw new Error('DSH_TENANT_ID must start with an alphanumeric character and only contain A-Za-z0-9._- (max 128 chars)')
@@ -207,6 +218,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     marketPackageMaxBytes: Math.min(100, Math.max(1, days(env['DSH_MARKET_PACKAGE_MAX_MB'], 32) || 32)) * 1024 * 1024,
     runtimePacksDir: env['DSH_RUNTIME_PACKS_DIR']?.trim() || defaultRuntimePacksDir,
     runtimePackMaxBytes: Math.min(1024, Math.max(10, days(env['DSH_RUNTIME_PACK_MAX_MB'], 512) || 512)) * 1024 * 1024,
+    clientReleasesDir: env['DSH_CLIENT_RELEASES_DIR']?.trim() || defaultClientReleasesDir,
+    clientReleaseMaxBytes: Math.min(2048, Math.max(10, days(env['DSH_CLIENT_RELEASE_MAX_MB'], 512) || 512)) * 1024 * 1024,
   }
   const directory = directoryFrom(env)
   if (directory !== undefined) config.directory = directory

@@ -8,7 +8,7 @@ import type {
   UpdateState,
 } from './types.ts'
 
-export type WorkbenchTabId = 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'enterprise' | 'updates'
+export type WorkbenchTabId = 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'runtime' | 'enterprise' | 'updates'
 
 export interface WorkbenchStoreState {
   status: ConnectionStatus | null

@@ -12,8 +12,8 @@
 import { createHash, sign, verify, type KeyObject } from 'node:crypto'
 import type { EnterpriseBranding } from './desired-state.ts'
 
-/** 2: device proofs cover the request body. 3: the client understands managed MCP entries. 4: enterprise branding. 5: model input modalities and reasoning efforts. 6: agent runtime policy. */
-export const PROTOCOL_VERSION = 6
+/** 2: device proofs cover the request body. 3: the client understands managed MCP entries. 4: enterprise branding. 5: model input modalities and reasoning efforts. 6: agent runtime policy. 7: mandatory client updates (updates.force and updates.minVersion). */
+export const PROTOCOL_VERSION = 7
 
 export const API = {
   authorize: '/v1/auth/authorize',

@@ -89,6 +89,13 @@ export interface UpdateProgress {
   percent: number
 }
 
+export interface ManagedUpdatePolicy {
+  feedUrl?: string
+  autoCheck?: boolean
+  force?: boolean
+  minVersion?: string
+}
+
 export interface UpdateState {
   phase: UpdaterPhase
   currentVersion: string
@@ -96,6 +103,7 @@ export interface UpdateState {
   progress: UpdateProgress | null
   error: string | null
   dismissed: boolean
+  mandatory?: boolean
 }
 
 export type CheckUpdateResult =
@@ -153,6 +161,8 @@ export interface DesktopUpdaterOptions {
    * no DSH_* variable in the ambient environment reaches this module. Defaults
    * to false — an updater constructed without an opinion is the strict one.
    */
+  /** Organisation update policy (intranet feed, auto-check, mandatory upgrade). */
+  managedPolicy?: () => ManagedUpdatePolicy | undefined
   allowEnvOverrides?: boolean
   now?: () => number
   fetchImpl?: typeof fetch
@@ -163,8 +173,8 @@ const DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000
 const PROGRESS_EMIT_MIN_INTERVAL_MS = 100
 const SPAWN_TIMEOUT_MS = 15_000
-/** An installer larger than this is not a plausible release asset. */
-const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+/** An installer larger than this is not a plausible release asset; matches the server's 2048 MiB ceiling. */
+const MAX_DOWNLOAD_BYTES = 2048 * 1024 * 1024
 export const AUTO_CHECK_DELAY_MS = 4_000
 export const AUTO_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000
 
@@ -226,6 +236,24 @@ export function resolveManagedUpdateSource(
     feedUrl: defaults.feedUrl,
     ...defaults.githubApiUrl !== undefined && { githubApiUrl: defaults.githubApiUrl },
   }
+}
+
+/** Whether organisation policy requires this client version to upgrade before continuing. */
+export function isMandatoryUpdate(
+  policy: ManagedUpdatePolicy | undefined,
+  currentVersion: string,
+  availableVersion?: string,
+): boolean {
+  if (policy?.force !== true) return false
+  const minVersion = policy.minVersion?.trim()
+  if (minVersion !== undefined && minVersion !== '') {
+    return compareVersions(currentVersion, minVersion) < 0
+  }
+  const target = availableVersion?.trim()
+  if (target !== undefined && target !== '') {
+    return compareVersions(currentVersion, target) < 0
+  }
+  return false
 }
 
 /** Semver-ish compare: core numbers first, then prerelease (none > any). */
@@ -457,14 +485,29 @@ export class DesktopUpdater {
     this.setPhase('error')
   }
 
+  private isMandatory(availableVersion?: string): boolean {
+    return isMandatoryUpdate(
+      this.options.managedPolicy?.(),
+      this.options.currentVersion,
+      availableVersion ?? this.info?.availableVersion,
+    )
+  }
+
+  notifyPolicyChanged(): void {
+    if (this.isMandatory()) this.dismissed = false
+    this.emit()
+  }
+
   getState(): UpdateState {
+    const mandatory = this.isMandatory()
     return {
       phase: this.phase,
       currentVersion: this.options.currentVersion,
       info: this.info,
       progress: this.progress,
       error: this.error,
-      dismissed: this.dismissed,
+      dismissed: mandatory ? false : this.dismissed,
+      mandatory,
     }
   }
 
@@ -483,6 +526,11 @@ export class DesktopUpdater {
     // it is asked through the same gate rather than around it.
     if (!this.options.packaged
       && (!this.allowEnvOverrides || process.env.DSH_DESKTOP_UPDATE_FEED === undefined)) return false
+    const policy = this.options.managedPolicy?.()
+    const minVersion = policy?.minVersion?.trim()
+    if (policy?.force === true && (minVersion === undefined || minVersion === '' || compareVersions(this.options.currentVersion, minVersion) < 0)) {
+      return true
+    }
     const persisted = this.options.loadPersistence()
     const last = persisted.lastCheckedAt
     if (last !== undefined && this.now() - last < AUTO_CHECK_INTERVAL_MS) return false
@@ -555,7 +603,7 @@ export class DesktopUpdater {
   }
 
   dismiss(): void {
-    if (this.info === null) return
+    if (this.info === null || this.isMandatory()) return
     this.dismissed = true
     this.options.savePersistence({
       ...this.options.loadPersistence(),
@@ -854,7 +902,10 @@ export class DesktopUpdater {
       // still works when the release-assets host does not.
       const message = err instanceof Error ? err.message : ''
       if (message.startsWith('下载更新失败')) throw err
-      throw new Error('下载更新失败：' + describeFetchError(err) + '（可前往 GitHub Releases 手动下载）')
+      const fallbackHint = this.options.githubApiUrl === undefined
+        ? '（请检查内网连接或联系 IT 管理员）'
+        : '（可前往 GitHub Releases 手动下载）'
+      throw new Error('下载更新失败：' + describeFetchError(err) + fallbackHint)
     } finally {
       clearTimeout(overallTimer)
       clearTimeout(idleTimer)

@@ -1320,25 +1320,49 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
       ],
     })
   }
+  const autoCheckSelect = select([['', t('跟随组织 / 客户端默认')], ['on', t('开启')], ['off', t('关闭')]], draft.spec.updates?.autoCheck === undefined ? '' : draft.spec.updates.autoCheck ? 'on' : 'off', (value) => {
+    const current = draft.spec
+    current.updates ??= {}
+    if (value === '') delete current.updates.autoCheck; else current.updates.autoCheck = value === 'on'
+    if (Object.keys(current.updates).length === 0) delete current.updates
+    changed()
+  }, t('自动检查更新'))
+  autoCheckSelect.disabled = !writable
+  const forceSelect = select([['', t('跟随组织默认')], ['on', t('开启')], ['off', t('关闭')]], draft.spec.updates?.force === undefined ? '' : draft.spec.updates.force ? 'on' : 'off', (value) => {
+    const current = draft.spec
+    current.updates ??= {}
+    if (value === '') delete current.updates.force; else current.updates.force = value === 'on'
+    if (Object.keys(current.updates).length === 0) delete current.updates
+    changed()
+  }, t('强制升级'))
+  forceSelect.disabled = !writable
   return h('div', {},
     panel({
       title: t('客户端更新与离线策略'),
-      body: h('div', { class: 'field-row' },
-        field(t('客户端更新源'), h('input', { value: draft.spec.updates?.feedUrl ?? '', disabled: !writable, placeholder: t('留空则使用官方发布源'), oninput: (event) => {
-          const current = draft.spec
-          current.updates ??= {}
-          if (event.target.value === '') delete current.updates.feedUrl; else current.updates.feedUrl = event.target.value
-          if (Object.keys(current.updates).length === 0) delete current.updates
-          changed()
-        } }), t('内网更新镜像的 latest.json 地址')),
-        field(t('自动检查更新'), select([['', t('跟随客户端默认')], ['on', t('开启')], ['off', t('关闭')]], draft.spec.updates?.autoCheck === undefined ? '' : draft.spec.updates.autoCheck ? 'on' : 'off', (value) => {
-          const current = draft.spec
-          current.updates ??= {}
-          if (value === '') delete current.updates.autoCheck; else current.updates.autoCheck = value === 'on'
-          if (Object.keys(current.updates).length === 0) delete current.updates
-          changed()
-        }, t('自动检查更新')), t('关闭后客户端不再自动提示更新，由 IT 统一升级')),
-        field(t('离线宽限（天）'), graceInput, t('无法连接服务端时，允许继续使用本地缓存配置的天数'), graceError)),
+      description: t('留空时继承「设备与接入 → 客户端更新」中的组织全局升级策略；仅在需要为特定部门覆盖更新源或灰度强制升级时填写'),
+      actions: [h('a', { class: 'btn small ghost', href: '#/updates' }, t('前往组织更新设置'))],
+      body: [
+        h('div', { class: 'field-row' },
+          field(t('客户端更新源'), h('input', { value: draft.spec.updates?.feedUrl ?? '', disabled: !writable, placeholder: t('留空则继承组织设置'), oninput: (event) => {
+            const current = draft.spec
+            current.updates ??= {}
+            if (event.target.value === '') delete current.updates.feedUrl; else current.updates.feedUrl = event.target.value
+            if (Object.keys(current.updates).length === 0) delete current.updates
+            changed()
+          } }), t('内网更新镜像的 latest.json 地址')),
+          field(t('自动检查更新'), autoCheckSelect, t('关闭后客户端不再自动提示更新，由 IT 统一升级')),
+          field(t('离线宽限（天）'), graceInput, t('无法连接服务端时，允许继续使用本地缓存配置的天数'), graceError)),
+        h('div', { class: 'field-row' },
+          field(t('强制升级'), forceSelect, t('开启后，低于目标版本的客户端必须升级后才能继续使用')),
+          field(t('最低要求版本（可选）'), h('input', { value: draft.spec.updates?.minVersion ?? '', disabled: !writable, placeholder: t('例如：0.11.0（留空跟随组织或更新源）'), oninput: (event) => {
+            const current = draft.spec
+            current.updates ??= {}
+            const cleaned = event.target.value.trim().replace(/^v/i, '')
+            if (cleaned === '') delete current.updates.minVersion; else current.updates.minVersion = cleaned
+            if (Object.keys(current.updates).length === 0) delete current.updates
+            changed()
+          } }), t('配合强制升级使用，仅对低于该版本的设备强制要求更新'))),
+      ],
     }),
     agentRuntimePanel(),
     historyTab(ctx, profile, users),

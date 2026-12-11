@@ -9,8 +9,11 @@
 
 import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { open, readFile, type FileHandle } from 'node:fs/promises'
-import { createInflateRaw, deflateRawSync } from 'node:zlib'
+import { open, readFile, writeFile } from 'node:fs/promises'
+import { promisify } from 'node:util'
+import { crc32 as zlibCrc32, createInflateRaw, deflateRawSync, inflateRaw } from 'node:zlib'
+
+const inflateRawAsync = promisify(inflateRaw)
 
 export const MAX_ZIP_ENTRIES = 50_000
 export const MAX_ZIP_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB
@@ -21,41 +24,23 @@ const ZIP64_EOCD_SIG = 0x06064b50
 const CENTRAL_HEADER_SIG = 0x02014b50
 const LOCAL_HEADER_SIG = 0x04034b50
 const ZIP64_EXTRA_ID = 0x0001
-const STREAM_CHUNK_BYTES = 64 * 1024
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256)
-  for (let i = 0; i < 256; i++) {
-    let c = i
-    for (let j = 0; j < 8; j++) {
-      c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
-    }
-    table[i] = c >>> 0
-  }
-  return table
-})()
+const STREAM_CHUNK_BYTES = 256 * 1024
+const SMALL_ENTRY_FAST_PATH_BYTES = 256 * 1024
 
 export class Crc32Hasher {
-  private crc = 0xffffffff
+  private crc = 0
 
   update(chunk: Buffer): void {
-    let c = this.crc
-    for (let i = 0; i < chunk.length; i++) {
-      const byte = chunk[i] ?? 0
-      c = (CRC32_TABLE[(c ^ byte) & 0xff] ?? 0) ^ (c >>> 8)
-    }
-    this.crc = c
+    this.crc = zlibCrc32(chunk, this.crc)
   }
 
   digest(): number {
-    return (this.crc ^ 0xffffffff) >>> 0
+    return this.crc >>> 0
   }
 }
 
 export function crc32(buffer: Buffer): number {
-  const hasher = new Crc32Hasher()
-  hasher.update(buffer)
-  return hasher.digest()
+  return zlibCrc32(buffer) >>> 0
 }
 
 export interface ZipEntry {
@@ -121,18 +106,20 @@ function parseZip64Extra(extra: Buffer, uncompressed32: number, compressed32: nu
   return { uncompressedSize, compressedSize, localHeaderOffset }
 }
 
-async function readExact(handle: FileHandle, length: number, position: number): Promise<Buffer> {
+type ReadAtFn = (buf: Buffer, offset: number, length: number, position: number) => Promise<{ bytesRead: number }>
+
+async function readExact(readAt: ReadAtFn, length: number, position: number): Promise<Buffer> {
   const buf = Buffer.allocUnsafe(length)
   let filled = 0
   while (filled < length) {
-    const { bytesRead } = await handle.read(buf, filled, length - filled, position + filled)
+    const { bytesRead } = await readAt(buf, filled, length - filled, position + filled)
     if (bytesRead === 0) throw new Error('unexpected EOF while reading ZIP archive')
     filled += bytesRead
   }
   return buf
 }
 
-async function locateCentralDirectory(handle: FileHandle, fileSize: number): Promise<{
+async function locateCentralDirectory(readAt: ReadAtFn, fileSize: number): Promise<{
   entryCount: number
   cdSize: number
   cdOffset: number
@@ -140,7 +127,7 @@ async function locateCentralDirectory(handle: FileHandle, fileSize: number): Pro
   if (fileSize < 22) throw new Error('file is too small to be a ZIP archive')
   const maxTail = Math.min(fileSize, 65_535 + 22)
   const tailOffset = fileSize - maxTail
-  const tail = await readExact(handle, maxTail, tailOffset)
+  const tail = await readExact(readAt, maxTail, tailOffset)
 
   let eocdLocalPos = -1
   for (let i = tail.length - 22; i >= 0; i--) {
@@ -166,7 +153,7 @@ async function locateCentralDirectory(handle: FileHandle, fileSize: number): Pro
 
   const eocdAbsPos = tailOffset + eocdLocalPos
   if (eocdAbsPos >= 20) {
-    const locatorBuf = await readExact(handle, 20, eocdAbsPos - 20)
+    const locatorBuf = await readExact(readAt, 20, eocdAbsPos - 20)
     if (locatorBuf.readUInt32LE(0) === ZIP64_EOCD_LOCATOR_SIG) {
       const locatorDisk = locatorBuf.readUInt32LE(4)
       const totalDisks = locatorBuf.readUInt32LE(16)
@@ -175,7 +162,7 @@ async function locateCentralDirectory(handle: FileHandle, fileSize: number): Pro
       }
       const zip64Offset = readUInt64LE(locatorBuf, 8)
       if (zip64Offset + 56 > fileSize) throw new Error('corrupt ZIP64 EOCD offset')
-      const zip64Eocd = await readExact(handle, 56, zip64Offset)
+      const zip64Eocd = await readExact(readAt, 56, zip64Offset)
       if (zip64Eocd.readUInt32LE(0) !== ZIP64_EOCD_SIG) throw new Error('invalid ZIP64 EOCD signature')
       if (zip64Eocd.readUInt32LE(16) !== 0 || zip64Eocd.readUInt32LE(20) !== 0) {
         throw new Error('multi-disk ZIP64 EOCD is not supported')
@@ -195,11 +182,11 @@ async function locateCentralDirectory(handle: FileHandle, fileSize: number): Pro
   return { entryCount, cdSize, cdOffset }
 }
 
-async function resolveDataOffset(handle: FileHandle, entry: ZipEntry, fileSize: number): Promise<number> {
+async function resolveDataOffset(readAt: ReadAtFn, entry: ZipEntry, fileSize: number): Promise<number> {
   if (entry.localHeaderOffset + 30 > fileSize) {
     throw new Error(`local header out of bounds for ${entry.name}`)
   }
-  const header = await readExact(handle, 30, entry.localHeaderOffset)
+  const header = await readExact(readAt, 30, entry.localHeaderOffset)
   if (header.readUInt32LE(0) !== LOCAL_HEADER_SIG) {
     throw new Error(`invalid local file header signature for ${entry.name}`)
   }
@@ -219,13 +206,26 @@ async function resolveDataOffset(handle: FileHandle, entry: ZipEntry, fileSize: 
 export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
   const handle = await open(zipPath, 'r')
   try {
+    let closed = false
+    const ensureOpen = (): void => {
+      if (closed) throw new Error('ZIP archive is already closed')
+    }
+    let readChain: Promise<void> = Promise.resolve()
+    const serializedRead: ReadAtFn = (buf, offset, length, position) => {
+      const next = readChain.then(() => {
+        ensureOpen()
+        return handle.read(buf, offset, length, position)
+      })
+      readChain = next.then(() => undefined, () => undefined)
+      return next
+    }
     const stat = await handle.stat()
     const fileSize = stat.size
-    const { entryCount, cdSize, cdOffset } = await locateCentralDirectory(handle, fileSize)
+    const { entryCount, cdSize, cdOffset } = await locateCentralDirectory(serializedRead, fileSize)
     if (cdSize > 128 * 1024 * 1024) {
       throw new Error('ZIP Central Directory exceeds maximum allowed metadata size')
     }
-    const cdBuf = await readExact(handle, cdSize, cdOffset)
+    const cdBuf = await readExact(serializedRead, cdSize, cdOffset)
     const entries: ZipEntry[] = []
     const seenNames = new Set<string>()
     let totalUncompressed = 0
@@ -300,24 +300,19 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
       })
     }
 
-    let closed = false
-    const ensureOpen = (): void => {
-      if (closed) throw new Error('ZIP archive is already closed')
-    }
-
     async function hashArchive(): Promise<string> {
       ensureOpen()
       const hash = createHash('sha256')
+      const chunkBuf = Buffer.allocUnsafe(Math.min(512 * 1024, Math.max(1, fileSize)))
       let posOffset = 0
       let remaining = fileSize
       while (remaining > 0) {
-        const toRead = Math.min(STREAM_CHUNK_BYTES, remaining)
-        const chunkBuf = Buffer.allocUnsafe(toRead)
-        const { bytesRead } = await handle.read(chunkBuf, 0, toRead, posOffset)
+        const toRead = Math.min(chunkBuf.length, remaining)
+        const { bytesRead } = await serializedRead(chunkBuf, 0, toRead, posOffset)
         if (bytesRead === 0) throw new Error('unexpected EOF while hashing ZIP archive')
         posOffset += bytesRead
         remaining -= bytesRead
-        hash.update(bytesRead === toRead ? chunkBuf : chunkBuf.subarray(0, bytesRead))
+        hash.update(bytesRead === chunkBuf.length ? chunkBuf : chunkBuf.subarray(0, bytesRead))
       }
       return hash.digest('hex')
     }
@@ -326,13 +321,13 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
       entry: ZipEntry,
       onCompressedChunk: (chunk: Buffer) => Promise<void> | void,
     ): Promise<void> {
-      const dataOffset = await resolveDataOffset(handle, entry, fileSize)
+      const dataOffset = await resolveDataOffset(serializedRead, entry, fileSize)
       let remaining = entry.compressedSize
       let posOffset = dataOffset
       while (remaining > 0) {
         const toRead = Math.min(STREAM_CHUNK_BYTES, remaining)
         const chunkBuf = Buffer.allocUnsafe(toRead)
-        const { bytesRead } = await handle.read(chunkBuf, 0, toRead, posOffset)
+        const { bytesRead } = await serializedRead(chunkBuf, 0, toRead, posOffset)
         if (bytesRead === 0) throw new Error(`unexpected EOF reading ${entry.name}`)
         posOffset += bytesRead
         remaining -= bytesRead
@@ -428,6 +423,45 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
       ensureOpen()
       if (entry.uncompressedSize > maxBytes) {
         throw new Error(`ZIP entry ${entry.name} exceeds limit of ${String(maxBytes)} bytes`)
+      }
+      if (entry.uncompressedSize <= SMALL_ENTRY_FAST_PATH_BYTES && entry.compressedSize <= SMALL_ENTRY_FAST_PATH_BYTES) {
+        const dataOffset = await resolveDataOffset(serializedRead, entry, fileSize)
+        let compBuf: Buffer
+        if (entry.compressedSize === 0) {
+          compBuf = Buffer.alloc(0)
+        } else {
+          compBuf = Buffer.allocUnsafe(entry.compressedSize)
+          let offset = 0
+          while (offset < entry.compressedSize) {
+            const { bytesRead } = await serializedRead(compBuf, offset, entry.compressedSize - offset, dataOffset + offset)
+            if (bytesRead === 0) throw new Error(`unexpected EOF reading ${entry.name}`)
+            offset += bytesRead
+          }
+        }
+        let raw: Buffer
+        if (entry.compressionMethod === 0) {
+          raw = compBuf
+        } else {
+          try {
+            // node:zlib requires maxOutputLength >= 1; zero-byte Deflate entries are still checked against entry.uncompressedSize below.
+            raw = await inflateRawAsync(compBuf, { maxOutputLength: Math.max(1, Math.min(maxBytes, entry.uncompressedSize)) })
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException | undefined)?.code
+            if (code === 'ERR_BUFFER_TOO_LARGE') {
+              throw new Error(`ZIP entry ${entry.name} exceeded declared or max size`)
+            }
+            throw err
+          }
+        }
+        if (raw.length > maxBytes || raw.length > entry.uncompressedSize) {
+          throw new Error(`ZIP entry ${entry.name} exceeded declared or max size`)
+        }
+        if (raw.length !== entry.uncompressedSize || (zlibCrc32(raw) >>> 0) !== entry.crc32) {
+          throw new Error(`ZIP CRC or size mismatch for ${entry.name}`)
+        }
+        const sha256 = createHash('sha256').update(raw).digest('hex')
+        await writeFile(destPath, raw, { mode: entry.executable ? 0o755 : 0o644 })
+        return { size: raw.length, sha256 }
       }
       const out = createWriteStream(destPath, { flags: 'w', mode: entry.executable ? 0o755 : 0o644 })
       let streamError: Error | undefined
@@ -598,6 +632,7 @@ export async function openZipArchive(zipPath: string): Promise<ZipArchive> {
       close: async () => {
         if (closed) return
         closed = true
+        await readChain.catch(() => undefined)
         await handle.close()
       },
     }

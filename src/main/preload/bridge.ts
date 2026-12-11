@@ -1,7 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { AgentRuntimeDiagnosticsView } from '../agent-runtime-copy.ts'
 import { installMacNotificationFallback } from '../mac-notification-fallback.ts'
 import { installWindowsNotificationActivation } from '../windows-notification-activation.ts'
 import { setWorkbenchPluginMounted } from './settings-observer.ts'
+
+export type { AgentRuntimeDiagnosticsView }
 
 export interface EnterpriseBranding {
   appName?: string
@@ -84,6 +87,7 @@ export interface ConnectionStatus {
   bundledMarketEnabled?: boolean
   marketRestartAvailable?: boolean
   bundledMarketInstallation?: MarketInstallation
+  agentRuntime?: AgentRuntimeDiagnosticsView
   /** Organisation management; `personal` when the client is not managed. */
   enterprise?: {
     mode: 'personal' | 'file' | 'server' | 'invalid'
@@ -94,7 +98,7 @@ export interface ConnectionStatus {
     signed?: boolean
     lastCheckedAt?: number
     managedFile?: string
-    updates?: { feedManaged: boolean; autoCheck?: boolean }
+    updates?: { feedManaged: boolean; autoCheck?: boolean; force?: boolean; minVersion?: string }
     /** Personal mode on an enrolled machine: the organisation to return to. */
     available?: string
     /** The organisation lets this person switch to personal mode. */
@@ -200,6 +204,7 @@ export interface UpdateState {
   progress: { total: number; downloaded: number; percent: number } | null
   error: string | null
   dismissed: boolean
+  mandatory?: boolean
 }
 
 type CheckUpdateResult = { hasUpdate: false } | { hasUpdate: true; info: UpdateInfo }
@@ -217,9 +222,26 @@ export const update = {
   },
 }
 
+export const agentRuntime = {
+  setSource: (source: 'auto' | 'bundled'): Promise<{ saved: boolean; needsInstall?: boolean; error?: string }> =>
+    ipcRenderer.invoke('desktop:agent-runtime:source', source) as Promise<{ saved: boolean; needsInstall?: boolean; error?: string }>,
+  importZip: (): Promise<{ ok: boolean; version?: string; activated?: boolean; error?: string; cancelled?: boolean }> =>
+    ipcRenderer.invoke('desktop:agent-runtime:import') as Promise<{ ok: boolean; version?: string; activated?: boolean; error?: string; cancelled?: boolean }>,
+  installBuiltin: (): Promise<{ ok: boolean; version?: string; error?: string }> =>
+    ipcRenderer.invoke('desktop:agent-runtime:install') as Promise<{ ok: boolean; version?: string; error?: string }>,
+  recheck: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('desktop:agent-runtime:recheck') as Promise<{ ok: boolean; error?: string }>,
+  repair: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('desktop:agent-runtime:repair') as Promise<{ ok: boolean; error?: string }>,
+  remove: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('desktop:agent-runtime:remove') as Promise<{ ok: boolean; error?: string }>,
+  copyInfo: (): Promise<{ ok: boolean; text?: string; error?: string }> =>
+    ipcRenderer.invoke('desktop:agent-runtime:copy') as Promise<{ ok: boolean; text?: string; error?: string }>,
+}
+
 export interface WorkbenchNavigatePayload {
   target: 'workbench' | 'settings'
-  tab?: 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'enterprise' | 'updates'
+  tab?: 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'runtime' | 'enterprise' | 'updates'
 }
 
 export const workbench = {
@@ -281,6 +303,7 @@ contextBridge.exposeInMainWorld('desktop', {
     node: process.versions.node,
   },
   connection,
+  agentRuntime,
   update,
   workbench,
   local,

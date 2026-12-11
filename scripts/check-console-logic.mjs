@@ -13,7 +13,9 @@ const { parseMcpJson } = await import('../apps/console/mcp-json.js')
 const { loc } = await import('../apps/console/localized.js')
 const { buildOrgTree } = await import('../apps/console/org-tree.js')
 const { sameDirtyScope } = await import('../apps/console/hash-scope.js')
-const { diffLines, safeHttpUrl } = await import('../apps/console/ui.js')
+const { diffLines, safeHttpUrl, timestamp } = await import('../apps/console/ui.js')
+const { missingFleetPlatforms, parseInstallerFilename } = await import('../apps/console/page-updates.js')
+const { MCP_USAGE_STATUS_FILTERS, MODEL_USAGE_STATUS_FILTERS, usageQuery, usageStatusMeta } = await import('../apps/console/page-usage.js')
 const {
   addReasoningLevel, CATALOG_MODEL_ID, guessModelSpec, INPUT_MODALITIES, removeReasoningLevel, renameReasoningLevel, REASONING_LEVELS, setReasoningWire,
 } = await import('../apps/console/presets.js')
@@ -303,5 +305,72 @@ for (const key of [
   assert.ok(Object.hasOwn(EN, key), 'missing EN translation for console Agent runtime key: ' + key)
 }
 console.log('✓ console Agent runtime configuration copy has complete EN translations')
+
+// Requirement 2: Request detail timestamp formatting (YYYY-MM-DD HH:mm:ss, h23 midnight, time zone aware).
+assert.equal(timestamp(Date.parse('2026-12-11T00:05:09Z'), 'UTC'), '2026-12-11 00:05:09')
+assert.equal(timestamp(Date.parse('2026-12-11T00:05:09Z'), 'Asia/Shanghai'), '2026-12-11 08:05:09')
+assert.equal(timestamp(Date.parse('2026-12-11T16:00:00Z'), 'Asia/Shanghai'), '2026-12-12 00:00:00', 'midnight formats as 00:00:00 not 24:00:00')
+assert.equal(timestamp(0, 'Asia/Shanghai'), '—')
+assert.equal(timestamp(null, 'Asia/Shanghai'), '—')
+assert.match(timestamp(Date.parse('2026-12-11T00:05:09Z'), 'Invalid/Zone'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+console.log('✓ request detail timestamp formatter renders exact YYYY-MM-DD HH:mm:ss in server time zone')
+
+// Requirement 1: Client installer filename detection & fleet coverage check.
+assert.deepEqual(parseInstallerFilename('dsh-desktop-pro-0.11.0-win-x64.exe'), { version: '0.11.0', platform: 'win-x64' })
+assert.deepEqual(parseInstallerFilename('dsh-desktop-pro-0.11.0-mac-arm64.dmg'), { version: '0.11.0', platform: 'mac-arm64' })
+assert.deepEqual(parseInstallerFilename('dsh-desktop-pro-0.11.0-mac-x64.dmg'), { version: '0.11.0', platform: 'mac-x64' })
+assert.deepEqual(parseInstallerFilename('dsh-desktop-pro-0.11.0-linux-amd64.deb'), { version: '0.11.0', platform: 'linux-deb-x64' })
+assert.deepEqual(parseInstallerFilename('dsh-desktop-pro-0.11.0-linux-x86_64.AppImage'), { version: '0.11.0', platform: 'linux-x64' })
+assert.deepEqual(parseInstallerFilename('custom-company-build.exe'), { version: '', platform: 'win-x64' })
+assert.equal(parseInstallerFilename('notes.txt'), undefined)
+
+const fleetBuckets = [
+  { os: 'win32', arch: 'x64', count: 10 },
+  { os: 'darwin', arch: 'arm64', count: 4 },
+  { os: 'linux', arch: 'x64', count: 2 },
+]
+assert.equal(missingFleetPlatforms(fleetBuckets, [{ platform: 'win-x64', filePresent: true }]).length, 2)
+assert.equal(missingFleetPlatforms(fleetBuckets, [
+  { platform: 'win-x64', filePresent: true },
+  { platform: 'mac-arm64', filePresent: true },
+  { platform: 'linux-deb-x64', filePresent: true },
+]).length, 0)
+assert.equal(missingFleetPlatforms(fleetBuckets, [
+  { platform: 'win-x64', filePresent: true },
+  { platform: 'mac-arm64', filePresent: false },
+  { platform: 'linux-x64', filePresent: true },
+]).length, 1, 'missing disk file counts as uncovered')
+
+for (const key of [
+  '客户端更新',
+  '客户端升级策略',
+  '跟随服务端托管（推荐 · 企业内网）',
+  '自定义内网更新源',
+  '锁定版本（禁止客户端升级）',
+  '官方 GitHub 更新源',
+  '强制升级',
+  '最低要求版本（可选）',
+  '服务端托管客户端版本',
+  '设为当前发布版本',
+  '取消发布',
+  '在用设备版本分布',
+  '更新了客户端升级策略',
+  '发布了客户端版本',
+]) {
+  assert.ok(Object.hasOwn(EN, key), 'missing EN translation for client updates key: ' + key)
+}
+console.log('✓ client update installer detection, fleet coverage and EN translations verified')
+
+// Usage detail filters expose success as a first-class outcome and carry validated status filters into summary/detail/export queries.
+assert.deepEqual(MODEL_USAGE_STATUS_FILTERS.map(([value]) => value), ['', 'ok', 'error', 'refused', 'fallback'])
+assert.deepEqual(MCP_USAGE_STATUS_FILTERS.map(([value]) => value), ['', 'ok', 'error', 'refused'])
+assert.deepEqual(usageStatusMeta('ok'), { label: '成功', tone: 'ok' })
+assert.deepEqual(usageStatusMeta('error'), { label: '失败', tone: 'bad' })
+assert.deepEqual(usageStatusMeta('refused'), { label: '被拦截', tone: 'warn' })
+const usageCtx = { me: { today: '2026-01-31' }, query: new URLSearchParams('range=7&user=u_1&status=ok') }
+assert.equal(usageQuery(usageCtx).params.get('status'), 'ok')
+assert.equal(usageQuery({ ...usageCtx, query: new URLSearchParams('status=fallback') }).params.get('status'), 'fallback')
+assert.equal(usageQuery({ ...usageCtx, query: new URLSearchParams('status=not-a-status') }).params.get('status'), null)
+console.log('✓ usage detail status filters include success and are validated before server queries')
 
 console.log('console-logic: PASS')

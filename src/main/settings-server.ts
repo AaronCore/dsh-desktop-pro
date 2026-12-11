@@ -39,7 +39,9 @@ export interface SettingsServerOptions {
   requestDshDataModeSave: (value: unknown) => SaveResult
   switchConnectionMode: () => Promise<{ switched: boolean; error?: string }>
   setAgentPythonSource?: (value: unknown) => SaveResult | Promise<SaveResult>
-  importAgentRuntimeZip?: () => Promise<{ ok: boolean; version?: string; error?: string; cancelled?: boolean }>
+  importAgentRuntimeZip?: () => Promise<{ ok: boolean; version?: string; activated?: boolean; error?: string; cancelled?: boolean }>
+  installAgentRuntimeBuiltin?: () => Promise<{ ok: boolean; version?: string; error?: string }>
+  recheckAgentRuntime?: () => { ok: boolean; error?: string } | Promise<{ ok: boolean; error?: string }>
   repairAgentRuntime?: () => Promise<{ ok: boolean; error?: string }>
   removeAgentRuntime?: () => Promise<{ ok: boolean; error?: string }>
   copyAgentRuntimeInfo?: () => { ok: boolean; text?: string; error?: string }
@@ -276,6 +278,28 @@ export function createSettingsServer(options: SettingsServerOptions) {
         }
         void options.importAgentRuntimeZip().then(
           result => { writeJson(res, result.ok || result.cancelled === true ? 200 : 400, result) },
+          (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
+        )
+        return
+      }
+      if (pathname === '/desktop/agent-runtime/install' && req.method === 'POST') {
+        if (options.installAgentRuntimeBuiltin === undefined) {
+          writeJson(res, 501, { ok: false, error: 'agent runtime not configured' })
+          return
+        }
+        void options.installAgentRuntimeBuiltin().then(
+          result => { writeJson(res, result.ok ? 200 : 400, result) },
+          (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
+        )
+        return
+      }
+      if (pathname === '/desktop/agent-runtime/recheck' && req.method === 'POST') {
+        if (options.recheckAgentRuntime === undefined) {
+          writeJson(res, 501, { ok: false, error: 'agent runtime not configured' })
+          return
+        }
+        void Promise.resolve(options.recheckAgentRuntime()).then(
+          result => { writeJson(res, result.ok ? 200 : 400, result) },
           (error: unknown) => { writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) }) },
         )
         return

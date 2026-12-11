@@ -53,9 +53,13 @@ const config = loadConfig({
   DSH_TENANT_ID: 'acme', DSH_TENANT_NAME: 'Acme', DSH_DEV_LOGIN: '1', DSH_BOOTSTRAP_TOKEN: 'bootstrap-secret',
   DSH_GATEWAY: 'litellm', LITELLM_URL: 'http://127.0.0.1:' + String(gateway.address().port), LITELLM_MASTER_KEY: 'sk-master',
   DSH_ACCESS_TOKEN_SECONDS: '1',
+  DSH_CLIENT_RELEASES_DIR: join(work, 'client-releases'),
+  DSH_RUNTIME_PACKS_DIR: join(work, 'runtime-packs'),
 })
 // DSH_CHECK_DATABASE_URL=postgres://… runs the same flow against PostgreSQL (an empty database).
 const app = await createApp({ config, db: await openDb(process.env.DSH_CHECK_DATABASE_URL ?? 'sqlite:' + join(work, 'server.sqlite')) })
+assert.ok(app.server.keepAliveTimeout >= 60_000, 'keepAliveTimeout is raised above Node 5s default for proxy/Docker reuse')
+assert.ok(app.server.headersTimeout > app.server.keepAliveTimeout, 'headersTimeout exceeds keepAliveTimeout')
 const base = await app.listen()
 // The port is known only now; the enrollment file names the public URL.
 config.publicUrl = base
@@ -908,6 +912,212 @@ try {
   assert.equal(existsSync(join(retiredHome, 'enterprise', 'retired-notice.json')), false, 're-sign-in clears retired notice')
   afterRestart.stop()
   console.log('✓ disabled employee keeps retired explanation across restart and clears it on re-sign-in (FIX-016)')
+
+  // Server-hosted client releases & mandatory upgrade policy (Requirement 1).
+  const emptyFeed = await (await fetch(base + '/v1/client-updates/latest.json')).json()
+  assert.deepEqual(emptyFeed, { version: '0.0.0', platforms: {} }, 'unpublished hosted feed returns silent 0.0.0 so clients stay put')
+  const disabledFeed = await (await fetch(base + '/v1/client-updates/disabled.json')).json()
+  assert.deepEqual(disabledFeed, { version: '0.0.0', platforms: {} })
+
+  // Auditor cannot modify client update policy or upload releases.
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'hosted' }, auditorCookie)).status, 403)
+  assert.equal((await admin('GET', '/admin/api/client-updates', undefined, auditorCookie)).status, 200)
+
+  // Reject mismatched installer extension.
+  const badExtRes = await fetch(base + '/admin/api/client-updates/releases/0.11.0/assets?platform=win-x64&filename=bad.dmg', {
+    method: 'POST', headers: { cookie: adaCookie, 'content-type': 'application/octet-stream' }, body: Buffer.from('not-exe'),
+  })
+  assert.equal(badExtRes.status, 400)
+  assert.equal((await badExtRes.json()).error, 'invalid_client_installer')
+
+  // Upload draft installer without putting notes in the query string, then save a large (>16 KiB) changelog via JSON body.
+  const winBytes11 = Buffer.from('MZ-fake-win-installer-0.11.0')
+  const up11Res = await fetch(base + '/admin/api/client-updates/releases/0.11.0/assets?platform=win-x64&filename=dsh-desktop-pro-0.11.0-win-x64.exe', {
+    method: 'POST', headers: { cookie: adaCookie, 'content-type': 'application/octet-stream' }, body: winBytes11,
+  })
+  assert.equal(up11Res.status, 200)
+  const up11 = await up11Res.json()
+  assert.equal(up11.version, '0.11.0')
+  assert.equal(up11.platform, 'win-x64')
+  assert.equal(up11.sizeBytes, winBytes11.length)
+  const longNotes = '### v0.11.0\n' + '- Enterprise sync entry\n'.repeat(1000)
+  assert.ok(Buffer.byteLength(longNotes, 'utf8') > 20_000, 'fixture changelog exceeds Node 16 KiB HTTP header limit')
+  const notesRes = await admin('POST', '/admin/api/client-updates/releases', { version: '0.11.0', notes: longNotes }, adaCookie)
+  assert.equal(notesRes.status, 200)
+  assert.deepEqual(await (await fetch(base + '/v1/client-updates/latest.json')).json(), { version: '0.0.0', platforms: {} }, 'draft release is not exposed in latest.json until published')
+
+  // Publish 0.11.0 and verify latest.json + content-addressed download + ETag/304/HEAD.
+  const pub11 = await admin('POST', '/admin/api/client-updates/releases/0.11.0/publish', undefined, adaCookie)
+  assert.equal(pub11.status, 200)
+  assert.equal(pub11.body.status, 'published')
+  const liveFeed11 = await (await fetch(base + '/v1/client-updates/latest.json')).json()
+  assert.equal(liveFeed11.version, '0.11.0')
+  assert.equal(liveFeed11.notes, longNotes, 'large Markdown changelog saved via JSON body is served intact in latest.json')
+  assert.equal(liveFeed11.platforms['win-x64'].sha256, up11.sha256)
+  assert.equal(liveFeed11.platforms['win-x64'].url, up11.downloadUrl)
+  const dl11 = await fetch(up11.downloadUrl)
+  assert.equal(dl11.status, 200)
+  assert.deepEqual(Buffer.from(await dl11.arrayBuffer()), winBytes11)
+  const dl304 = await fetch(up11.downloadUrl, { headers: { 'if-none-match': '"' + up11.sha256 + '"' } })
+  assert.equal(dl304.status, 304)
+  const dlHead = await fetch(up11.downloadUrl, { method: 'HEAD' })
+  assert.equal(dlHead.status, 200)
+  assert.equal(dlHead.headers.get('content-length'), String(winBytes11.length))
+  // Published release cannot be deleted directly.
+  const delPub = await admin('DELETE', '/admin/api/client-updates/releases/0.11.0', undefined, adaCookie)
+  assert.deepEqual([delPub.status, delPub.body.error], [409, 'client_release_is_published'])
+
+  // Reject invalid JSON top-level types, URL fragments, and >2048-char feed URLs before persisting.
+  for (const rawBody of ['null', '[]']) {
+    const badPolicyJson = await fetch(base + '/admin/api/client-updates/policy', {
+      method: 'PATCH', headers: { cookie: adaCookie, 'content-type': 'application/json' }, body: rawBody,
+    })
+    assert.equal(badPolicyJson.status, 400, 'policy PATCH rejects non-object JSON ' + rawBody)
+    const badReleaseJson = await fetch(base + '/admin/api/client-updates/releases', {
+      method: 'POST', headers: { cookie: adaCookie, 'content-type': 'application/json' }, body: rawBody,
+    })
+    assert.equal(badReleaseJson.status, 400, 'release POST rejects non-object JSON ' + rawBody)
+  }
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'custom', feedUrl: 'https://intranet.example/latest.json#frag' }, adaCookie)).status, 400)
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'custom', feedUrl: 'https://intranet.example/' + 'a'.repeat(2040) }, adaCookie)).status, 400)
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'custom', feedUrl: null }, adaCookie)).status, 400)
+  const customPolicyRes = await admin('PATCH', '/admin/api/client-updates/policy', {
+    mode: 'custom', feedUrl: 'https://mirror.acme.example/dsh/latest.json', force: true, minVersion: '0.11.0',
+  }, adaCookie)
+  assert.equal(customPolicyRes.status, 200)
+  assert.deepEqual((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates, {
+    feedUrl: 'https://mirror.acme.example/dsh/latest.json',
+    autoCheck: true,
+    force: true,
+    minVersion: '0.11.0',
+  })
+
+  // Enable server-hosted + mandatory upgrade policy; verify protocol-7 vs protocol-6 capability gating over both compose and HTTP /v1/desired-state.
+  const policyRes = await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'hosted', force: true, minVersion: null }, adaCookie)
+  assert.equal(policyRes.status, 200)
+  assert.equal(policyRes.body.policy.mode, 'hosted')
+  assert.equal(policyRes.body.policy.force, true)
+  const proto7State = await app.composer.compose(joUser, undefined, { mcp: true, branding: true, modelCapabilities: true, agentRuntime: true, forceUpdates: true })
+  assert.deepEqual(proto7State.updates, {
+    feedUrl: base + '/v1/client-updates/latest.json',
+    autoCheck: true,
+    force: true,
+    minVersion: '0.11.0',
+  })
+  const proto6State = await app.composer.compose(joUser, undefined, { mcp: true, branding: true, modelCapabilities: true, agentRuntime: true, forceUpdates: false })
+  assert.deepEqual(proto6State.updates, {
+    feedUrl: base + '/v1/client-updates/latest.json',
+    autoCheck: true,
+  }, 'protocol-6 clients still get the hosted feedUrl without unknown force/minVersion keys')
+
+  // Verify HTTP x-dsh-protocol gating on /v1/desired-state (protocol 6 omits force/minVersion; protocol 7 includes them).
+  const protoSession = client('jo@acme.example', enrollment.value, 'jo-proto-gate')
+  await protoSession.signIn()
+  const protoSessionFile = JSON.parse(readFileSync(join(work, 'jo-proto-gate', 'session.json'), 'utf8'))
+  const protoTokRes = await fetch(base + API.token, {
+    method: 'POST',
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: protoSessionFile.sealed, client_id: 'dsh-desktop-pro' }),
+  })
+  assert.equal(protoTokRes.status, 200)
+  const { access_token: protoAccess } = await protoTokRes.json()
+  const { createDeviceProof } = await import('@dsh-desktop-pro/protocol')
+  const { createPrivateKey } = await import('node:crypto')
+  const protoDeviceFile = JSON.parse(readFileSync(join(work, 'jo-proto-gate', 'device.json'), 'utf8'))
+  const protoKey = createPrivateKey(protoDeviceFile.privateKey)
+  const fetchDesiredWithProto = async (protoHeader) => {
+    const proof = createDeviceProof(protoKey, 'GET', API.desiredState, Date.now(), '')
+    const res = await fetch(base + API.desiredState, {
+      headers: {
+        authorization: 'Bearer ' + protoAccess,
+        'x-dsh-device-id': protoSession.deviceId(),
+        'x-dsh-device-proof': proof,
+        'x-dsh-protocol': String(protoHeader),
+      },
+    })
+    assert.equal(res.status, 200)
+    const verifiedDoc = verifyDocument(await res.json(), enrollment.value.keys)
+    assert.equal(verifiedDoc.ok, true)
+    return verifiedDoc.value
+  }
+  const httpProto6 = await fetchDesiredWithProto(6)
+  assert.equal(httpProto6.updates?.feedUrl, base + '/v1/client-updates/latest.json')
+  assert.equal(httpProto6.updates?.force, undefined, 'HTTP x-dsh-protocol: 6 omits force')
+  const httpProto7 = await fetchDesiredWithProto(7)
+  assert.equal(httpProto7.updates?.force, true, 'HTTP x-dsh-protocol: 7 delivers force')
+  assert.equal(httpProto7.updates?.minVersion, '0.11.0')
+
+  // Upload a second platform asset to published 0.11.0, delete one platform cleanly, then verify deleting the last remaining published asset is refused (409).
+  const macBytes11 = Buffer.from('DMG-fake-mac-installer-0.11.0')
+  const up11MacRes = await fetch(base + '/admin/api/client-updates/releases/0.11.0/assets?platform=mac-arm64&filename=dsh-desktop-pro-0.11.0-mac-arm64.dmg', {
+    method: 'POST', headers: { cookie: adaCookie, 'content-type': 'application/octet-stream' }, body: macBytes11,
+  })
+  assert.equal(up11MacRes.status, 200)
+  const delMac11 = await admin('DELETE', '/admin/api/client-updates/releases/0.11.0/assets/mac-arm64', undefined, adaCookie)
+  assert.equal(delMac11.status, 200)
+  const delLastPublishedAsset = await admin('DELETE', '/admin/api/client-updates/releases/0.11.0/assets/win-x64', undefined, adaCookie)
+  assert.deepEqual([delLastPublishedAsset.status, delLastPublishedAsset.body.error], [409, 'client_release_published_empty'])
+
+  // Continuous iteration: upload & publish 0.12.0 automatically archives 0.11.0 and advances minVersion.
+  const winBytes12 = Buffer.from('MZ-fake-win-installer-0.12.0')
+  const up12Res = await fetch(base + '/admin/api/client-updates/releases/0.12.0/assets?platform=win-x64&filename=dsh-desktop-pro-0.12.0-win-x64.exe', {
+    method: 'POST', headers: { cookie: adaCookie, 'content-type': 'application/octet-stream' }, body: winBytes12,
+  })
+  assert.equal(up12Res.status, 200)
+  assert.equal((await admin('POST', '/admin/api/client-updates/releases/0.12.0/publish', undefined, adaCookie)).status, 200)
+  const proto7State12 = await app.composer.compose(joUser, undefined, { forceUpdates: true })
+  assert.equal(proto7State12.updates?.minVersion, '0.12.0', 'minVersion follows the newly published release')
+  // Rollback back to 0.11.0, then test unpublish with explicit force+minVersion: hosted mode must drop force/minVersion when unpublished.
+  assert.equal((await admin('POST', '/admin/api/client-updates/releases/0.11.0/publish', undefined, adaCookie)).status, 200)
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'hosted', force: true, minVersion: '0.11.0' }, adaCookie)).status, 200)
+  assert.equal((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates?.minVersion, '0.11.0')
+  assert.equal((await admin('POST', '/admin/api/client-updates/unpublish', undefined, adaCookie)).status, 200)
+  assert.deepEqual((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates, {
+    feedUrl: base + '/v1/client-updates/latest.json',
+    autoCheck: true,
+  }, 'unpublishing in hosted mode suppresses force/minVersion even when policy has explicit minVersion')
+  // Re-publish 0.11.0, remove its disk file to simulate missing storage: publishedVersion and compose must treat it as unpublished.
+  assert.equal((await admin('POST', '/admin/api/client-updates/releases/0.11.0/publish', undefined, adaCookie)).status, 200)
+  assert.equal((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates?.force, true)
+  const missingFile = join(work, 'client-releases', app.store.tenantId, up11.sha256 + '.bin')
+  rmSync(missingFile, { force: true })
+  assert.equal(await app.clientReleases.publishedVersion(), undefined, 'publishedVersion returns undefined when disk assets are gone')
+  await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'hosted', force: true, minVersion: '0.11.0' }, adaCookie)
+  assert.equal((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates?.force, undefined, 'hosted compose omits force when published assets are missing on disk')
+  // Disabled mode locks clients to empty server feed.
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'disabled' }, adaCookie)).status, 200)
+  assert.deepEqual((await app.composer.compose(joUser, undefined, { forceUpdates: true })).updates, {
+    feedUrl: base + '/v1/client-updates/disabled.json',
+    autoCheck: false,
+  })
+  // Unpublish and delete releases cleanly.
+  assert.equal((await admin('POST', '/admin/api/client-updates/unpublish', undefined, adaCookie)).status, 200)
+  assert.equal((await admin('DELETE', '/admin/api/client-updates/releases/0.11.0', undefined, adaCookie)).status, 200)
+  assert.equal((await admin('DELETE', '/admin/api/client-updates/releases/0.12.0', undefined, adaCookie)).status, 200)
+  assert.equal((await fetch(up11.downloadUrl)).status, 404)
+  assert.equal((await admin('PATCH', '/admin/api/client-updates/policy', { mode: 'official', force: false, autoCheck: null, minVersion: null }, adaCookie)).status, 200)
+
+  // Verify client-update audit events are persisted and chained validly.
+  const recentAudit = (await admin('GET', '/admin/api/audit?limit=1000', undefined, adaCookie)).body
+  const recentActions = new Set(recentAudit.map(e => e.action))
+  for (const expectedAction of [
+    'client-update.policy.updated',
+    'client-release.saved',
+    'client-release.asset.uploaded',
+    'client-release.published',
+    'client-release.asset.deleted',
+    'client-release.unpublished',
+    'client-release.deleted',
+  ]) {
+    assert.ok(recentActions.has(expectedAction), 'audited client-update action: ' + expectedAction)
+  }
+  const { createHash } = await import('node:crypto')
+  const tailEvents = await app.store.db.all('SELECT seq, at, actor_type, actor_id, source, action, target, detail, prev_hash, hash FROM audit_events WHERE tenant_id = $1 ORDER BY seq ASC', [app.store.tenantId])
+  const lastTen = tailEvents.slice(-10)
+  for (let i = 1; i < lastTen.length; i++) {
+    assert.equal(lastTen[i].prev_hash, lastTen[i - 1].hash, 'client-update audit events maintain continuous prev_hash chain')
+  }
+  assert.ok(createHash('sha256').update(lastTen[lastTen.length - 1].hash).digest('hex').length === 64)
+  console.log('✓ server-hosted client releases, URL/JSON validation, custom mode, single-asset delete, HTTP protocol gating, and audit chain verified')
 } finally {
   await app.close()
   gateway.close()

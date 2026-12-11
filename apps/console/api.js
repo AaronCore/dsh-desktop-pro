@@ -66,6 +66,19 @@ const KNOWN_ERRORS = {
   invalid_runtime_pack: t('运行时包格式无效，请上传通过构建脚本生成的 .zip 文件（必须包含有效的 runtime.json）'),
   runtime_pack_not_found: t('未找到指定的托管运行时包'),
   runtime_pack_in_use: t('该运行时包仍被场景包引用，请先从相关场景包移除或确认强制删除'),
+  invalid_client_update_mode: t('客户端更新源模式无效'),
+  invalid_client_update_feed_url: t('请填写有效的 http:// 或 https:// 更新源地址'),
+  invalid_client_update_auto_check: t('自动检查更新设置无效'),
+  invalid_client_update_force: t('强制升级设置无效'),
+  invalid_client_update_min_version: t('最低客户端版本号格式无效（例如 0.11.0）'),
+  invalid_release_version: t('客户端版本号格式无效（例如 0.11.0）'),
+  invalid_client_platform: t('不支持的目标平台'),
+  invalid_client_installer: t('客户端安装包格式与所选平台不匹配或文件为空'),
+  client_release_not_found: t('未找到指定的客户端版本'),
+  client_asset_not_found: t('未找到指定的客户端安装包'),
+  client_release_no_assets: t('该版本尚未上传任何有效的安装包，无法发布'),
+  client_release_is_published: t('当前正在发布的版本不能直接删除，请先取消发布或切换至其他版本'),
+  client_release_published_empty: t('当前正在发布的版本至少需要保留一个平台安装包；如需停用请先取消发布'),
 }
 
 function describeError(code, status) {
@@ -260,6 +273,13 @@ const ACTIONS = {
   'agent-runtime.corrupted': t('检测到 Agent 运行时损坏'),
   'runtime-pack.uploaded': t('上传了 Agent 运行时包'),
   'runtime-pack.deleted': t('删除了 Agent 运行时包'),
+  'client-update.policy.updated': t('更新了客户端升级策略'),
+  'client-release.saved': t('保存了客户端版本信息'),
+  'client-release.asset.uploaded': t('上传了客户端安装包'),
+  'client-release.asset.deleted': t('删除了客户端安装包'),
+  'client-release.published': t('发布了客户端版本'),
+  'client-release.unpublished': t('取消发布了客户端版本'),
+  'client-release.deleted': t('删除了客户端版本'),
 }
 
 export function actionLabel(action) {

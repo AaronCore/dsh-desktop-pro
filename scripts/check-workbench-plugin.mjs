@@ -5,7 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -132,6 +132,22 @@ try {
     selectedMode: 'smart',
     canSwitch: true,
     bundledMarketEnabled: true,
+    agentRuntime: {
+      platform: 'win-x64',
+      supportedPlatform: true,
+      mode: 'bundled',
+      enterpriseActive: true,
+      enterpriseEnforced: true,
+      personalPythonSource: 'auto',
+      autoImportDisabled: false,
+      python: { kind: 'bundled', version: '3.12.16', dir: 'C:\\Users\\ada\\dsh\\runtimes\\agent\\current' },
+      officeLibraries: 'ready',
+      bundledVersion: '3.12.16-r1',
+      installedVersion: '3.12.16-r1',
+      trust: 'official-signed',
+      integrity: 'ok',
+      repairing: false,
+    },
     enterprise: {
       mode: 'server',
       organization: 'Acme Corp',
@@ -153,6 +169,15 @@ try {
         enterpriseMcps: async () => ({ ok: true, mcps: [] }),
         enterpriseQuotas: async () => ({ ok: true, timeZone: 'UTC', quotas: [] }),
         subscribe: (listener) => { statusListener = listener; return () => {} },
+      },
+      agentRuntime: {
+        setSource: async () => ({ saved: true }),
+        importZip: async () => ({ ok: true, version: '3.12.16-r1' }),
+        installBuiltin: async () => ({ ok: true, version: '3.12.16-r1' }),
+        recheck: async () => ({ ok: true }),
+        repair: async () => ({ ok: true }),
+        remove: async () => ({ ok: true }),
+        copyInfo: async () => ({ ok: true }),
       },
       update: {
         getStatus: async () => ({ phase: 'idle', currentVersion: '0.8.2', info: null, progress: null, error: null, dismissed: false }),
@@ -243,9 +268,34 @@ try {
   assert.ok(selectIdx >= 0 && disposeIdx >= 0 && selectIdx < disposeIdx, 're-pin must select new epoch panel before disposing old panel')
   assert.ok(registrations.some(r => r.options.name === 'sidebar.panellist' && r.options.id === 'dsh-desktop-workbench-1'))
 
+  const renderDeep = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map(renderDeep)
+    if (typeof node.type === 'function') return renderDeep(node.type(node.props ?? {}))
+    if (node.props && typeof node.props === 'object') {
+      return { ...node, props: { ...node.props, children: renderDeep(node.props.children) } }
+    }
+    return node
+  }
+
+  // Verify Enterprise Client Settings tab renders AgentRuntimeSection with managed lock & no remove button.
+  mainProps.hooks.workbench.patch({ activeTab: 'client' })
+  const enterpriseClientJson = JSON.stringify(renderDeep(mainReg.component({ ...mainProps, useWorkbench: useEnterpriseWorkbench, t: (k) => k })))
+  assert.ok(enterpriseClientJson.includes('set.runtime.title'), 'enterprise client tab must render Agent runtime section')
+  assert.ok(enterpriseClientJson.includes('set.runtime.importBtn'), 'enterprise client tab must expose runtime import action')
+  assert.ok(enterpriseClientJson.includes('Managed'), 'enterprise client tab must show Managed badge')
+  assert.ok(!enterpriseClientJson.includes('set.runtime.removeBtn'), 'enterprise mode must hide personal remove button')
+
   assert.equal(typeof statusListener, 'function', 'expected controller to subscribe to connection status')
   statusListener({
     ...enterpriseStatus,
+    agentRuntime: {
+      ...enterpriseStatus.agentRuntime,
+      mode: 'local-first',
+      enterpriseActive: false,
+      enterpriseEnforced: false,
+      python: { kind: 'local', version: '3.14.0', path: 'C:\\Python314\\python.exe' },
+    },
     enterprise: { mode: 'personal', joinable: true, problems: [] },
   })
   assert.equal(registrations.find(r => r.options.name === 'settings.section'), undefined, 'settings.section must remain unmounted in unified personal mode')
@@ -259,12 +309,186 @@ try {
   const usePersonalWorkbench = (selector) => selector(personalProps.hooks.workbench.getSnapshot())
   assert.ok(personalMainReg.component({ ...personalProps, useWorkbench: usePersonalWorkbench, t: (k) => k }) !== null)
   personalProps.hooks.workbench.patch({ sidebarPinned: false })
-  const unpinnedPersonalWrapper = personalMainReg.component({ ...personalProps, useWorkbench: usePersonalWorkbench, t: (k) => k })
-  const unpinnedPersonalTree = typeof unpinnedPersonalWrapper.type === 'function'
-    ? unpinnedPersonalWrapper.type(unpinnedPersonalWrapper.props)
-    : unpinnedPersonalWrapper
+  const unpinnedPersonalTree = renderDeep(personalMainReg.component({ ...personalProps, useWorkbench: usePersonalWorkbench, t: (k) => k }))
   assert.ok(JSON.stringify(unpinnedPersonalTree).includes('wb.pinToSidebar'), 'personal header should render pin button when unpinned')
-  console.log('✓ client bundle runtime smoke check passed for unified enterprise and personal panels')
+  assert.ok(JSON.stringify(unpinnedPersonalTree).includes('set.tab.runtime'), 'personal Desktop Settings must expose Agent Runtime tab')
+
+  // Verify Personal Agent Runtime tab renders guided hero, capability pills, recheck, import and remove actions.
+  personalProps.hooks.workbench.patch({ activeTab: 'runtime' })
+  const personalRuntimeJson = JSON.stringify(renderDeep(personalMainReg.component({ ...personalProps, useWorkbench: usePersonalWorkbench, t: (k) => k })))
+  assert.ok(personalRuntimeJson.includes('Local 3.14.0'), 'personal runtime tab must render formatted Python status')
+  assert.ok(personalRuntimeJson.includes('set.runtime.recheckBtn'), 'personal runtime tab must render re-check button')
+  assert.ok(personalRuntimeJson.includes('Word') && personalRuntimeJson.includes('Excel'), 'personal runtime tab must render capability pills')
+  assert.ok(personalRuntimeJson.includes('set.runtime.importBtn'), 'personal runtime tab must render import runtime pack button')
+  assert.ok(personalRuntimeJson.includes('set.runtime.removeBtn'), 'personal runtime tab must render remove button when installed')
+
+  // Verify local Python lacking office libraries surfaces one-click guided CTA, and footer bar reports background installing progress in personal mode.
+  statusListener({
+    ...enterpriseStatus,
+    mode: 'probe',
+    agentRuntime: {
+      ...enterpriseStatus.agentRuntime,
+      hasBuiltinPack: true,
+      mode: 'local-first',
+      enterpriseActive: false,
+      enterpriseEnforced: false,
+      python: { kind: 'local', version: '3.14.0', path: 'C:\\Python314\\python.exe' },
+      officeLibraries: 'unavailable',
+      installedVersion: undefined,
+    },
+    enterprise: { mode: 'personal', joinable: true, problems: [] },
+  })
+  const guidedJson = JSON.stringify(renderDeep(personalMainReg.component({ ...personalProps, useWorkbench: usePersonalWorkbench, t: (k) => k })))
+  assert.ok(guidedJson.includes('set.runtime.externalNotice'), 'non-local connection mode must warn that built-in Python applies to client-started services only')
+  assert.ok(guidedJson.includes('Enable Built-in Runtime'), 'local Python missing office libs must offer one-click Enable Built-in Runtime CTA')
+  assert.ok(guidedJson.includes('set.runtime.installBtn'), 'missing built-in runtime must expose one-click Install Built-in Runtime action')
+
+  const footerReg = registrations.find(r => r.options.name === 'shell.bottom')
+  assert.ok(footerReg !== undefined, 'shell.bottom footer must stay registered in personal mode for runtime onboarding progress')
+  const footerProps = footerReg.options.inject()
+  const useFooterWorkbench = (selector) => selector(footerProps.hooks.workbench.getSnapshot())
+  assert.equal(footerReg.component({ ...footerProps, useWorkbench: useFooterWorkbench, t: (k) => k }), null, 'footer must stay invisible when runtime is not installing or broken')
+  statusListener({
+    ...enterpriseStatus,
+    agentRuntime: {
+      ...enterpriseStatus.agentRuntime,
+      mode: 'local-first',
+      enterpriseActive: false,
+      enterpriseEnforced: false,
+      python: { kind: 'installing', progress: 42, phase: 'extracting', doneFiles: 1200, totalFiles: 3000, etaSeconds: 9 },
+    },
+    enterprise: { mode: 'personal', joinable: true, problems: [] },
+  })
+  const installingFooterJson = JSON.stringify(renderDeep(footerReg.component({ ...footerProps, useWorkbench: useFooterWorkbench, t: (k) => k })))
+  assert.ok(installingFooterJson.includes('dsh_wb_toastStack') && installingFooterJson.includes('dsh_wb_toastProgress') && installingFooterJson.includes('dsh_wb_toastClose'), 'transient runtime progress notifications must render as dismissible floating toast cards')
+  assert.ok(installingFooterJson.includes('42%') && installingFooterJson.includes('1200 / 3000') && installingFooterJson.includes('~9s left'), 'toast must surface phase progress, file counts, and ETA')
+
+  // Persistent enterprise conditions (sync problem, quota exhausted, offline) must stay visible without a close button until the condition clears.
+  statusListener({
+    ...enterpriseStatus,
+    enterprise: {
+      ...enterpriseStatus.enterprise,
+      problems: ['desired state signature invalid'],
+    },
+  })
+  const entProblemToastJson = JSON.stringify(renderDeep(footerReg.component({ ...footerProps, useWorkbench: useFooterWorkbench, t: (k) => k })))
+  assert.ok(entProblemToastJson.includes('dsh_wb_toast is-err') && entProblemToastJson.includes('wb.footer.problemTitle'), 'enterprise sync errors must use the top-right floating toast style')
+  assert.ok(!entProblemToastJson.includes('dsh_wb_toastClose'), 'persistent enterprise sync error toast must not offer a session-hiding close button')
+
+  statusListener({
+    ...enterpriseStatus,
+    enterprise: {
+      ...enterpriseStatus.enterprise,
+      problems: [],
+      offline: true,
+    },
+  })
+  const entOfflineToastJson = JSON.stringify(renderDeep(footerReg.component({ ...footerProps, useWorkbench: useFooterWorkbench, t: (k) => k })))
+  assert.ok(entOfflineToastJson.includes('wb.footer.offlineTitle') && !entOfflineToastJson.includes('dsh_wb_toastClose'), 'persistent enterprise offline toast must not offer a close button')
+
+  footerProps.hooks.workbench.patch({
+    quotas: [{ id: 'q1', targetType: 'llm', targetId: null, scopeType: 'user', period: 'day', metric: 'cost', amount: 100, used: 100, resetAt: null, spent: true, action: 'block', fallbackModel: null }],
+  })
+  const entQuotaToastJson = JSON.stringify(renderDeep(footerReg.component({ ...footerProps, useWorkbench: useFooterWorkbench, t: (k) => k })))
+  assert.ok(entQuotaToastJson.includes('wb.footer.quotaExhaustedTitle') && !entQuotaToastJson.includes('dsh_wb_toastClose'), 'persistent quota-exhausted toast must not offer a close button')
+  footerProps.hooks.workbench.patch({ quotas: [] })
+
+  // Verify standalone settings script serializes formatAgentRuntimeError & describeAgentRuntime cleanly with valid syntax.
+  const settingsScriptOut = join(tempDir, 'settings-script.mjs')
+  await build({
+    entryPoints: [join(APP_DIR, 'src', 'main', 'pages', 'settings-script.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    outfile: settingsScriptOut,
+    logLevel: 'silent',
+  })
+  const { renderSettingsPageScript } = await import(pathToFileURL(settingsScriptOut).href)
+  for (const zhFlag of [true, false]) {
+    const scriptText = renderSettingsPageScript(zhFlag)
+    assert.ok(scriptText.includes('const formatAgentRuntimeError='), 'standalone settings script must serialize formatAgentRuntimeError')
+    assert.ok(scriptText.includes('const describeAgentRuntime='), 'standalone settings script must serialize describeAgentRuntime')
+    new vm.Script(scriptText)
+    const helperEnd = scriptText.indexOf('const $ =')
+    assert.ok(helperEnd > 0, 'standalone settings script must define helper functions before DOM wiring')
+    const helpers = new vm.Script(
+      scriptText.slice(0, helperEnd) + '; ({ formatAgentRuntimeError, describeAgentRuntime })',
+    ).runInNewContext({})
+    assert.equal(typeof helpers.formatAgentRuntimeError, 'function')
+    assert.equal(typeof helpers.describeAgentRuntime, 'function')
+
+    const localNoOffice = helpers.describeAgentRuntime({
+      platform: 'win-x64',
+      supportedPlatform: true,
+      hasBuiltinPack: true,
+      mode: 'local-first',
+      enterpriseActive: false,
+      enterpriseEnforced: false,
+      personalPythonSource: 'auto',
+      autoImportDisabled: false,
+      python: { kind: 'local', version: '3.11.4', path: 'C:\\Python311\\python.exe' },
+      officeLibraries: 'unavailable',
+      capabilities: { word: false, excel: false, ppt: false, pdf: false, data: false },
+      integrity: 'none',
+      repairing: false,
+      lastError: 'invalid runtime manifest: manifest platform mac-arm64 does not match win-x64',
+    }, zhFlag)
+    assert.equal(localNoOffice.attention, true, 'local Python missing office libs must mark attention true')
+    assert.equal(localNoOffice.pythonTone, 'warn', 'local Python missing office libs must use warn tone')
+    assert.equal(localNoOffice.primaryCta, 'enable-builtin')
+    if (zhFlag) {
+      assert.ok(localNoOffice.friendlyLastError.includes('操作系统或芯片架构'), 'platform does-not-match must use platform copy, not hash mismatch')
+      assert.ok(helpers.formatAgentRuntimeError('ZIP CRC or size mismatch for a.py', true).includes('压缩包结构或内容已损坏'))
+      assert.ok(helpers.formatAgentRuntimeError('runtime zip sha256 mismatch', true).includes('哈希不匹配'))
+    } else {
+      assert.ok(localNoOffice.friendlyLastError.includes('operating system or CPU architecture'), 'platform does-not-match must use platform copy, not hash mismatch')
+      assert.ok(helpers.formatAgentRuntimeError('ZIP CRC or size mismatch for a.py', false).includes('archive is corrupted'))
+      assert.ok(helpers.formatAgentRuntimeError('runtime zip sha256 mismatch', false).includes('hash mismatch'))
+    }
+
+    const placeholderNoBuiltin = helpers.describeAgentRuntime({
+      platform: 'win-x64',
+      supportedPlatform: true,
+      hasBuiltinPack: false,
+      mode: 'local-first',
+      enterpriseActive: false,
+      enterpriseEnforced: false,
+      personalPythonSource: 'auto',
+      autoImportDisabled: false,
+      python: { kind: 'placeholder', reason: 'Microsoft Store stub' },
+      officeLibraries: 'unavailable',
+      integrity: 'none',
+      repairing: false,
+    }, zhFlag)
+    assert.equal(placeholderNoBuiltin.primaryCta, 'none')
+    assert.ok(
+      zhFlag ? !placeholderNoBuiltin.heroSummary.includes('点击即可一键安装') : !placeholderNoBuiltin.heroSummary.includes('in one click'),
+      'placeholder copy without builtin pack must not promise one-click install',
+    )
+  }
+
+  // Verify settings.ts HTML DOM IDs cover every $("...") lookup in settings-script.ts.
+  const settingsPageOut = join(tempDir, 'settings-page.mjs')
+  const emptyElectronStub = join(tempDir, 'electron-empty.mjs')
+  writeFileSync(emptyElectronStub, 'export const app = {}; export const net = {}; export const shell = {};\n')
+  await build({
+    entryPoints: [join(APP_DIR, 'src', 'main', 'pages', 'settings.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    alias: { electron: emptyElectronStub },
+    outfile: settingsPageOut,
+    logLevel: 'silent',
+  })
+  const { renderSettingsPageHtml } = await import(pathToFileURL(settingsPageOut).href)
+  const settingsHtml = renderSettingsPageHtml(true, '')
+  const settingsScriptText = renderSettingsPageScript(true)
+  const htmlIds = new Set([...settingsHtml.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]))
+  const referencedIds = new Set([...settingsScriptText.matchAll(/\$\("([^"]+)"\)/g)].map(m => m[1]))
+  for (const id of referencedIds) {
+    assert.ok(htmlIds.has(id), 'settings.ts HTML missing DOM id referenced by settings-script.ts: ' + id)
+  }
+  console.log('✓ client bundle runtime smoke check passed for unified enterprise and personal panels (including Agent runtime onboarding)')
 } finally {
   rmSync(tempDir, { recursive: true, force: true })
 }

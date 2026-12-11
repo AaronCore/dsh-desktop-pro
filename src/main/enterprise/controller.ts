@@ -87,7 +87,7 @@ export interface EnterpriseStatus {
   /** Where the managed configuration file sits (file mode). */
   managedFile?: string
   /** The organisation's update settings, so the UI can say who decides. */
-  updates?: { feedManaged: boolean; autoCheck?: boolean }
+  updates?: { feedManaged: boolean; autoCheck?: boolean; force?: boolean; minVersion?: string }
   /** Personal mode chosen on an enrolled machine: the organisation it can return to. */
   available?: string
   /** The organisation lets this person switch to personal mode. */
@@ -260,9 +260,11 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   function wentOffline(error: unknown): void {
     // explainSyncFailure already says what failed and what to do; the only fact
     // to add up front is that the cached configuration is still in use.
-    offlineReason = zh('正在使用上次的配置。', 'Using the last configuration. ') + explainSyncFailure(error)
+    const nextReason = zh('正在使用上次的配置。', 'Using the last configuration. ') + explainSyncFailure(error)
+    const changed = offlineReason !== nextReason
+    offlineReason = nextReason
     scheduleOfflineRetry()
-    options.onStatusChanged?.()
+    if (changed) options.onStatusChanged?.()
   }
   function backOnline(): void {
     const wasOffline = offlineReason !== undefined
@@ -619,7 +621,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   function startPolling(onRetired: (readiness: Readiness) => void): void {
     if (source.kind !== 'server' || !active() || pollTimer !== undefined) return
     const { enrollment } = source
-    const tick = async (): Promise<SyncOutcome> => {
+    let activeTick: Promise<SyncOutcome> | undefined
+    const runTick = async (): Promise<SyncOutcome> => {
       const current = serverSession()
       if (current === undefined || !current.isSignedIn()) return 'unavailable'
       try {
@@ -661,6 +664,10 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         return 'failed'
       }
     }
+    const tick = (): Promise<SyncOutcome> => {
+      activeTick ??= runTick().finally(() => { activeTick = undefined })
+      return activeTick
+    }
     pollTick = tick
     pollTimer = setInterval(() => { void tick() }, options.pollIntervalMs ?? POLL_INTERVAL_MS)
     pollTimer.unref()
@@ -685,12 +692,24 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       const wasOffline = offlineReason !== undefined
       try {
         const answer = await current.watch(revision)
-        failures = 0
-        // Either answer means the server was reached and the document is current.
-        backOnline()
-        lastCheckedAt = Date.now()
-        if (wasOffline || answer.changed) await tick()
-        else await uploadDenials()
+        if (wasOffline || answer.changed) {
+          const outcome = await tick()
+          if (outcome === 'failed') {
+            failures += 1
+            const base = options.offlineRetryBaseMs ?? OFFLINE_RETRY_BASE_MS
+            const max = options.offlineRetryMaxMs ?? OFFLINE_RETRY_MAX_MS
+            const delay = Math.min(max, base * 2 ** Math.min(failures - 1, 3))
+            await new Promise(resolve => setTimeout(resolve, delay).unref())
+            continue
+          }
+          failures = 0
+        } else {
+          failures = 0
+          // Either answer means the server was reached and the document is current.
+          backOnline()
+          lastCheckedAt = Date.now()
+          await uploadDenials()
+        }
       } catch (error) {
         failures += 1
         if (error instanceof SessionError && (error.kind === 'device-revoked' || error.kind === 'sign-in-required')) {
@@ -782,6 +801,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       ...cached?.state.updates !== undefined && { updates: {
         feedManaged: cached.state.updates.feedUrl !== undefined,
         ...cached.state.updates.autoCheck !== undefined && { autoCheck: cached.state.updates.autoCheck },
+        ...cached.state.updates.force !== undefined && { force: cached.state.updates.force },
+        ...cached.state.updates.minVersion !== undefined && { minVersion: cached.state.updates.minVersion },
       } },
     }
   }

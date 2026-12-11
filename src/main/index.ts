@@ -148,6 +148,11 @@ const enterprise = createEnterpriseController({
         applySmartLocalRuntimeChange()
       }
     }
+    const nextUpdatesSig = JSON.stringify(enterprise.managedUpdates() ?? null)
+    if (nextUpdatesSig !== lastEnterpriseUpdatesSig) {
+      lastEnterpriseUpdatesSig = nextUpdatesSig
+      if (desktopUpdater !== undefined) updateController.onManagedUpdatesChanged()
+    }
     broadcastStatusToWindow()
   },
   log: line => { console.log(line) },
@@ -156,6 +161,8 @@ const enterprise = createEnterpriseController({
 let agentRuntimeStarted = false
 let lastEnterpriseRuntimeSig = ''
 let lastEnterpriseRuntimeMode: 'bundled' | 'local-first' | undefined
+let lastEnterpriseUpdatesSig = ''
+let haltedForMandatoryUpdate = false
 
 const agentRuntime = createAgentRuntimeController({
   appDir: APP_DIR,
@@ -492,6 +499,41 @@ let mainSurface: MainSurface = 'page'
 /** Invalidates delayed loading hints from an older startup/reconnect surface. */
 let loadingHintGeneration = 0
 let settingsWindow: BrowserWindow | null = null
+const setAgentPythonSourceAction = (value: unknown): { saved: boolean; needsInstall?: boolean; error?: string } => {
+  if (value !== 'auto' && value !== 'bundled') {
+    return { saved: false, error: localeChinese() ? '无效的 Python 来源' : 'Invalid Python source' }
+  }
+  const result = agentRuntime.setPersonalSource(value)
+  if (!result.ok) return { saved: false, error: result.error }
+  return { saved: true, needsInstall: result.needsInstall }
+}
+const importAgentRuntimeZipAction = async (): Promise<{ ok: boolean; version?: string; activated?: boolean; error?: string; cancelled?: boolean }> => {
+  const chinese = localeChinese()
+  const parent = settingsWindow !== null && !settingsWindow.isDestroyed()
+    ? settingsWindow
+    : (mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : null)
+  const dialogOptions: Electron.OpenDialogOptions = {
+    title: chinese ? '选择 Agent 运行时包 (.zip)' : 'Select Agent runtime pack (.zip)',
+    properties: ['openFile'],
+    filters: [{ name: 'ZIP Archives', extensions: ['zip'] }],
+  }
+  const picked = parent !== null
+    ? await dialog.showOpenDialog(parent, dialogOptions)
+    : await dialog.showOpenDialog(dialogOptions)
+  if (picked.canceled || picked.filePaths[0] === undefined) return { ok: false, cancelled: true }
+  return await agentRuntime.manualImport(picked.filePaths[0])
+}
+const installAgentRuntimeBuiltinAction = () => agentRuntime.installBuiltin()
+const recheckAgentRuntimeAction = () => {
+  agentRuntime.recheck()
+  return { ok: true }
+}
+const repairAgentRuntimeAction = () => agentRuntime.repair()
+const removeAgentRuntimeAction = () => agentRuntime.remove()
+const copyAgentRuntimeInfoAction = (): { ok: boolean } => {
+  clipboard.writeText(agentRuntime.formatEnvironmentInfo())
+  return { ok: true }
+}
 const settingsServer = createSettingsServer({
   requestRestart,
   enterpriseAction,
@@ -519,34 +561,13 @@ const settingsServer = createSettingsServer({
   requestDshDataModeSave,
   switchConnectionMode,
   settingsPageHtml,
-  setAgentPythonSource: (value) => {
-    if (value !== 'auto' && value !== 'bundled') {
-      return { saved: false, error: localeChinese() ? '无效的 Python 来源' : 'Invalid Python source' }
-    }
-    const result = agentRuntime.setPersonalSource(value)
-    if (!result.ok) return { saved: false, error: result.error }
-    return { saved: true }
-  },
-  importAgentRuntimeZip: async () => {
-    const chinese = localeChinese()
-    const parent = settingsWindow ?? mainWindow
-    const dialogOptions: Electron.OpenDialogOptions = {
-      title: chinese ? '选择 Agent 运行时包 (.zip)' : 'Select Agent runtime pack (.zip)',
-      properties: ['openFile'],
-      filters: [{ name: 'ZIP Archives', extensions: ['zip'] }],
-    }
-    const picked = parent !== null
-      ? await dialog.showOpenDialog(parent, dialogOptions)
-      : await dialog.showOpenDialog(dialogOptions)
-    if (picked.canceled || picked.filePaths[0] === undefined) return { ok: false, cancelled: true }
-    return await agentRuntime.manualImport(picked.filePaths[0])
-  },
-  repairAgentRuntime: () => agentRuntime.repair(),
-  removeAgentRuntime: () => agentRuntime.remove(),
-  copyAgentRuntimeInfo: () => {
-    clipboard.writeText(agentRuntime.formatEnvironmentInfo())
-    return { ok: true }
-  },
+  setAgentPythonSource: setAgentPythonSourceAction,
+  importAgentRuntimeZip: importAgentRuntimeZipAction,
+  installAgentRuntimeBuiltin: installAgentRuntimeBuiltinAction,
+  recheckAgentRuntime: recheckAgentRuntimeAction,
+  repairAgentRuntime: repairAgentRuntimeAction,
+  removeAgentRuntime: removeAgentRuntimeAction,
+  copyAgentRuntimeInfo: copyAgentRuntimeInfoAction,
 })
 let tray: Tray | null = null
 let desktopUpdater: DesktopUpdater | undefined
@@ -1185,7 +1206,7 @@ function openSettingsWindow(): void {
   void settingsWindow.loadURL(settingsServer.url)
 }
 
-type WorkbenchNavigateTab = 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'enterprise' | 'updates'
+type WorkbenchNavigateTab = 'overview' | 'skills' | 'mcps' | 'quotas' | 'client' | 'connection' | 'runtime' | 'enterprise' | 'updates'
 
 function effectiveProductName(): string {
   const custom = enterprise.status().branding?.appName
@@ -1968,6 +1989,15 @@ function launchWindow(generation = connection.generation, force = false): void {
     showAdmissionProgress(admission.interactive)
     return
   }
+  if (haltedForMandatoryUpdate) {
+    updateLoadingStatus('组织要求升级客户端后才能继续使用…', 'Your organisation requires a client update before continuing…', 'busy')
+    const prompt = updateController.getUpdatePromptWindow()
+    if (prompt !== null && !prompt.isDestroyed()) {
+      prompt.show()
+      prompt.focus()
+    }
+    return
+  }
   // A failure that arrived while the window was closed owns this window: it is
   // the real explanation, and its seats (retry, settings, quit) are live. A
   // failure from a superseded attempt is stale — drop it and connect.
@@ -2139,6 +2169,26 @@ function showAdmissionProgress(interactive: boolean): void {
   )
 }
 
+async function completeAdmittedStartup(settings: ClientSettings, force: boolean): Promise<void> {
+  if (enterprise.active()) {
+    await enterprise.beforeLaunch((message) => { if (mainWindowRequested) updateLoadingStatus(message, message) }).catch((error: unknown) => {
+      console.warn('[enterprise] plugin sync before launch failed: ' + (error instanceof Error ? error.message : String(error)))
+    })
+  }
+  if (isQuitting() || haltedForMandatoryUpdate) return
+  if (!agentRuntimeStarted) {
+    agentRuntimeStarted = true
+    lastEnterpriseRuntimeMode = enterprise.pythonMode()
+    lastEnterpriseRuntimeSig = JSON.stringify({
+      active: enterprise.active(),
+      mode: lastEnterpriseRuntimeMode,
+      policy: enterprise.agentRuntimePolicy() ?? null,
+    })
+    agentRuntime.startBackgroundMaintenance()
+  }
+  applyConnectionSettings(settings, force)
+}
+
 /**
  * Connect, after the organisation (if any) has said the runtime may start.
  * `interactive` is a person's click: only then does sign-in open the browser.
@@ -2166,23 +2216,22 @@ async function startConnection(settings: ClientSettings, force: boolean, interac
     }
     admission = { kind: 'admitted' }
     refreshTrayMenu()
-    await enterprise.beforeLaunch((message) => { if (mainWindowRequested) updateLoadingStatus(message, message) }).catch((error: unknown) => {
-      console.warn('[enterprise] plugin sync before launch failed: ' + (error instanceof Error ? error.message : String(error)))
-    })
+    lastEnterpriseUpdatesSig = JSON.stringify(enterprise.managedUpdates() ?? null)
     // A retired device or an expired session takes effect on a clean start.
     enterprise.startPolling(() => { restartApp() })
+    if (enterprise.managedUpdates()?.force === true) {
+      const blockedByUpdate = await updateController.enforceMandatoryUpdate()
+      if (blockedByUpdate) {
+        haltedForMandatoryUpdate = true
+        if (mainWindowRequested) {
+          updateLoadingStatus('组织要求升级客户端后才能继续使用…', 'Your organisation requires a client update before continuing…', 'busy')
+        }
+        return
+      }
+    }
+    haltedForMandatoryUpdate = false
   }
-  if (!agentRuntimeStarted) {
-    agentRuntimeStarted = true
-    lastEnterpriseRuntimeMode = enterprise.pythonMode()
-    lastEnterpriseRuntimeSig = JSON.stringify({
-      active: enterprise.active(),
-      mode: lastEnterpriseRuntimeMode,
-      policy: enterprise.agentRuntimePolicy() ?? null,
-    })
-    agentRuntime.startBackgroundMaintenance()
-  }
-  applyConnectionSettings(settings, force)
+  await completeAdmittedStartup(settings, force)
 }
 
 /** Sign-in or a blocking organisation failure, in the same surface as connection failures. */
@@ -2522,6 +2571,13 @@ const desktopIpc = createDesktopIpc({
   installDesktopUpdate,
   scheduleQuitAfterWindowsInstall,
   isWorkbenchPluginActive: () => workbenchPluginInUse,
+  setAgentPythonSource: setAgentPythonSourceAction,
+  importAgentRuntimeZip: importAgentRuntimeZipAction,
+  installAgentRuntimeBuiltin: installAgentRuntimeBuiltinAction,
+  recheckAgentRuntime: recheckAgentRuntimeAction,
+  repairAgentRuntime: repairAgentRuntimeAction,
+  removeAgentRuntime: removeAgentRuntimeAction,
+  copyAgentRuntimeInfo: copyAgentRuntimeInfoAction,
   onWorkbenchMounted: (info) => {
     const changed = workbenchMounted.mounted !== info.mounted || workbenchMounted.hasSidebar !== info.hasSidebar
     workbenchMounted = info
@@ -2567,6 +2623,11 @@ const updateController = createUpdateController({
   confirmClose: confirmSettingsClose,
   stopRuntimeForUpdate: () => connection.stop(true),
   managedUpdates: () => enterprise.managedUpdates(),
+  onMandatoryUpdateCleared: () => {
+    if (!haltedForMandatoryUpdate) return
+    haltedForMandatoryUpdate = false
+    void completeAdmittedStartup(loadSettings(), true)
+  },
 })
 function resetPageAppearance(): void {
   return windowTheme.resetPageAppearance()
@@ -2610,7 +2671,7 @@ const mainWindowFactory = createMainWindowFactory({
   getConnection: () => connection,
   resetSettingsIntegrationStatus,
   settingsServerReady: () => settingsServer.port !== 0,
-  openSettingsWindow,
+  openSettingsWindow: () => { openDesktopSurface() },
   handleProbedInstanceFailure,
   showConnectionError,
   releaseSmartBridgeHandoff,

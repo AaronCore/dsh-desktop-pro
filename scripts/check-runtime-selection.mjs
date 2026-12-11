@@ -25,7 +25,7 @@ try {
   const { renderSettingsPageHtml, renderSettingsPageScript } = await import(pathToFileURL(rendered).href)
   const card = await build({ entryPoints: [join(root, 'src/main/preload/connection-card.ts')], bundle: true, platform: 'browser', format: 'iife', globalName: 'TestCard', write: false, plugins: [{ name: 'fixture-bridge', setup(builder) {
     builder.onResolve({ filter: /^\.\/bridge\.ts$/ }, () => ({ path: 'bridge', namespace: 'fixture' }))
-    builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'export const connection={getStatus:async()=>window.fixtureStatus,getMarket:async()=>({enabled:false}),setSmartRuntimes:ids=>window.saveSources(ids)}' }))
+    builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'export const connection={getStatus:async()=>window.fixtureStatus,getMarket:async()=>({enabled:false}),setSmartRuntimes:ids=>window.saveSources(ids),subscribe:()=>()=>{}};export const agentRuntime={setSource:async()=>({saved:true}),importZip:async()=>({ok:false,cancelled:true}),installBuiltin:async()=>({ok:true}),recheck:async()=>({ok:true}),repair:async()=>({ok:true}),remove:async()=>({ok:true}),copyInfo:async()=>({ok:true})}' }))
   } }] })
   app = await electron.launch({ args: [entry, '--user-data-dir=' + join(scratch, 'profile')], env: sanitizedElectronEnv() })
   const page = await app.firstWindow()

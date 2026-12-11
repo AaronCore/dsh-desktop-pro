@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { describeAgentRuntime } from '../../../main/agent-runtime-copy.ts'
 import type { WorkbenchTabId } from '../bridge.ts'
 import { EnterpriseBrandMark, PinIcon, WorkbenchNavIcon, type UseWorkbenchHook } from '../icons.tsx'
 import type { CompanyMcpItem, CompanySkillItem, DesktopBridge, TranslateFn } from '../types.ts'
@@ -124,14 +125,16 @@ export function WorkbenchPage({
     }
   }
 
-  const tabs: Array<{ id: WorkbenchTabId; label: string; count?: number }> = [
+  const runtimeAttention = status.agentRuntime !== undefined
+    && describeAgentRuntime(status.agentRuntime, chinese).attention
+  const tabs: Array<{ id: WorkbenchTabId; label: string; count?: number; attention?: boolean }> = [
     { id: 'overview', label: t('wb.tab.overview') },
     { id: 'skills', label: t('wb.tab.skills'), count: state.skillsLoaded ? state.skills.length : undefined },
     { id: 'mcps', label: t('wb.tab.mcps'), count: state.mcpsLoaded ? state.mcps.length : undefined },
     ...(ent.mode === 'server'
       ? [{ id: 'quotas' as const, label: t('wb.tab.quotas'), count: state.quotasLoaded ? state.quotas.length : undefined }]
       : []),
-    { id: 'client', label: t('wb.tab.client') },
+    { id: 'client', label: t('wb.tab.client'), attention: runtimeAttention },
   ]
 
   return (
@@ -201,6 +204,7 @@ export function WorkbenchPage({
           >
             <span>{tab.label}</span>
             {tab.count !== undefined && <span className="dsh_wb_tabCount">{tab.count}</span>}
+            {tab.attention === true && <span className="dsh_wb_tabDot" aria-hidden="true" />}
           </button>
         ))}
       </div>
@@ -265,7 +269,9 @@ export function WorkbenchPage({
           <EnterpriseClientSettingsTab
             useWorkbench={useWorkbench}
             t={t}
+            isChinese={isChinese}
             onAction={action => handleAction(action)}
+            onRefreshStatus={onRefreshStatus}
             actionBusy={actionBusy}
             bridge={bridge}
           />

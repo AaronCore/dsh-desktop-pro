@@ -1,10 +1,11 @@
+import { describeAgentRuntime, formatAgentRuntimeError, type AgentRuntimeDiagnosticsView } from '../agent-runtime-copy.ts'
 import { choiceControlsCss } from '../choice-controls.ts'
 import { formatDeniedTools } from '../enterprise/tool-labels.ts'
 import { formatMarketInstallationStatus } from '../market-status-copy.ts'
 import { formatQuotaRuleLine } from '../quota-format.ts'
 import { installRestartAction } from '../restart-action.ts'
 import { installRuntimeSelection } from '../runtime-selection.ts'
-import { connection, type CompanyMcpItem, type CompanyQuotaItem, type CompanySkillItem, type ConnectionStatus } from './bridge.ts'
+import { agentRuntime, connection, type CompanyMcpItem, type CompanyQuotaItem, type CompanySkillItem, type ConnectionStatus } from './bridge.ts'
 import { releaseNotesCss } from '../release-notes.ts'
 import { ENHANCE_ID, UPDATE_ID, DESKTOP_PANEL_ID } from './constants.ts'
 
@@ -232,6 +233,33 @@ export function injectEnhance(panel: Element): void {
     + '<button class="dsh-enhance-toggle" id="dsh-enhance-marketToggle" type="button" role="switch" aria-checked="false" aria-labelledby="dsh-enhance-marketLabel" disabled></button>'
     + '</div></div>'
     + '<p class="dsh-enhance-note" id="dsh-enhance-marketNote" aria-live="polite"></p>'
+    + '</div>'
+    + '<div class="dsh-enhance-dataBlock" id="dsh-enhance-arBlock" hidden>'
+    + '<div class="dsh-enhance-row dsh-enhance-entHead">'
+    + '<div class="dsh-enhance-title">Agent 运行环境<span class="dsh-enhance-badge" id="dsh-enhance-arBadge" hidden></span></div>'
+    + '<span class="dsh-enhance-state" id="dsh-enhance-arPyState"></span>'
+    + '</div>'
+    + '<p class="dsh-enhance-dataPath" id="dsh-enhance-arPyDetail"></p>'
+    + '<p class="dsh-enhance-note" id="dsh-enhance-arMeta"></p>'
+    + '<div class="dsh-enhance-row dsh-enhance-dataModes" role="radiogroup" aria-label="Python 来源">'
+    + '<button class="dsh-enhance-button dsh-enhance-switch" id="dsh-enhance-arAuto" type="button" role="radio" aria-checked="true">自动</button>'
+    + '<button class="dsh-enhance-button" id="dsh-enhance-arBundled" type="button" role="radio" aria-checked="false">内置优先</button>'
+    + '</div>'
+    + '<p class="dsh-enhance-note" id="dsh-enhance-arSourceNote"></p>'
+    + '<div class="dsh-enhance-row dsh-enhance-runtimes">'
+    + '<button class="dsh-enhance-button dsh-enhance-switch" id="dsh-enhance-arInstall" type="button" hidden>一键安装内置运行时</button>'
+    + '<button class="dsh-enhance-button" id="dsh-enhance-arRecheck" type="button">重新检测</button>'
+    + '<button class="dsh-enhance-button" id="dsh-enhance-arRepair" type="button" hidden>校验并重装</button>'
+    + '<button class="dsh-enhance-button" id="dsh-enhance-arImport" type="button">选择文件导入</button>'
+    + '<button class="dsh-enhance-button" id="dsh-enhance-arCopy" type="button">复制诊断信息</button>'
+    + '<button class="dsh-enhance-button dsh-enhance-danger" id="dsh-enhance-arRemove" type="button" hidden>移除</button>'
+    + '</div>'
+    + '<div class="dsh-enhance-row dsh-enhance-runtimes" id="dsh-enhance-arRemoveConfirm" role="alert" hidden>'
+    + '<span class="dsh-enhance-note" style="margin:0;flex:1">确认移除内置运行时并关闭自动导入？之后可随时重新安装。</span>'
+    + '<button class="dsh-enhance-button" id="dsh-enhance-arRemoveCancel" type="button">取消</button>'
+    + '<button class="dsh-enhance-button dsh-enhance-danger" id="dsh-enhance-arRemoveGo" type="button">确认移除</button>'
+    + '</div>'
+    + '<p class="dsh-enhance-note" id="dsh-enhance-arStatus" role="status" aria-live="polite"></p>'
     + '</div>'
     + '</div>'
   const statusEl = block.querySelector('#dsh-enhance-status') as HTMLElement
@@ -881,6 +909,182 @@ export function injectEnhance(panel: Element): void {
   entOrganisationEl.addEventListener('click', () => { void runEnterpriseAction('use-organisation', entOrganisationEl) })
   entDiagnosticsEl.addEventListener('click', () => { void runEnterpriseAction('diagnostics', entDiagnosticsEl) })
   entSignOutEl.addEventListener('click', () => { void runEnterpriseAction('sign-out', entSignOutEl) })
+  const arBlockEl = block.querySelector('#dsh-enhance-arBlock') as HTMLElement
+  const arBadgeEl = block.querySelector('#dsh-enhance-arBadge') as HTMLElement
+  const arPyStateEl = block.querySelector('#dsh-enhance-arPyState') as HTMLElement
+  const arPyDetailEl = block.querySelector('#dsh-enhance-arPyDetail') as HTMLElement
+  const arMetaEl = block.querySelector('#dsh-enhance-arMeta') as HTMLElement
+  const arAutoEl = block.querySelector('#dsh-enhance-arAuto') as HTMLButtonElement
+  const arBundledEl = block.querySelector('#dsh-enhance-arBundled') as HTMLButtonElement
+  const arSourceNoteEl = block.querySelector('#dsh-enhance-arSourceNote') as HTMLElement
+  const arInstallEl = block.querySelector('#dsh-enhance-arInstall') as HTMLButtonElement
+  const arRecheckEl = block.querySelector('#dsh-enhance-arRecheck') as HTMLButtonElement
+  const arImportEl = block.querySelector('#dsh-enhance-arImport') as HTMLButtonElement
+  const arRepairEl = block.querySelector('#dsh-enhance-arRepair') as HTMLButtonElement
+  const arRemoveEl = block.querySelector('#dsh-enhance-arRemove') as HTMLButtonElement
+  const arRemoveConfirmEl = block.querySelector('#dsh-enhance-arRemoveConfirm') as HTMLElement
+  const arRemoveCancelEl = block.querySelector('#dsh-enhance-arRemoveCancel') as HTMLButtonElement
+  const arRemoveGoEl = block.querySelector('#dsh-enhance-arRemoveGo') as HTMLButtonElement
+  const arCopyEl = block.querySelector('#dsh-enhance-arCopy') as HTMLButtonElement
+  const arStatusEl = block.querySelector('#dsh-enhance-arStatus') as HTMLElement
+  let arBusy = false
+  let arConfirmRemove = false
+  let lastArDiagnostics: AgentRuntimeDiagnosticsView | undefined
+  let arActionFeedback: { text: string; isError: boolean } | null = null
+  const syncArConfirm = (showRemove: boolean, busyActions: boolean): void => {
+    if (!showRemove) arConfirmRemove = false
+    arRemoveConfirmEl.hidden = !arConfirmRemove
+    arRemoveCancelEl.disabled = busyActions
+    arRemoveGoEl.disabled = busyActions
+  }
+  const renderArStatus = (passiveError = ''): void => {
+    const active = arActionFeedback ?? (passiveError !== '' ? { text: passiveError, isError: true } : null)
+    if (active === null || active.text === '') {
+      arStatusEl.classList.remove('is-error')
+      arStatusEl.textContent = ''
+      return
+    }
+    arStatusEl.classList.toggle('is-error', active.isError)
+    arStatusEl.textContent = active.text
+  }
+  const setArStatus = (text: string, isError = false): void => {
+    arActionFeedback = text === ''
+      ? null
+      : { text: isError ? formatAgentRuntimeError(text, true) : text, isError }
+    renderArStatus()
+  }
+  const paintAgentRuntime = (a: AgentRuntimeDiagnosticsView | undefined): void => {
+    lastArDiagnostics = a
+    if (a === undefined) {
+      arBlockEl.hidden = true
+      return
+    }
+    arBlockEl.hidden = false
+    const model = describeAgentRuntime(a, true)
+    arBadgeEl.textContent = model.badgeText
+    arBadgeEl.hidden = model.badgeText === ''
+    arPyStateEl.className = 'dsh-enhance-state' + (model.pythonTone === 'neutral' ? '' : ' ' + model.pythonTone)
+    arPyStateEl.textContent = model.pythonLabel
+    arPyDetailEl.textContent = model.progressActive ? model.progressText : model.pythonDetail
+    const metaParts = [model.heroTitle, '办公库：' + model.officeLabel, model.versionDetail]
+    if (model.trustLabel !== '') metaParts.push(model.trustLabel)
+    arMetaEl.textContent = metaParts.join(' · ')
+    arAutoEl.classList.toggle('dsh-enhance-switch', model.effectiveSource === 'auto')
+    arBundledEl.classList.toggle('dsh-enhance-switch', model.effectiveSource === 'bundled')
+    arAutoEl.setAttribute('aria-checked', model.effectiveSource === 'auto' ? 'true' : 'false')
+    arBundledEl.setAttribute('aria-checked', model.effectiveSource === 'bundled' ? 'true' : 'false')
+    const sourceLocked = model.sourceLocked || arBusy
+    arAutoEl.disabled = sourceLocked
+    arBundledEl.disabled = sourceLocked
+    arSourceNoteEl.textContent = model.sourceNote
+    const busyActions = model.progressActive || arBusy
+    arInstallEl.hidden = !model.showInstallBuiltin
+    arInstallEl.disabled = busyActions
+    arRecheckEl.disabled = busyActions
+    arImportEl.disabled = !model.canImport || busyActions
+    arRepairEl.hidden = !model.showRepair
+    arRepairEl.disabled = busyActions
+    arRemoveEl.hidden = !model.showRemove
+    arRemoveEl.disabled = busyActions
+    syncArConfirm(model.showRemove, busyActions)
+    renderArStatus(model.friendlyLastError)
+  }
+  const runArAction = async (pending: string, fn: () => Promise<string | null>): Promise<void> => {
+    if (arBusy) return
+    arConfirmRemove = false
+    arRemoveConfirmEl.hidden = true
+    arBusy = true
+    if (lastArDiagnostics !== undefined) {
+      paintAgentRuntime(lastArDiagnostics)
+    } else {
+      arAutoEl.disabled = true
+      arBundledEl.disabled = true
+      arInstallEl.disabled = true
+      arRecheckEl.disabled = true
+      arImportEl.disabled = true
+      arRepairEl.disabled = true
+      arRemoveEl.disabled = true
+    }
+    setArStatus(pending)
+    try {
+      const done = await fn()
+      setArStatus(done ?? '')
+    } catch (error) {
+      setArStatus(error instanceof Error ? error.message : String(error), true)
+    } finally {
+      arBusy = false
+      try { paintAgentRuntime((await connection.getStatus()).agentRuntime) } catch { /* ignore */ }
+    }
+  }
+  arInstallEl.addEventListener('click', () => {
+    void runArAction('正在一键安装内置运行时…', async () => {
+      const res = await agentRuntime.installBuiltin()
+      if (!res.ok) throw new Error(res.error ?? '安装失败')
+      return '已安装内置运行时 ' + (res.version ?? '')
+    })
+  })
+  arRecheckEl.addEventListener('click', () => {
+    void runArAction('正在检测本机 Python 与办公库…', async () => {
+      const res = await agentRuntime.recheck()
+      if (!res.ok) throw new Error(res.error ?? '检测失败')
+      return '环境检测已更新。'
+    })
+  })
+  arAutoEl.addEventListener('click', () => {
+    void runArAction('正在保存…', async () => {
+      const res = await agentRuntime.setSource('auto')
+      if (!res.saved) throw new Error(res.error ?? '保存失败')
+      return '已保存。'
+    })
+  })
+  arBundledEl.addEventListener('click', () => {
+    void runArAction('正在保存…', async () => {
+      const res = await agentRuntime.setSource('bundled')
+      if (!res.saved) throw new Error(res.error ?? '保存失败')
+      return res.needsInstall === true
+        ? '已切换为内置优先，正在后台初始化离线 Python 与办公库，完成后会自动生效。'
+        : '已保存。'
+    })
+  })
+  arImportEl.addEventListener('click', () => {
+    void runArAction('正在选择并导入运行时包…', async () => {
+      const res = await agentRuntime.importZip()
+      if (res.cancelled === true) return null
+      if (!res.ok) throw new Error(res.error ?? '导入失败')
+      return '已导入版本 ' + (res.version ?? '')
+    })
+  })
+  arRepairEl.addEventListener('click', () => {
+    void runArAction('正在校验并重装…', async () => {
+      const res = await agentRuntime.repair()
+      if (!res.ok) throw new Error(res.error ?? '校验并重装失败')
+      return '校验与重装完成。'
+    })
+  })
+  arRemoveEl.addEventListener('click', () => {
+    arConfirmRemove = true
+    arRemoveConfirmEl.hidden = false
+  })
+  arRemoveCancelEl.addEventListener('click', () => {
+    arConfirmRemove = false
+    arRemoveConfirmEl.hidden = true
+  })
+  arRemoveGoEl.addEventListener('click', () => {
+    void runArAction('正在移除…', async () => {
+      const res = await agentRuntime.remove()
+      if (!res.ok) throw new Error(res.error ?? '移除失败')
+      return '已移除内置运行时并关闭自动导入。'
+    })
+  })
+  arCopyEl.addEventListener('click', () => {
+    void agentRuntime.copyInfo().then((res) => {
+      if (!res.ok) throw new Error(res.error ?? '复制失败')
+      setArStatus('已复制诊断信息到剪贴板。')
+    }, (error: unknown) => {
+      setArStatus(error instanceof Error ? error.message : String(error), true)
+    })
+  })
+
   const initialMarketEpoch = marketEpoch
   void connection.getStatus().then((status) => {
     // Named by WHO started the runtime, then which dsh it is — "本地"/"内置"
@@ -907,6 +1111,7 @@ export function injectEnhance(panel: Element): void {
     paintPort(status.localWebPort)
     paintDataMode(status)
     paintEnterprise(status)
+    paintAgentRuntime(status.agentRuntime)
     if (!marketSaving && initialMarketEpoch === marketEpoch) {
       paintMarket(status.bundledMarketEnabled !== false)
       paintMarketInstallation(status)
@@ -926,9 +1131,17 @@ export function injectEnhance(panel: Element): void {
     }
     if (!document.hidden) void refreshMarket()
   }, 2000)
+  const unsubStatus = connection.subscribe((status) => {
+    if (!block.isConnected) {
+      cleanupMarketWatch()
+      return
+    }
+    paintAgentRuntime(status.agentRuntime)
+  })
   const cleanupMarketWatch = (): void => {
     window.clearInterval(marketTimer)
     window.removeEventListener('focus', onFocus)
+    unsubStatus()
   }
   window.addEventListener('focus', onFocus)
   panel.appendChild(block)

@@ -279,13 +279,14 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     // Agent runtime pane: Python + office library diagnostics, source selector and pack management.
     + '<section class="pane" data-pane="runtime" hidden>'
     + '<div class="pane-head"><h1 class="pane-title">' + h('Agent 运行环境', 'Agent runtime') + '<span class="tag" id="ar-badge" hidden></span></h1></div>'
-    + '<p class="lead">' + h('离线 Python 与办公库（Word / Excel / PPT / PDF）供 Agent 运行脚本使用，不需要管理员权限。', 'Offline Python and office libraries (Word / Excel / PPT / PDF) used by Agent scripts without administrator privileges.') + '</p>'
+    + '<p class="managed-banner" id="ar-external-note" hidden>' + h('当前连接的是外部服务或终端里已启动的 DSH 实例，内置 Python 仅在由客户端自行启动本地服务时生效。', 'Currently connected to an external or terminal-started DSH server. Built-in Python only applies to client-started local services.') + '</p>'
+    + '<p class="lead" id="ar-hero-lead">' + h('离线 Python 与办公库（Word / Excel / PPT / PDF）供 Agent 运行脚本使用，不需要管理员权限。', 'Offline Python and office libraries (Word / Excel / PPT / PDF) used by Agent scripts without administrator privileges.') + '</p>'
     + '<div class="group">'
     + '<div class="row"><div class="row-text"><div class="row-label">Python</div><div class="row-help path-text" id="ar-python-detail"></div></div>'
     + '<span class="state" id="ar-python-state"></span></div>'
     + '<div class="row stack" id="ar-progress-row" hidden><p class="status-text" id="ar-progress-text"></p>'
     + '<div class="progress" id="ar-progress-bar" style="margin-top:8px"><span></span></div></div>'
-    + '<div class="row"><div class="row-text"><div class="row-label">' + h('办公库', 'Office libraries') + '</div><div class="row-help">' + h('openpyxl、python-docx、python-pptx 等办公处理库', 'openpyxl, python-docx, python-pptx and related document libraries') + '</div></div>'
+    + '<div class="row"><div class="row-text"><div class="row-label">' + h('办公库', 'Office libraries') + '</div><div class="row-help" id="ar-office-detail">' + h('openpyxl、python-docx、python-pptx 等办公处理库', 'openpyxl, python-docx, python-pptx and related document libraries') + '</div></div>'
     + '<span class="state" id="ar-office-state"></span></div>'
     + '<div class="row"><div class="row-text"><div class="row-label">' + h('版本与来源', 'Version & trust') + '</div><div class="row-help" id="ar-version-detail"></div></div>'
     + '<div class="row-value" id="ar-trust-label"></div></div>'
@@ -298,16 +299,26 @@ export function renderSettingsPageHtml(chinese: boolean, icon: string): string {
     + '</div>'
     + '<p class="caption" id="ar-source-note" style="margin:8px 0 0"></p>'
     + '</div>'
-    + '<h2 class="group-title">' + h('操作', 'Actions') + '</h2>'
+    + '<h2 class="group-title">' + h('维护与操作', 'Maintenance & actions') + '</h2>'
     + '<div class="group">'
-    + actionRow(h('导入运行时包', 'Import runtime pack'), h('从本地选择带官方签名的运行时 zip 文件导入', 'Import a signed offline runtime zip file from disk'),
-      '<button type="button" id="ar-import">' + h('导入运行时包', 'Import runtime pack') + '</button>')
-    + actionRow(h('完整性修复', 'Integrity repair'), h('重新校验并修复已导入的内置运行时', 'Re-verify and repair the installed runtime pack'),
-      '<button type="button" id="ar-repair">' + h('修复', 'Repair') + '</button>')
-    + actionRow(h('移除内置运行时', 'Remove built-in runtime'), h('释放磁盘空间并关闭自动导入（仅个人模式）', 'Free disk space and disable auto-import (personal mode only)'),
+    + actionRow(h('环境检测', 'Environment check'), h('重新检测本机 Python 与办公库就绪状态', 'Re-detect local Python and office libraries'),
+      '<button type="button" id="ar-recheck">' + h('重新检测', 'Re-check') + '</button>')
+    + actionRow(h('一键安装内置运行时', 'Install built-in runtime'), h('直接从客户端安装包解压离线 Python 3.12 与办公库', 'Unpack the bundled offline Python 3.12 and office libraries'),
+      '<button type="button" id="ar-install" class="primary" hidden>' + h('一键安装内置运行时', 'Install built-in runtime') + '</button>')
+    + actionRow(h('校验与重装内置运行时', 'Verify & reinstall'), h('重新校验所有文件完整性，异常时自动重新安装恢复', 'Re-verify and cleanly reinstall the installed runtime pack'),
+      '<button type="button" id="ar-repair">' + h('校验并重装', 'Verify & reinstall') + '</button>')
+    + actionRow(h('手动导入离线包 (.zip)', 'Import offline pack (.zip)'), h('高级：从本地选择带官方签名的运行时 zip 文件导入', 'Advanced: import a signed offline runtime zip file from disk'),
+      '<button type="button" id="ar-import">' + h('选择文件导入', 'Choose .zip file') + '</button>')
+    + actionRow(h('诊断信息', 'Diagnostics info'), h('复制当前 Agent 运行环境摘要以便排查问题', 'Copy Agent runtime environment summary for troubleshooting'),
+      '<button type="button" id="ar-copy">' + h('复制诊断信息', 'Copy diagnostics') + '</button>')
+    + actionRow(h('移除内置运行时', 'Remove built-in runtime'), h('释放约 250 MB 磁盘空间并关闭自动导入（仅个人模式，随时可重装）', 'Free ~250 MB and disable auto-import (personal mode only)'),
       '<button type="button" id="ar-remove" class="danger">' + h('移除', 'Remove') + '</button>')
-    + actionRow(h('环境信息', 'Environment info'), h('复制当前 Agent 运行环境摘要以便排查问题', 'Copy Agent runtime environment summary for troubleshooting'),
-      '<button type="button" id="ar-copy">' + h('复制环境信息', 'Copy environment info') + '</button>')
+    + '<div class="row" id="ar-remove-confirm" role="alert" hidden><div class="row-text"><div class="row-help" style="margin-top:0">'
+    + h('确认移除内置运行时并关闭自动导入？之后可随时重新安装。', 'Remove the built-in runtime and disable auto-import? You can reinstall it any time.')
+    + '</div></div><div class="row-end">'
+    + '<button type="button" id="ar-remove-cancel">' + h('取消', 'Cancel') + '</button>'
+    + '<button type="button" id="ar-remove-confirm-go" class="danger">' + h('确认移除', 'Confirm remove') + '</button>'
+    + '</div></div>'
     + '</div>'
     + '<p class="caption status-text" id="ar-action-status" role="status" aria-live="polite"></p>'
     + '</section>'

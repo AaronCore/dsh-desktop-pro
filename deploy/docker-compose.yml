@@ -15,6 +15,11 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgres://dsh:${POSTGRES_PASSWORD}@postgres:5432/dsh
+      # Uploaded runtime packs and desktop installers must survive container recreation.
+      DSH_RUNTIME_PACKS_DIR: /data/runtime-packs
+      DSH_CLIENT_RELEASES_DIR: /data/client-releases
+    volumes:
+      - server-data:/data
     ports:
       - "${DSH_PORT:-8080}:8080"
     depends_on:
@@ -59,3 +64,4 @@ services:
 
 volumes:
   postgres:
+  server-data:

@@ -927,6 +927,124 @@ try {
       }
     }
   }
+  {
+    // Transient truncated/interrupted desired-state responses retry once transparently;
+    // persistent body/JSON errors report network/malformed errors (never fake signature mismatch);
+    // concurrent checkNow() coalesces and watchLoop backs off instead of tight-looping when tick() fails.
+    const org = generateOrganizationKey()
+    let mode = 'ok'
+    let desiredCalls = 0
+    let watchCalls = 0
+    const mockServer = createServer((req, res) => {
+      const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+      if (path === '/v1/auth/token') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ access_token: 'at1', token_type: 'Bearer', expires_in: 3600, refresh_token: 'rt2', user: { id: 'u1', email: 'u@example.com', name: 'U' } }))
+        return
+      }
+      if (path === '/v1/desired-state/watch') {
+        watchCalls += 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ revision: 9, changed: mode === 'always-empty' }))
+        return
+      }
+      if (path === '/v1/desired-state') {
+        desiredCalls += 1
+        if (mode === 'transient-truncated') {
+          mode = 'ok'
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+          res.end('{"payload":')
+          return
+        }
+        if (mode === 'always-empty') {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+          res.end('')
+          return
+        }
+        if (mode === 'html-200') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+          res.end('<html>proxy error</html>')
+          return
+        }
+        if (mode === 'slow-ok') {
+          setTimeout(() => {
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+            res.end(JSON.stringify(signDocument({ ...base, revision: 9 }, org.privateKeyPem)))
+          }, 80)
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify(signDocument({ ...base, revision: 9 }, org.privateKeyPem)))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{}')
+    })
+    await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve))
+    const addr = mockServer.address()
+    const baseUrl = 'http://127.0.0.1:' + String(addr.port)
+    const clientHome = join(work, 'sync-resilience-client')
+    const entRoot = join(clientHome, 'enterprise')
+    const emptyManaged = join(work, 'sync-resilience-managed')
+    mkdirSync(entRoot, { recursive: true })
+    mkdirSync(emptyManaged, { recursive: true })
+    const kp = generateKeyPairSync('ed25519')
+    writeFileSync(join(emptyManaged, 'enrollment.json'), JSON.stringify({ schema: 'dsh-desktop-pro/enrollment', version: 1, server: baseUrl, organization: { id: 'acme', name: 'Acme' }, keys: [org.record] }))
+    writeFileSync(join(entRoot, 'session.json'), JSON.stringify({ server: baseUrl, user: { id: 'u1', email: 'u@example.com', name: 'U' }, sealed: PLAIN_CODEC.seal('rt1') }))
+    writeFileSync(join(entRoot, 'device.json'), JSON.stringify({
+      server: baseUrl, deviceId: 'dev_1',
+      publicKey: kp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+      privateKey: PLAIN_CODEC.seal(kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()),
+    }))
+    let statusChanges = 0
+    const ctrl = createEnterpriseController({
+      clientHome, managedDir: emptyManaged, clientVersion: '1.0.0', chinese: () => true,
+      policyPluginPath: () => policy, secrets: () => PLAIN_CODEC, openBrowser: async () => {},
+      runPluginCommand: async () => ({ ok: true, output: '' }), dshVersion: () => undefined,
+      onStatusChanged: () => { statusChanges += 1 },
+      log: () => {}, pollIntervalMs: 60_000, offlineRetryBaseMs: 80, offlineRetryMaxMs: 240,
+    })
+    try {
+      // 1. Transient truncated JSON retries once transparently.
+      mode = 'transient-truncated'
+      assert.deepEqual(await ctrl.prepare(false), { kind: 'ready' })
+      assert.equal(desiredCalls, 2, 'transient truncated JSON retries once and succeeds')
+      assert.equal(ctrl.status().offline, false)
+
+      ctrl.startPolling(() => {})
+
+      // 2. Concurrent checkNow() calls coalesce into a single in-flight desired-state request.
+      const beforeCoalesce = desiredCalls
+      mode = 'slow-ok'
+      await Promise.all([ctrl.checkNow(), ctrl.checkNow(), ctrl.checkNow()])
+      assert.equal(desiredCalls - beforeCoalesce, 1, 'concurrent checkNow() calls coalesce into one in-flight fetch')
+
+      // 3. Non-JSON HTML 200 reports malformed JSON (never fake signature mismatch).
+      mode = 'html-200'
+      assert.equal(await ctrl.checkNow(), 'failed')
+      const htmlProblem = ctrl.status().problems[0] ?? ''
+      assert.match(htmlProblem, /not valid JSON/, 'HTML 200 reports malformed JSON with diagnostic detail')
+      assert.doesNotMatch(htmlProblem, /desired state signature \$ must be an object/, 'must not disguise JSON parse failure as signature failure')
+
+      // 4. Persistent empty body with watch returning changed:true backs off instead of tight-looping.
+      mode = 'always-empty'
+      await ctrl.checkNow()
+      const emptyProblem = ctrl.status().problems[0] ?? ''
+      assert.match(emptyProblem, /empty desired state response/, 'empty body is reported as network/empty response')
+      assert.doesNotMatch(emptyProblem, /desired state signature \$ must be an object/)
+      const watchBefore = watchCalls
+      const changesBefore = statusChanges
+      await new Promise(resolve => setTimeout(resolve, 260))
+      assert.ok(watchCalls - watchBefore <= 4, 'watchLoop backs off when tick() keeps failing instead of tight-looping (got ' + String(watchCalls - watchBefore) + ')')
+      assert.equal(statusChanges, changesBefore, 'repeated identical offline failures do not spam onStatusChanged')
+      assert.equal(ctrl.status().offline, true)
+      console.log('✓ desired-state retries transient body glitches, separates transport/JSON errors from signature checks, coalesces ticks, and backs off watchLoop')
+    } finally {
+      ctrl.stop()
+      mockServer.closeAllConnections()
+      await new Promise(resolve => mockServer.close(resolve))
+    }
+  }
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

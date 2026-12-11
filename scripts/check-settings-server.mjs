@@ -44,8 +44,10 @@ try {
     switchConnectionMode: async () => ({ switched: true }),
     enterpriseSkills: async () => ({ ok: true, skills: [{ id: 'weekly', installed: true }] }),
     setEnterpriseSkill: async (value) => { calls.push({ name: 'skill', value }); return value?.id === 'weekly' ? { saved: true, skills: [] } : { saved: false, error: 'invalid request' } },
-    setAgentPythonSource: (value) => { calls.push({ name: 'arSource', value }); return value === 'bundled' || value === 'auto' ? { saved: true } : { saved: false, error: 'invalid source' } },
+    setAgentPythonSource: (value) => { calls.push({ name: 'arSource', value }); return value === 'bundled' || value === 'auto' ? { saved: true, needsInstall: value === 'bundled' } : { saved: false, error: 'invalid source' } },
     importAgentRuntimeZip: async () => ({ ok: true, version: '3.12.10-r1' }),
+    installAgentRuntimeBuiltin: async () => ({ ok: true, version: '3.12.10-r1' }),
+    recheckAgentRuntime: () => ({ ok: true }),
     repairAgentRuntime: async () => ({ ok: true }),
     removeAgentRuntime: async () => ({ ok: true }),
     copyAgentRuntimeInfo: () => ({ ok: true }),
@@ -138,10 +140,14 @@ try {
   assert.equal(reset, true)
   assert.equal((await request('desktop/update/install', {})).status, 400)
   assert.equal((await request('desktop/switch', {})).status, 200)
-  assert.equal((await request('desktop/agent-runtime/source', { source: 'bundled' })).status, 200)
+  const arSourceRes = await request('desktop/agent-runtime/source', { source: 'bundled' })
+  assert.equal(arSourceRes.status, 200)
+  assert.deepEqual(await arSourceRes.json(), { saved: true, needsInstall: true })
   assert.deepEqual(calls.at(-1), { name: 'arSource', value: 'bundled' })
   assert.equal((await request('desktop/agent-runtime/source', { source: 'invalid' })).status, 400)
   assert.deepEqual(await (await request('desktop/agent-runtime/import', {})).json(), { ok: true, version: '3.12.10-r1' })
+  assert.deepEqual(await (await request('desktop/agent-runtime/install', {})).json(), { ok: true, version: '3.12.10-r1' })
+  assert.deepEqual(await (await request('desktop/agent-runtime/recheck', {})).json(), { ok: true })
   assert.deepEqual(await (await request('desktop/agent-runtime/repair', {})).json(), { ok: true })
   assert.deepEqual(await (await request('desktop/agent-runtime/remove', {})).json(), { ok: true })
   assert.deepEqual(await (await request('desktop/agent-runtime/copy', {})).json(), { ok: true })

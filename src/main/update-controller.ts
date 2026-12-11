@@ -12,6 +12,7 @@ import { renderUpdatePromptPageUrl, updatePromptStateScript } from './pages/upda
 import { renderReleaseNotes } from './release-notes.ts'
 import {
   AUTO_CHECK_DELAY_MS,
+  compareVersions,
   defaultGithubApiUrl,
   defaultUpdateFeedUrl,
   describeFetchError,
@@ -20,6 +21,7 @@ import {
   manualCheckAnswer,
   RELEASES_PAGE_URL,
   resolveManagedUpdateSource,
+  type ManagedUpdatePolicy,
   type UpdateInfo,
   type UpdateState
 } from './updater.ts'
@@ -42,8 +44,10 @@ interface Options {
   getWebUiEverLoaded: () => boolean
   confirmClose: () => Promise<boolean>
   stopRuntimeForUpdate: () => Promise<void>
-  /** An organisation's update settings: an intranet feed, or no automatic checks. */
-  managedUpdates?: () => { feedUrl?: string; autoCheck?: boolean } | undefined
+  /** An organisation's update settings: an intranet feed, auto-check, or mandatory upgrade. */
+  managedUpdates?: () => ManagedUpdatePolicy | undefined
+  /** Invoked when a previously active mandatory update block is lifted (e.g. policy rolled back or unpublished). */
+  onMandatoryUpdateCleared?: () => void
 }
 
 export function createUpdateController(services: Options) {
@@ -120,6 +124,7 @@ export function createUpdateController(services: Options) {
       currentVersion: desktopClientVersion(),
       get feedUrl() { return updateSource().feedUrl },
       get githubApiUrl() { return updateSource().githubApiUrl },
+      managedPolicy: () => services.managedUpdates?.(),
       allowEnvOverrides,
       platform: process.platform,
       arch: process.arch,
@@ -243,11 +248,12 @@ export function createUpdateController(services: Options) {
 
 
   let updatePromptWindow: BrowserWindow | null = null
+  let updatePromptMandatory = false
 
   function paintUpdatePromptState(state: UpdateState): void {
     const prompt = updatePromptWindow
     if (prompt === null || prompt.isDestroyed() || prompt.webContents.isDestroyed()) return
-    void prompt.webContents.executeJavaScript(updatePromptStateScript(state, localeChinese()))
+    void prompt.webContents.executeJavaScript(updatePromptStateScript(state, localeChinese(), updatePromptMandatory || state.mandatory === true))
       .catch(() => { /* The user may close the prompt while a progress update is queued. */ })
   }
 
@@ -258,18 +264,25 @@ export function createUpdateController(services: Options) {
    * settings. Keeping release notes in a bounded reading pane prevents a long
    * changelog from turning a decision into a full-screen wall of text.
    */
-  function updatePromptPageUrl(info: UpdateInfo): string {
-    return renderUpdatePromptPageUrl(info, localeChinese(), loadingIconTag(), updateDialogCopy())
+  function updatePromptPageUrl(info: UpdateInfo, mandatory: boolean): string {
+    return renderUpdatePromptPageUrl(info, localeChinese(), loadingIconTag(), updateDialogCopy(), process.platform, mandatory)
   }
 
 
-  function showUpdateAvailableDialog(info: UpdateInfo): void {
+  async function showUpdateAvailableDialog(info: UpdateInfo, mandatory = false): Promise<boolean> {
     const mainWindow = services.getMainWindow()
     const desktopUpdater = services.getDesktopUpdater()
-    if (devFlag('DSH_DESKTOP_SKIP_UPDATE_PROMPT')) return
+    if (devFlag('DSH_DESKTOP_SKIP_UPDATE_PROMPT')) return false
     if (updatePromptWindow !== null && !updatePromptWindow.isDestroyed()) {
-      if (!backgroundTestWindows) updatePromptWindow.focus()
-      return
+      if (mandatory && !updatePromptMandatory) {
+        const previous = updatePromptWindow
+        updatePromptWindow = null
+        updatePromptMandatory = false
+        previous.destroy()
+      } else {
+        if (!backgroundTestWindows) updatePromptWindow.focus()
+        return true
+      }
     }
     const owner = mainWindow
     const prompt = new BrowserWindow({
@@ -278,11 +291,14 @@ export function createUpdateController(services: Options) {
       minWidth: 520,
       minHeight: 460,
       maxWidth: 720,
-      title: localeChinese() ? '应用更新' : 'App update',
+      title: mandatory
+        ? (localeChinese() ? '强制应用更新' : 'Mandatory app update')
+        : (localeChinese() ? '应用更新' : 'App update'),
       icon: services.windowIcon(),
       resizable: true,
       minimizable: false,
       maximizable: false,
+      closable: !mandatory,
       backgroundColor: windowBackgroundColor(),
       show: false,
       ...(owner !== null && !owner.isDestroyed() ? { parent: owner, modal: useNativeWindowModals } : {}),
@@ -293,10 +309,12 @@ export function createUpdateController(services: Options) {
       },
     })
     updatePromptWindow = prompt
+    updatePromptMandatory = mandatory
     // Start with enough room for the longest supported notes, then shrink the
-    // hidden window to its natural content height. The footer remains at the
-    // bottom and a short changelog does not leave a blank half-window below it.
-    prompt.webContents.once('did-finish-load', () => {
+    // hidden window to its natural content height. Keep repainting on reload
+    // (for example after an in-prompt recheck calls loadURL).
+    let initialRevealDone = false
+    prompt.webContents.on('did-finish-load', () => {
       if (desktopUpdater !== undefined) paintUpdatePromptState(desktopUpdater.getState())
       const measure = mainContentHeightScript(560)
       void prompt.webContents.executeJavaScript(measure, true)
@@ -306,11 +324,26 @@ export function createUpdateController(services: Options) {
           prompt.setContentSize(width, Math.max(430, Math.min(560, height)))
         })
         .catch(() => { })
-        .finally(() => { if (!prompt.isDestroyed()) showDesktopWindow(prompt) })
+        .finally(() => {
+          if (!initialRevealDone && !prompt.isDestroyed()) {
+            initialRevealDone = true
+            showDesktopWindow(prompt)
+          }
+        })
     })
-    prompt.on('closed', () => { if (updatePromptWindow === prompt) updatePromptWindow = null })
+    prompt.on('close', (event) => {
+      if (updatePromptMandatory && !services.getQuitting() && !installerHandoff) {
+        event.preventDefault()
+      }
+    })
+    prompt.on('closed', () => {
+      if (updatePromptWindow === prompt) {
+        updatePromptWindow = null
+        updatePromptMandatory = false
+      }
+    })
     prompt.webContents.on('before-input-event', (_event, input) => {
-      if (input.type === 'keyDown' && input.key === 'Escape') prompt.close()
+      if (!updatePromptMandatory && input.type === 'keyDown' && input.key === 'Escape') prompt.close()
     })
     const handleAction = (targetUrl: string): boolean => {
       if (!targetUrl.startsWith('dsh-update-action:')) return false
@@ -323,6 +356,24 @@ export function createUpdateController(services: Options) {
         })
         return true
       }
+      if (action === 'recheck') {
+        const phase = desktopUpdater?.getState().phase
+        if (phase === 'checking' || (phase !== undefined && installInProgress(phase))) return true
+        void desktopUpdater?.check().then((result) => {
+          if (result.hasUpdate && !prompt.isDestroyed()) {
+            void prompt.loadURL(updatePromptPageUrl(result.info, updatePromptMandatory)).catch(() => { })
+          }
+        })
+        return true
+      }
+      if (action === 'quit') {
+        const phase = desktopUpdater?.getState().phase
+        if (phase !== undefined && installInProgress(phase)) return true
+        updatePromptMandatory = false
+        app.quit()
+        return true
+      }
+      if (updatePromptMandatory) return true
       if (action === 'ignore') {
         const phase = desktopUpdater?.getState().phase
         if (phase !== undefined && installInProgress(phase)) return true
@@ -343,7 +394,18 @@ export function createUpdateController(services: Options) {
       event.preventDefault()
       if (!handleAction(targetUrl) && /^https?:\/\//i.test(targetUrl)) openExternal(targetUrl)
     })
-    void prompt.loadURL(updatePromptPageUrl(info)).catch(() => { prompt.close() })
+    try {
+      await prompt.loadURL(updatePromptPageUrl(info, mandatory))
+      return !prompt.isDestroyed()
+    } catch (error) {
+      console.warn('[desktop] failed to load update prompt: ' + describeFetchError(error))
+      if (updatePromptWindow === prompt) {
+        updatePromptWindow = null
+        updatePromptMandatory = false
+      }
+      if (!prompt.isDestroyed()) prompt.destroy()
+      return false
+    }
   }
 
 
@@ -377,7 +439,7 @@ export function createUpdateController(services: Options) {
     if (!prompt || devFlag('DSH_DESKTOP_SKIP_UPDATE_PROMPT')) return
     const copy = updateDialogCopy()
     if (result.hasUpdate) {
-      showUpdateAvailableDialog(result.info)
+      void showUpdateAvailableDialog(result.info, desktopUpdater.getState().mandatory === true)
       return
     }
     const state = desktopUpdater.getState()
@@ -551,6 +613,65 @@ export function createUpdateController(services: Options) {
   let autoUpdateCheckScheduled = false
 
 
+  function clearMandatoryPrompt(): void {
+    const hadMandatory = updatePromptMandatory
+    if (updatePromptMandatory && updatePromptWindow !== null && !updatePromptWindow.isDestroyed()) {
+      updatePromptMandatory = false
+      updatePromptWindow.destroy()
+    } else {
+      updatePromptMandatory = false
+    }
+    if (hadMandatory) services.onMandatoryUpdateCleared?.()
+  }
+
+
+  /**
+   * Enforce an organisation mandatory update policy. Returns true only when a
+   * downloadable installer exists for this platform and the blocking mandatory
+   * prompt actually loaded — never locking out the client on an empty feed,
+   * missing platform asset, or prompt load failure.
+   */
+  async function enforceMandatoryUpdate(): Promise<boolean> {
+    const desktopUpdater = services.getDesktopUpdater()
+    if (desktopUpdater === undefined || services.getQuitting() || devFlag('DSH_DESKTOP_SKIP_UPDATE_PROMPT')) return false
+    const policy = services.managedUpdates?.()
+    if (policy?.force !== true) {
+      clearMandatoryPrompt()
+      return false
+    }
+    const minVer = policy.minVersion?.trim()
+    const belowMin = minVer !== undefined && minVer !== '' && compareVersions(desktopClientVersion(), minVer) < 0
+    if (minVer !== undefined && minVer !== '' && !belowMin) {
+      clearMandatoryPrompt()
+      return false
+    }
+    const result = await desktopUpdater.check()
+    if (services.getQuitting()) return false
+    const state = desktopUpdater.getState()
+    if (result.hasUpdate && result.info.downloadUrl !== '' && state.mandatory === true) {
+      return showUpdateAvailableDialog(result.info, true)
+    }
+    if (belowMin) {
+      console.warn('[desktop] mandatory update skipped: no downloadable installer for this platform (phase=' + state.phase + ')')
+    }
+    clearMandatoryPrompt()
+    return false
+  }
+
+
+  function onManagedUpdatesChanged(): void {
+    const desktopUpdater = services.getDesktopUpdater()
+    if (desktopUpdater === undefined || services.getQuitting()) return
+    desktopUpdater.notifyPolicyChanged()
+    const policy = services.managedUpdates?.()
+    if (policy?.force === true) {
+      void enforceMandatoryUpdate()
+      return
+    }
+    clearMandatoryPrompt()
+  }
+
+
   /**
    * Queue the one automatic check only after the official Web UI is usable.
    * A tray-resident session can run for days without a single reload, and the
@@ -559,16 +680,22 @@ export function createUpdateController(services: Options) {
    */
   function scheduleAutoUpdateCheck(): void {
     const desktopUpdater = services.getDesktopUpdater()
+    const policy = services.managedUpdates?.()
+    if (policy?.force === true) {
+      void enforceMandatoryUpdate()
+      return
+    }
     if (autoUpdateCheckScheduled || desktopUpdater === undefined || !desktopUpdater.shouldAutoCheck()) return
-    if (services.managedUpdates?.()?.autoCheck === false) return
+    if (policy?.autoCheck === false) return
     autoUpdateCheckScheduled = true
     setTimeout(() => {
       autoUpdateCheckScheduled = false
       const updater = desktopUpdater
       if (services.getQuitting() || updater === undefined) return
       void updater.check().then((result) => {
-        if (!result.hasUpdate || updater.getState().dismissed) return
-        showUpdateAvailableDialog(result.info)
+        const state = updater.getState()
+        if (!result.hasUpdate || (state.dismissed && state.mandatory !== true)) return
+        void showUpdateAvailableDialog(result.info, state.mandatory === true)
       })
     }, AUTO_CHECK_DELAY_MS).unref()
   }
@@ -623,5 +750,5 @@ export function createUpdateController(services: Options) {
 
 
   function isInstallerHandoff(): boolean { return installerHandoff }
-  return { createDesktopUpdater, updateStateForCaller, broadcastUpdateState, showUpdateAvailableDialog, handleManualUpdateCheck, scheduleQuitAfterWindowsInstall, installDesktopUpdate, scheduleLegacyBundleNotice, scheduleAutoUpdateCheck, schedulePeriodicAutoUpdateChecks, updateStateForPage, renderedNotesHtml, pageUpdateState, getUpdatePromptWindow, isInstallerHandoff }
+  return { createDesktopUpdater, updateStateForCaller, broadcastUpdateState, showUpdateAvailableDialog, handleManualUpdateCheck, scheduleQuitAfterWindowsInstall, installDesktopUpdate, scheduleLegacyBundleNotice, scheduleAutoUpdateCheck, schedulePeriodicAutoUpdateChecks, enforceMandatoryUpdate, onManagedUpdatesChanged, updateStateForPage, renderedNotesHtml, pageUpdateState, getUpdatePromptWindow, isInstallerHandoff }
 }

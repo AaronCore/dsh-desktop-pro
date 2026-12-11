@@ -141,6 +141,14 @@ export async function readJson(req: IncomingMessage, limit = 1_000_000): Promise
   }
 }
 
+export async function readJsonObject(req: IncomingMessage, limit = 1_000_000): Promise<Record<string, unknown>> {
+  const value = await readJson(req, limit)
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(400, 'invalid_json')
+  }
+  return value as Record<string, unknown>
+}
+
 export async function readForm(req: IncomingMessage, limit = 64_000): Promise<URLSearchParams> {
   return new URLSearchParams(await readBody(req, limit))
 }

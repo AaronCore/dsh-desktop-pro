@@ -26,7 +26,7 @@ import { createGateway } from './gateway.ts'
 import { createIdentitySources } from './identity/index.ts'
 import { createDirectorySync, type DirectorySync } from './identity/sync.ts'
 import {
-  bearer, cookies, createRouter, HttpError, readBuffer, readForm, readJson, readMultipart, readText, redirect, securityHeaders, sendHtml, sendJson, sendJsonCompressed, setCookie, type Context,
+  bearer, cookies, createRouter, HttpError, readBuffer, readForm, readJson, readJsonObject, readMultipart, readText, redirect, securityHeaders, sendHtml, sendJson, sendJsonCompressed, setCookie, type Context,
 } from './http.ts'
 import { migrate } from './migrations.ts'
 import { createMarket, isValidPackageName, SKILL_DISTRIBUTIONS, type LibrarySkill, type Market, type SkillDistribution } from './market.ts'
@@ -37,10 +37,11 @@ import {
   PRESET_SKILLS, PRESET_SKILLS_BY_ID, PRESET_SKILLS_CATALOG_VERSION, PRESET_SKILLS_SOURCES, presetCatalogEntries,
 } from './preset-skills-catalog.ts'
 import { startRetention } from './retention.ts'
+import { createClientReleaseStore, type ClientReleaseStore } from './client-releases.ts'
 import { createRuntimePackStore, type RuntimePackStore } from './runtime-packs.ts'
 import { installMcpProxy, MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import { installProxy, PROXY_PREFIX } from './proxy.ts'
-import { createStore, ROLES, tenantBranding, tenantPluginRegistry, type BindingTarget, type Role, type Store, type User } from './store.ts'
+import { createStore, ROLES, tenantBranding, tenantClientUpdatePolicy, tenantPluginRegistry, type BindingTarget, type Role, type Store, type User } from './store.ts'
 
 function redactMcp<T extends { config: ManagedMcpServer }>(item: T): T {
   return { ...item, config: redactMcpConfig(item.config) } as T
@@ -90,6 +91,7 @@ export interface App {
   metering: Metering
   market: Market
   runtimePacks: RuntimePackStore
+  clientReleases: ClientReleaseStore
   auth: Auth
   composer: Composer
   /** The upstream directory sync, when DSH_DIRECTORY is set. */
@@ -199,6 +201,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   const auth = createAuth(store, config, initialIdentity.signIn)
   const market = createMarket(db, store.tenantId, config, fetchImpl, sealer)
   const runtimePacks = createRuntimePackStore(db, store.tenantId, config)
+  const clientReleases = createClientReleaseStore(db, store.tenantId, config)
   await market.sealMcpConfigsAtRest()
   const metering = createMetering(db, store.tenantId, sealer, config)
   const composer = createComposer(
@@ -210,6 +213,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     config.gateway.kind === 'direct'
       ? async () => ({ models: await metering.models(), upstreams: await metering.upstreams() })
       : undefined,
+    () => clientReleases.publishedVersion(),
   )
   const router = createRouter()
   /** The server's own address, named on browser pages so people can see who serves them. */
@@ -294,9 +298,9 @@ export async function createApp(options: AppOptions): Promise<App> {
     return Number.isInteger(version) && version >= 1 && version <= 99 ? version : fallback
   }
 
-  /** MCP arrived in protocol 3; branding in protocol 4; model capabilities in protocol 5; agent runtime in protocol 6. Older clients reject unknown keys. */
-  function composeCapabilities(protocol: number): { mcp: boolean; branding: boolean; modelCapabilities: boolean; agentRuntime: boolean } {
-    return { mcp: protocol >= 3, branding: protocol >= 4, modelCapabilities: protocol >= 5, agentRuntime: protocol >= 6 }
+  /** MCP arrived in protocol 3; branding in protocol 4; model capabilities in protocol 5; agent runtime in protocol 6; mandatory client updates in protocol 7. Older clients reject unknown keys. */
+  function composeCapabilities(protocol: number): { mcp: boolean; branding: boolean; modelCapabilities: boolean; agentRuntime: boolean; forceUpdates: boolean } {
+    return { mcp: protocol >= 3, branding: protocol >= 4, modelCapabilities: protocol >= 5, agentRuntime: protocol >= 6, forceUpdates: protocol >= 7 }
   }
 
   router.get(API.discovery, async ({ req, res }) => {
@@ -2108,6 +2112,219 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, { ok: true })
   })
 
+  // ---------- server-hosted desktop client updates & releases ----------
+
+  router.get('/v1/client-updates/latest.json', async (ctx) => {
+    ctx.res.setHeader('cache-control', 'no-cache')
+    sendJson(ctx.res, 200, await clientReleases.publishedFeed())
+  })
+
+  router.get('/v1/client-updates/disabled.json', (ctx) => {
+    ctx.res.setHeader('cache-control', 'no-cache')
+    sendJson(ctx.res, 200, { version: '0.0.0', platforms: {} })
+  })
+
+  router.get('/v1/client-updates/files/:sha256/:filename', async (ctx) => {
+    const resolved = await clientReleases.resolveDownload(ctx.params['sha256'] ?? '')
+    if (resolved === undefined) throw new HttpError(404, 'client_asset_not_found')
+    let fh: Awaited<ReturnType<typeof open>>
+    try {
+      fh = await open(resolved.filePath, 'r')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HttpError(404, 'client_asset_not_found')
+      }
+      throw err
+    }
+    let closedByStream = false
+    try {
+      const fileStat = await fh.stat()
+      const etag = '"' + resolved.sha256 + '"'
+      ctx.res.setHeader('etag', etag)
+      ctx.res.setHeader('cache-control', 'public, max-age=31536000, immutable')
+      if (ctx.req.headers['if-none-match'] === etag) {
+        ctx.res.writeHead(304)
+        ctx.res.end()
+        return
+      }
+      const safeHeaderFilename = resolved.filename.replace(/["\\\r\n]/g, '_')
+      ctx.res.writeHead(200, {
+        'content-type': resolved.contentType,
+        'content-length': String(fileStat.size),
+        'content-disposition': `attachment; filename="${safeHeaderFilename}"`,
+      })
+      if (ctx.method === 'HEAD') {
+        ctx.res.end()
+        return
+      }
+      closedByStream = true
+      await pipeline(fh.createReadStream(), ctx.res)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ERR_STREAM_PREMATURE_CLOSE' && code !== 'ECONNRESET' && code !== 'EPIPE') {
+        console.warn('[server] client installer stream error:', err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      if (!closedByStream) await fh.close().catch(() => undefined)
+    }
+  })
+
+  router.get('/admin/api/client-updates', async (ctx) => {
+    await admin(ctx, false)
+    const [tenant, releases, activeDevices] = await Promise.all([
+      store.tenant(),
+      clientReleases.list(),
+      db.all<{ platform: string | null; arch: string | null; client_version: string | null; protocol: number | null }>(
+        "SELECT platform, arch, client_version, protocol FROM devices WHERE tenant_id = $1 AND status = 'active' AND (mode IS NULL OR mode <> 'personal')",
+        [store.tenantId],
+      ),
+    ])
+    const byVersion = new Map<string, number>()
+    const byPlatform = new Map<string, { os: string; arch: string; count: number }>()
+    let legacyProtocolCount = 0
+    for (const dev of activeDevices) {
+      const ver = (dev.client_version ?? '').trim() || 'unknown'
+      byVersion.set(ver, (byVersion.get(ver) ?? 0) + 1)
+      const os = (dev.platform ?? '').trim() || 'unknown'
+      const arch = (dev.arch ?? '').trim() || 'unknown'
+      const key = os + ':' + arch
+      const existing = byPlatform.get(key)
+      if (existing === undefined) byPlatform.set(key, { os, arch, count: 1 })
+      else existing.count += 1
+      if (Number(dev.protocol ?? 2) < 7) legacyProtocolCount += 1
+    }
+    const base = config.publicUrl.replace(/\/$/, '')
+    sendJson(ctx.res, 200, {
+      policy: tenantClientUpdatePolicy(tenant),
+      hostedFeedUrl: base + '/v1/client-updates/latest.json',
+      disabledFeedUrl: base + '/v1/client-updates/disabled.json',
+      serverVersion: SERVER_VERSION,
+      maxBytes: config.clientReleaseMaxBytes,
+      releases,
+      fleet: {
+        total: activeDevices.length,
+        legacyProtocolCount,
+        byVersion: [...byVersion.entries()].map(([version, count]) => ({ version, count })).sort((a, b) => b.count - a.count || a.version.localeCompare(b.version)),
+        byPlatform: [...byPlatform.values()].sort((a, b) => b.count - a.count),
+      },
+    })
+  })
+
+  router.patch('/admin/api/client-updates/policy', async (ctx) => {
+    const me = await admin(ctx)
+    const body = await readJsonObject(ctx.req) as {
+      mode?: unknown
+      feedUrl?: unknown
+      autoCheck?: unknown
+      force?: unknown
+      minVersion?: unknown
+    }
+    const updated = await store.updateTenant({ clientUpdatePolicy: body })
+    const policy = tenantClientUpdatePolicy(updated)
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'client-update.policy.updated',
+      target: updated.id,
+      detail: {
+        mode: policy.mode,
+        force: policy.force,
+        ...policy.minVersion !== undefined && { minVersion: policy.minVersion },
+        ...policy.autoCheck !== undefined && { autoCheck: policy.autoCheck },
+      },
+    })
+    sendJson(ctx.res, 200, { policy, revision: updated.config_revision })
+  })
+
+  router.post('/admin/api/client-updates/releases', async (ctx) => {
+    const me = await admin(ctx)
+    const body = await readJsonObject(ctx.req) as { version?: unknown; notes?: unknown }
+    const saved = await clientReleases.saveRelease(body.version, { notes: body.notes }, me.id)
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'client-release.saved',
+      target: saved.version,
+      detail: { status: saved.status },
+    })
+    sendJson(ctx.res, 200, saved)
+  })
+
+  router.post('/admin/api/client-updates/releases/:version/assets', async (ctx) => {
+    const me = await admin(ctx)
+    const version = ctx.params['version'] ?? ''
+    const platform = ctx.url.searchParams.get('platform') ?? ''
+    const filename = ctx.url.searchParams.get('filename') ?? undefined
+    const uploaded = await clientReleases.uploadAssetFromStream(ctx.req, { version, platform, filename }, me.id)
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'client-release.asset.uploaded',
+      target: uploaded.version + '/' + uploaded.platform,
+      detail: {
+        version: uploaded.version,
+        platform: uploaded.platform,
+        filename: uploaded.filename,
+        sha256: uploaded.sha256,
+        sizeBytes: uploaded.sizeBytes,
+      },
+    })
+    sendJson(ctx.res, 200, uploaded)
+  })
+
+  router.delete('/admin/api/client-updates/releases/:version/assets/:platform', async (ctx) => {
+    const me = await admin(ctx)
+    const removed = await clientReleases.deleteAsset(ctx.params['version'] ?? '', ctx.params['platform'] ?? '')
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'client-release.asset.deleted',
+      target: removed.version + '/' + removed.platform,
+      detail: { version: removed.version, platform: removed.platform, filename: removed.filename },
+    })
+    sendJson(ctx.res, 200, { ok: true })
+  })
+
+  router.post('/admin/api/client-updates/releases/:version/publish', async (ctx) => {
+    const me = await admin(ctx)
+    const published = await clientReleases.publishRelease(ctx.params['version'] ?? '')
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'client-release.published',
+      target: published.version,
+      detail: { platforms: published.assets.filter(a => a.filePresent).map(a => a.platform).join(',') },
+    })
+    sendJson(ctx.res, 200, published)
+  })
+
+  router.post('/admin/api/client-updates/unpublish', async (ctx) => {
+    const me = await admin(ctx)
+    const result = await clientReleases.unpublishRelease()
+    if (result.version !== null) {
+      await store.audit({
+        actorType: 'admin',
+        actorId: me.id,
+        action: 'client-release.unpublished',
+        target: result.version,
+      })
+    }
+    sendJson(ctx.res, 200, { ok: true, previousVersion: result.version })
+  })
+
+  router.delete('/admin/api/client-updates/releases/:version', async (ctx) => {
+    const me = await admin(ctx)
+    const removed = await clientReleases.deleteRelease(ctx.params['version'] ?? '')
+    await store.audit({
+      actorType: 'admin',
+      actorId: me.id,
+      action: 'client-release.deleted',
+      target: removed.version,
+      detail: { assetsRemoved: removed.assetsRemoved },
+    })
+    sendJson(ctx.res, 200, { ok: true })
+  })
+
   let skillsListCache: { revision: number; list: Promise<LibrarySkill[]> } | undefined
   async function cachedSkills(): Promise<LibrarySkill[]> {
     const revision = (await store.tenant()).config_revision
@@ -2393,9 +2610,13 @@ export async function createApp(options: AppOptions): Promise<App> {
       sendJson(res, 500, { error: 'internal' })
     }).catch(() => { if (!res.headersSent) sendJson(res, 500, { error: 'internal' }) })
   })
+  // Keep idle HTTP/1.1 sockets open longer than client/proxy reuse windows
+  // (e.g. Docker Desktop port forwarding), avoiding 5s FIN races.
+  server.keepAliveTimeout = 65_000
+  server.headersTimeout = 70_000
 
   return {
-    server, store, metering, market, runtimePacks, auth, composer,
+    server, store, metering, market, runtimePacks, clientReleases, auth, composer,
     get directory() { return directory },
     listen: () => new Promise((resolve) => {
       server.listen(config.port, config.host, () => {

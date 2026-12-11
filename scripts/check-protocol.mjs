@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
 import {
-  canonicalJson, checkDeviceProof, createDeviceProof, generateOrganizationKey, logoToSafeImageUrl, mergeProfiles, signDocument,
+  canonicalJson, checkDeviceProof, createDeviceProof, generateOrganizationKey, logoToSafeImageUrl, mergeProfiles, PROTOCOL_VERSION, signDocument,
   usableOffline, validateDesiredState, validateEnrollment, validateProfileSpec, validateSafeLogoSvg, verifyDocument,
 } from '@dsh-desktop-pro/protocol'
 
@@ -197,3 +197,35 @@ assert.equal(arMerged.agentRuntime.packages['win-x64'].sha256, '1'.repeat(64))
 assert.equal(arMerged.agentRuntime.packages['mac-arm64'].sha256, '2'.repeat(64))
 assert.equal(validateProfileSpec(arMerged).ok, true)
 console.log('✓ agentRuntime policy validation and profile merge rules verified')
+
+// Mandatory client update policy validation & protocol v7
+assert.equal(PROTOCOL_VERSION, 7)
+const mandatoryDoc = validateDesiredState({
+  ...base,
+  updates: { feedUrl: 'https://intranet.example/v1/client-updates/latest.json', autoCheck: true, force: true, minVersion: '0.11.0-rc.1' },
+})
+assert.equal(mandatoryDoc.ok, true)
+assert.equal(mandatoryDoc.value.updates.force, true)
+assert.equal(mandatoryDoc.value.updates.minVersion, '0.11.0-rc.1')
+for (const [label, updatesDoc, path] of [
+  ['non-boolean force', { force: 'yes' }, '$.updates.force'],
+  ['invalid minVersion prefix', { force: true, minVersion: 'v0.11.0' }, '$.updates.minVersion'],
+  ['invalid minVersion text', { force: true, minVersion: 'latest' }, '$.updates.minVersion'],
+  ['unknown updates key', { channel: 'beta' }, '$.updates.channel'],
+]) {
+  const res = validateDesiredState({ ...base, updates: updatesDoc })
+  assert.equal(res.ok, false, label)
+  assert.equal(res.path, path, label + ': ' + JSON.stringify(res))
+}
+const mergedUpdates = mergeProfiles([
+  { updates: { feedUrl: 'https://server.example/v1/client-updates/latest.json', autoCheck: true, force: true, minVersion: '0.11.0' } },
+  { updates: { minVersion: '0.12.0' } },
+])
+assert.deepEqual(mergedUpdates.updates, {
+  feedUrl: 'https://server.example/v1/client-updates/latest.json',
+  autoCheck: true,
+  force: true,
+  minVersion: '0.12.0',
+})
+assert.equal(validateProfileSpec(mergedUpdates).ok, true)
+console.log('✓ mandatory client update policy (force/minVersion) validation and profile merge verified')

@@ -30,7 +30,7 @@ import type { Market } from './market.ts'
 import { hasMaskedMcpSecrets } from './mcp-credentials.ts'
 import { MCP_PROXY_PREFIX } from './mcp-proxy.ts'
 import type { CatalogModel } from './metering.ts'
-import { tenantBranding, tenantPluginRegistry, type Store, type User } from './store.ts'
+import { tenantBranding, tenantClientUpdatePolicy, tenantPluginRegistry, type Store, type User } from './store.ts'
 
 /** Reissue a gateway key this long before it expires. */
 const RENEW_BEFORE_MS = 3 * 24 * 60 * 60 * 1000
@@ -104,7 +104,7 @@ function credentialiseMcpSecrets(state: DesiredState): void {
 }
 
 /** Optional sections a client can parse. Older clients reject unknown keys wholesale, so newer sections are capability-gated. */
-export interface ComposeCapabilities { mcp?: boolean; branding?: boolean; modelCapabilities?: boolean; agentRuntime?: boolean }
+export interface ComposeCapabilities { mcp?: boolean; branding?: boolean; modelCapabilities?: boolean; agentRuntime?: boolean; forceUpdates?: boolean }
 
 export interface CatalogSnapshot {
   models: CatalogModel[]
@@ -140,6 +140,7 @@ export function createComposer(
   gateway: GatewayAdapter | undefined,
   market?: Market,
   catalogSource?: () => Promise<CatalogSnapshot>,
+  publishedClientVersion?: () => Promise<string | undefined>,
 ): Composer {
   /** One entry per person, valid for one tenant revision and market-token rotation bucket. */
   const cache = new Map<string, { revision: number; marketBucket: number; content: Content }>()
@@ -147,7 +148,7 @@ export function createComposer(
   let cacheScope = ''
 
   /** The person's configuration without credentials. Pure: nothing is issued or written. */
-  async function content(person: User, includeMcp: boolean, includeBranding: boolean, includeModelCapabilities: boolean, includeAgentRuntime: boolean): Promise<Content> {
+  async function content(person: User, includeMcp: boolean, includeBranding: boolean, includeModelCapabilities: boolean, includeAgentRuntime: boolean, includeForceUpdates: boolean): Promise<Content> {
     const tenant = await store.tenant()
     const marketBucket = market === undefined ? 0 : market.tokenBucket()
     const scope = String(tenant.config_revision) + '|' + String(marketBucket)
@@ -155,7 +156,7 @@ export function createComposer(
       cache.clear()
       cacheScope = scope
     }
-    const cacheKey = person.id + '|' + (includeMcp ? 'm' : '-') + (includeBranding ? 'b' : '-') + (includeModelCapabilities ? 'c' : '-') + (includeAgentRuntime ? 'a' : '-')
+    const cacheKey = person.id + '|' + (includeMcp ? 'm' : '-') + (includeBranding ? 'b' : '-') + (includeModelCapabilities ? 'c' : '-') + (includeAgentRuntime ? 'a' : '-') + (includeForceUpdates ? 'u' : '-')
     const cached = cache.get(cacheKey)
     if (cached !== undefined && cached.revision === tenant.config_revision && cached.marketBucket === marketBucket) return cached.content
     const layers = await store.profilesFor(person)
@@ -163,7 +164,46 @@ export function createComposer(
     // wins, and its blocked plugins only add to the market's.
     const fromMarket = market === undefined ? undefined : await market.forPerson(person, scope)
     const orgPluginSettings = tenantPluginRegistry(tenant)
+    const orgUpdatePolicy = tenantClientUpdatePolicy(tenant)
+    const publicBase = config.publicUrl.replace(/\/$/, '')
     const base: ProfileSpec = {}
+    if (orgUpdatePolicy.mode === 'hosted') {
+      const publishedVer = publishedClientVersion === undefined ? undefined : await publishedClientVersion()
+      const updates: NonNullable<ProfileSpec['updates']> = {
+        feedUrl: publicBase + '/v1/client-updates/latest.json',
+        autoCheck: orgUpdatePolicy.autoCheck ?? true,
+      }
+      // Only enforce mandatory updates in hosted mode when a downloadable release is actually published;
+      // otherwise latest.json serves 0.0.0 and clients should stay on their current version.
+      if (orgUpdatePolicy.force && publishedVer !== undefined) {
+        updates.force = true
+        updates.minVersion = orgUpdatePolicy.minVersion ?? publishedVer
+      }
+      base.updates = updates
+    } else if (orgUpdatePolicy.mode === 'custom' && orgUpdatePolicy.feedUrl !== undefined) {
+      const updates: NonNullable<ProfileSpec['updates']> = {
+        feedUrl: orgUpdatePolicy.feedUrl,
+        autoCheck: orgUpdatePolicy.autoCheck ?? true,
+      }
+      if (orgUpdatePolicy.force) {
+        updates.force = true
+        if (orgUpdatePolicy.minVersion !== undefined) updates.minVersion = orgUpdatePolicy.minVersion
+      }
+      base.updates = updates
+    } else if (orgUpdatePolicy.mode === 'disabled') {
+      base.updates = {
+        feedUrl: publicBase + '/v1/client-updates/disabled.json',
+        autoCheck: false,
+      }
+    } else {
+      const updates: NonNullable<ProfileSpec['updates']> = {}
+      if (orgUpdatePolicy.autoCheck !== undefined) updates.autoCheck = orgUpdatePolicy.autoCheck
+      if (orgUpdatePolicy.force) {
+        updates.force = true
+        if (orgUpdatePolicy.minVersion !== undefined) updates.minVersion = orgUpdatePolicy.minVersion
+      }
+      if (Object.keys(updates).length > 0) base.updates = updates
+    }
     if (fromMarket !== undefined || orgPluginSettings.registry !== undefined || orgPluginSettings.fallbackRegistries !== undefined) {
       const plugins: NonNullable<ProfileSpec['plugins']> = {}
       if (fromMarket?.indexUrl !== undefined) plugins.indexes = [fromMarket.indexUrl]
@@ -241,6 +281,11 @@ export function createComposer(
     // were present, so the server strips the section for them per device.
     if (!includeMcp) delete merged.mcp
     if (!includeAgentRuntime) delete merged.agentRuntime
+    if (!includeForceUpdates && merged.updates !== undefined) {
+      delete merged.updates.force
+      delete merged.updates.minVersion
+      if (Object.keys(merged.updates).length === 0) delete merged.updates
+    }
     let hasProxiedMcp = false
     if (merged.mcp !== undefined && fromMarket !== undefined && fromMarket.proxiedMcpIds.size > 0) {
       const publicBase = config.publicUrl.replace(/\/$/, '')
@@ -412,6 +457,7 @@ export function createComposer(
       capabilities.branding !== false,
       capabilities.modelCapabilities !== false,
       capabilities.agentRuntime !== false,
+      capabilities.forceUpdates !== false,
     )
     // A fresh object each time: the cached one must not pick up a device's key.
     const state: DesiredState = { ...configuration.state, issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') }
@@ -436,11 +482,12 @@ export function createComposer(
       const includeBranding = capabilities?.branding !== false
       const includeModelCapabilities = capabilities?.modelCapabilities !== false
       const includeAgentRuntime = capabilities?.agentRuntime !== false
-      const state = await compose(person, deviceId, { mcp: includeMcp, branding: includeBranding, modelCapabilities: includeModelCapabilities, agentRuntime: includeAgentRuntime })
+      const includeForceUpdates = capabilities?.forceUpdates !== false
+      const state = await compose(person, deviceId, { mcp: includeMcp, branding: includeBranding, modelCapabilities: includeModelCapabilities, agentRuntime: includeAgentRuntime, forceUpdates: includeForceUpdates })
       const key = await store.signingKey()
       return {
         signed: signDocument(state, key.privateKeyPem),
-        fingerprint: deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities, includeAgentRuntime), await keyRow(deviceId)),
+        fingerprint: deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities, includeAgentRuntime, includeForceUpdates), await keyRow(deviceId)),
       }
     },
     async expected(devices) {
@@ -464,7 +511,8 @@ export function createComposer(
           const includeBranding = proto >= 4
           const includeModelCapabilities = proto >= 5
           const includeAgentRuntime = proto >= 6
-          out.set(device.id, deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities, includeAgentRuntime), keyOf.get(device.id)))
+          const includeForceUpdates = proto >= 7
+          out.set(device.id, deviceFingerprint(await content(person, includeMcp, includeBranding, includeModelCapabilities, includeAgentRuntime, includeForceUpdates), keyOf.get(device.id)))
         }
       }
       return out

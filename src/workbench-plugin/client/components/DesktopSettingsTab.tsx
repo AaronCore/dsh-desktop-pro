@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { describeAgentRuntime } from '../../../main/agent-runtime-copy.ts'
 import { formatMarketInstallationStatus } from '../../../main/market-status-copy.ts'
 import type { WorkbenchTabId } from '../bridge.ts'
 import { DesktopMonitorIcon, PinIcon, type UseWorkbenchHook } from '../icons.tsx'
 import type { ConnectionStatus, DesktopBridge, SmartRuntimeId, TranslateFn, UpdateState } from '../types.ts'
+import { AgentRuntimeSection } from './AgentRuntimeSection.tsx'
 
 export interface DesktopSettingsTabProps {
   useWorkbench: UseWorkbenchHook
@@ -17,7 +19,9 @@ export interface DesktopSettingsTabProps {
 export interface EnterpriseClientSettingsTabProps {
   useWorkbench: UseWorkbenchHook
   t: TranslateFn
+  isChinese: () => boolean
   onAction: (action: 'use-personal' | 'sign-out') => Promise<void>
+  onRefreshStatus: () => Promise<void>
   actionBusy: boolean
   bridge: DesktopBridge
 }
@@ -91,13 +95,16 @@ function updateSummaryText(state: UpdateState | null, t: TranslateFn): string {
 export function EnterpriseClientSettingsTab({
   useWorkbench,
   t,
+  isChinese,
   onAction,
+  onRefreshStatus,
   actionBusy,
   bridge,
 }: EnterpriseClientSettingsTabProps) {
   const status = useWorkbench(s => s.status)
   const update = useWorkbench(s => s.update)
   const [updateBusy, setUpdateBusy] = useState(false)
+  const chinese = isChinese()
 
   if (status === null) {
     return <div className="dsh_wb_settingsInner"><div className="dsh_wb_empty">Loading…</div></div>
@@ -158,6 +165,15 @@ export function EnterpriseClientSettingsTab({
         </div>
       )}
 
+      <AgentRuntimeSection
+        agentRuntime={status.agentRuntime}
+        connectionMode={status.mode}
+        chinese={chinese}
+        t={t}
+        bridge={bridge}
+        onRefreshStatus={onRefreshStatus}
+      />
+
       <div className="dsh_wb_group">
         <h3 className="dsh_wb_groupTitle">{t('set.update.title')}</h3>
         <div className="dsh_wb_groupCard">
@@ -167,6 +183,13 @@ export function EnterpriseClientSettingsTab({
                 <div className="dsh_wb_groupLabel">{t('set.update.current', { ver: update?.currentVersion ?? status.desktopVersion })}</div>
                 {ent?.updates?.feedManaged === true && (
                   <div className="dsh_wb_groupHint">{t('set.update.managedNote')}</div>
+                )}
+                {ent?.updates?.force === true && (
+                  <div className="dsh_wb_groupHint">
+                    {ent.updates.minVersion
+                      ? t('set.update.forceMinNote', { ver: ent.updates.minVersion })
+                      : t('set.update.forceNote')}
+                  </div>
                 )}
               </div>
               <div className="dsh_wb_groupControl">
@@ -300,9 +323,12 @@ export function PersonalDesktopPage({
     )
   }
 
-  const currentTab: 'connection' | 'enterprise' | 'updates' = activeTab === 'enterprise' || activeTab === 'updates'
-    ? activeTab
-    : 'connection'
+  const currentTab: 'connection' | 'runtime' | 'enterprise' | 'updates' =
+    activeTab === 'runtime' || activeTab === 'enterprise' || activeTab === 'updates'
+      ? activeTab
+      : 'connection'
+  const runtimeAttention = status.agentRuntime !== undefined
+    && describeAgentRuntime(status.agentRuntime, chinese).attention
 
   const ent = status.enterprise
   const offerOrg = ent !== undefined && ent.mode === 'personal' && ent.available !== undefined
@@ -520,8 +546,9 @@ export function PersonalDesktopPage({
         : ''
   const smartStatusError = draftRuntimes.length === 0 || (smartNote?.isError === true)
 
-  const tabs: Array<{ id: 'connection' | 'enterprise' | 'updates'; label: string }> = [
+  const tabs: Array<{ id: 'connection' | 'runtime' | 'enterprise' | 'updates'; label: string; attention?: boolean }> = [
     { id: 'connection', label: t('set.tab.connection') },
+    { id: 'runtime', label: t('set.tab.runtime'), attention: runtimeAttention },
     { id: 'enterprise', label: t('set.tab.enterprise') },
     { id: 'updates', label: t('set.tab.updates') },
   ]
@@ -572,7 +599,8 @@ export function PersonalDesktopPage({
             className={`dsh_wb_tab ${currentTab === tab.id ? 'is-active' : ''}`}
             onClick={() => { onSelectTab(tab.id) }}
           >
-            {tab.label}
+            <span>{tab.label}</span>
+            {tab.attention === true && <span className="dsh_wb_tabDot" aria-hidden="true" />}
           </button>
         ))}
       </div>
@@ -825,6 +853,17 @@ export function PersonalDesktopPage({
                 </div>
               </div>
             </>
+          )}
+
+          {currentTab === 'runtime' && (
+            <AgentRuntimeSection
+              agentRuntime={status.agentRuntime}
+              connectionMode={status.mode}
+              chinese={chinese}
+              t={t}
+              bridge={bridge}
+              onRefreshStatus={onRefreshStatus}
+            />
           )}
 
           {currentTab === 'enterprise' && (

@@ -45,6 +45,13 @@ interface Options {
   scheduleQuitAfterWindowsInstall: () => void
   isWorkbenchPluginActive?: () => boolean
   onWorkbenchMounted?: (info: { mounted: boolean; hasSidebar: boolean }) => void
+  setAgentPythonSource?: (value: unknown) => { saved: boolean; needsInstall?: boolean; error?: string } | Promise<{ saved: boolean; needsInstall?: boolean; error?: string }>
+  importAgentRuntimeZip?: () => Promise<{ ok: boolean; version?: string; activated?: boolean; error?: string; cancelled?: boolean }>
+  installAgentRuntimeBuiltin?: () => Promise<{ ok: boolean; version?: string; error?: string }>
+  recheckAgentRuntime?: () => { ok: boolean; error?: string } | Promise<{ ok: boolean; error?: string }>
+  repairAgentRuntime?: () => Promise<{ ok: boolean; error?: string }>
+  removeAgentRuntime?: () => Promise<{ ok: boolean; error?: string }>
+  copyAgentRuntimeInfo?: () => { ok: boolean; text?: string; error?: string }
 }
 
 export function createDesktopIpc(options: Options) {
@@ -110,6 +117,48 @@ export function createDesktopIpc(options: Options) {
       const caller = bridgeCaller(event)
       if (!caller.trusted) throw bridgeDenied()
       return options.setBundledMarketEnabled(enabled, caller.remote)
+    })
+    ipcMain.handle('desktop:agent-runtime:source', async (event, source: unknown) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      if (options.setAgentPythonSource === undefined) return { saved: false, error: 'agent runtime not configured' }
+      return options.setAgentPythonSource(source)
+    })
+    ipcMain.handle('desktop:agent-runtime:import', async (event) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      if (options.importAgentRuntimeZip === undefined) return { ok: false, error: 'agent runtime not configured' }
+      return options.importAgentRuntimeZip()
+    })
+    ipcMain.handle('desktop:agent-runtime:install', async (event) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      if (options.installAgentRuntimeBuiltin === undefined) return { ok: false, error: 'agent runtime not configured' }
+      return options.installAgentRuntimeBuiltin()
+    })
+    ipcMain.handle('desktop:agent-runtime:recheck', async (event) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      if (options.recheckAgentRuntime === undefined) return { ok: false, error: 'agent runtime not configured' }
+      return options.recheckAgentRuntime()
+    })
+    ipcMain.handle('desktop:agent-runtime:repair', async (event) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      if (options.repairAgentRuntime === undefined) return { ok: false, error: 'agent runtime not configured' }
+      return options.repairAgentRuntime()
+    })
+    ipcMain.handle('desktop:agent-runtime:remove', async (event) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      if (options.removeAgentRuntime === undefined) return { ok: false, error: 'agent runtime not configured' }
+      return options.removeAgentRuntime()
+    })
+    ipcMain.handle('desktop:agent-runtime:copy', (event) => {
+      const caller = bridgeCaller(event)
+      if (!caller.trusted || caller.remote) throw bridgeDenied()
+      if (options.copyAgentRuntimeInfo === undefined) return { ok: false, error: 'agent runtime not configured' }
+      return options.copyAgentRuntimeInfo()
     })
     ipcMain.handle('desktop:validate-deepseek-key', async (event, key: unknown) => {
       const caller = bridgeCaller(event)

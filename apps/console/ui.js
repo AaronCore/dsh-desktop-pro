@@ -208,7 +208,39 @@ export function relative(ms) {
   return new Date(ms).toLocaleDateString(dateLocale())
 }
 export const absolute = (ms) => (ms ? new Date(ms).toLocaleString(dateLocale()) : '—')
+export function timestamp(ms, timeZone) {
+  if (!ms || !Number.isFinite(Number(ms))) return '—'
+  const date = new Date(Number(ms))
+  if (Number.isNaN(date.getTime())) return '—'
+  const options = {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }
+  let parts
+  try {
+    parts = new Intl.DateTimeFormat('en-US', timeZone ? { ...options, timeZone } : options).formatToParts(date)
+  } catch {
+    parts = new Intl.DateTimeFormat('en-US', options).formatToParts(date)
+  }
+  const byType = Object.fromEntries(parts.map(part => [part.type, part.value]))
+  return `${byType.year}-${byType.month}-${byType.day} ${byType.hour}:${byType.minute}:${byType.second}`
+}
 export const timeCell = (ms) => h('span', { title: absolute(ms) }, relative(ms))
+export function timestampCell(ms, timeZone) {
+  if (!ms || !Number.isFinite(Number(ms))) return h('span', { class: 'faint' }, '—')
+  const date = new Date(Number(ms))
+  if (Number.isNaN(date.getTime())) return h('span', { class: 'faint' }, '—')
+  const exact = timestamp(ms, timeZone)
+  const tip = date.toISOString() + (timeZone ? ' (' + timeZone + ')' : '')
+  return h('div', { title: tip },
+    h('div', { class: 'cell-title num' }, exact),
+    h('div', { class: 'cell-sub' }, relative(ms)))
+}
 
 // ---------- toast ----------
 let toastHost

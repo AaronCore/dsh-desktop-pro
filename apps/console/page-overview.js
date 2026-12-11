@@ -58,7 +58,7 @@ function eventIcon(action) {
   if (action.startsWith('profile.') || action.startsWith('binding.')) return 'layers'
   if (action.startsWith('catalog.')) return 'cpu'
   if (action.startsWith('user.') || action.startsWith('users.') || action.startsWith('department.')) return 'people'
-  if (action.startsWith('device.')) return 'device'
+  if (action.startsWith('device.') || action.startsWith('client-update.') || action.startsWith('client-release.')) return 'device'
   if (action.startsWith('market.')) return 'store'
   if (action.startsWith('skill.')) return 'book'
   if (action.startsWith('mcp.')) return 'plug'

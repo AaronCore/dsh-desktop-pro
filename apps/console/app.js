@@ -8,6 +8,7 @@ import * as members from './page-members.js'
 import * as profiles from './page-profiles.js'
 import * as scenePacks from './page-scene-packs.js'
 import * as devices from './page-devices.js'
+import * as updates from './page-updates.js'
 import * as audit from './page-audit.js'
 import * as settings from './page-settings.js'
 import * as models from './page-models.js'
@@ -39,7 +40,7 @@ const NAV = [
   ] },
   { group: t('组织与管控'), items: [
     { href: '#/members', match: ['#/members', '#/departments', '#/identity'], label: t('成员与组织'), icon: 'people', count: () => counts.members },
-    { href: '#/devices', match: ['#/devices', '#/distribution'], label: t('设备与接入'), icon: 'device', count: () => counts.devices },
+    { href: '#/devices', match: ['#/devices', '#/distribution', '#/updates'], label: t('设备与接入'), icon: 'device', count: () => counts.devices },
     { href: '#/branding', label: t('品牌与个性化'), icon: 'branding' },
     { href: '#/usage', match: ['#/usage', '#/usage/mcp', '#/quotas'], label: t('用量与额度'), icon: 'chart' },
     { href: '#/audit', label: t('审计日志'), icon: 'shield' },
@@ -64,6 +65,7 @@ const ROUTES = [
   [/^#\/skills\/([^/]+)$/, skills.renderDetail],
   [/^#\/mcps$/, mcps.render],
   [/^#\/devices$/, devices.render],
+  [/^#\/updates$/, updates.render],
   [/^#\/audit$/, audit.render],
   [/^#\/distribution$/, settings.renderDistribution],
   [/^#\/branding$/, branding.render],

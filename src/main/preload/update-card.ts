@@ -29,6 +29,7 @@ function updateCopy(english: boolean): {
   installed: string
   dshUnavailable: string
   feedManaged: string
+  forceUpdate: string
   autoCheckOff: string
   period: string
   separator: string
@@ -59,6 +60,7 @@ function updateCopy(english: boolean): {
       installed: 'installed dsh',
       dshUnavailable: 'unavailable',
       feedManaged: 'The update source is set by your organisation',
+      forceUpdate: 'Mandatory upgrades are enabled by your organisation',
       autoCheckOff: 'Automatic checks are off by organisation policy; IT rolls out new versions, and you can still check manually',
       period: '.',
       separator: '; ',
@@ -89,6 +91,7 @@ function updateCopy(english: boolean): {
     installed: '本机 dsh',
     dshUnavailable: '不可用',
     feedManaged: '更新源由组织指定',
+    forceUpdate: '组织已启用强制升级',
     autoCheckOff: '自动检查已由组织关闭，新版本由 IT 统一推送；仍可以手动检查',
     period: '。',
     separator: '；',
@@ -145,7 +148,7 @@ export function paintUpdateCard(state: UpdateState, english: boolean): void {
   // "hide" while the click handler said "show", and they would fight.
   const showInstall = (state.phase === 'available' || state.phase === 'downloaded' || state.phase === 'error') && state.info !== null && !busy
   installEl.hidden = !showInstall
-  dismissEl.hidden = !showInstall || state.dismissed
+  dismissEl.hidden = !showInstall || state.dismissed || state.mandatory === true
   installEl.disabled = busy
   installEl.textContent = state.phase === 'downloaded' ? copy.reveal : copy.install
 
@@ -157,10 +160,13 @@ export function paintUpdateCard(state: UpdateState, english: boolean): void {
   if (managedEl !== null) {
     const lines: string[] = []
     if (block.dataset.feedManaged === '1') lines.push(copy.feedManaged)
-    if (block.dataset.autoCheckOff === '1') lines.push(copy.autoCheckOff)
+    if (block.dataset.forceUpdate === '1') lines.push(copy.forceUpdate)
+    if (block.dataset.autoCheckOff === '1' && block.dataset.forceUpdate !== '1') lines.push(copy.autoCheckOff)
     managedEl.hidden = lines.length === 0
     managedEl.textContent = lines.length > 0 ? lines.join(copy.separator) + copy.period : ''
   }
+  const releasesLink = block.querySelector('#dsh-update-releases') as HTMLElement | null
+  if (releasesLink !== null) releasesLink.hidden = block.dataset.feedManaged === '1'
 
   let line = ''
   if (state.phase === 'checking') line = copy.checking
@@ -313,6 +319,7 @@ export function injectUpdate(panel: Element): void {
       block.dataset.installedDshVersion = conn.installedDshVersion ?? ''
       const updates = conn.enterprise?.mode !== 'personal' ? conn.enterprise?.updates : undefined
       block.dataset.feedManaged = updates?.feedManaged === true ? '1' : ''
+      block.dataset.forceUpdate = updates?.force === true ? '1' : ''
       block.dataset.autoCheckOff = updates?.autoCheck === false ? '1' : ''
     }
     if (state !== null) {

@@ -6,11 +6,11 @@ import type { UpdateInfo, UpdateState } from '../updater.ts'
 
 // Runs only in the app-owned prompt. Keep state as JSON data and write textContent
 // so download errors can never introduce markup or script into the page.
-export function updatePromptStateScript(state: UpdateState, chinese: boolean): string {
-  return `(${paintUpdatePrompt.toString()})(${JSON.stringify(state)},${JSON.stringify(chinese)},${JSON.stringify(process.platform === 'linux')},${JSON.stringify(linuxDownloadInstructions(state.info?.fileName, chinese))})`
+export function updatePromptStateScript(state: UpdateState, chinese: boolean, mandatory = false): string {
+  return `(${paintUpdatePrompt.toString()})(${JSON.stringify(state)},${JSON.stringify(chinese)},${JSON.stringify(process.platform === 'linux')},${JSON.stringify(linuxDownloadInstructions(state.info?.fileName, chinese))},${JSON.stringify(mandatory)})`
 }
 
-function paintUpdatePrompt(state: UpdateState, chinese: boolean, linux: boolean, downloadedInstructions: string): void {
+function paintUpdatePrompt(state: UpdateState, chinese: boolean, linux: boolean, downloadedInstructions: string, mandatory: boolean): void {
   const status = document.getElementById('update-status')
   const progress = document.getElementById('update-progress') as HTMLProgressElement | null
   const download = document.getElementById('update-download')
@@ -21,13 +21,18 @@ function paintUpdatePrompt(state: UpdateState, chinese: boolean, linux: boolean,
   const later = document.getElementById('update-later')
   if (status === null || progress === null || download === null || percent === null || details === null
     || install === null || ignore === null || later === null) return
-  const busy = ['downloading', 'installing', 'restartRequired'].includes(state.phase)
+  const checking = state.phase === 'checking'
+  const busy = ['checking', 'downloading', 'installing', 'restartRequired'].includes(state.phase)
   const downloading = state.phase === 'downloading'
   const downloaded = state.phase === 'downloaded'
+  const unsupported = state.phase === 'unsupportedPlatform'
   const failed = state.error !== null
-  status.classList.toggle('failed', failed)
-  status.hidden = !busy && !failed && !downloaded
+  const noInstaller = state.info === null || state.info.downloadUrl === ''
+  status.classList.toggle('failed', failed || unsupported)
+  status.hidden = !busy && !failed && !downloaded && !unsupported
   const statusText = failed ? (chinese ? '更新失败：' : 'Update failed: ') + state.error
+    : unsupported ? (chinese ? '更新源暂未包含本平台的安装包，请联系 IT 管理员上传对应平台的安装包后重试。' : 'No installer for this platform is available in the update feed yet. Contact your IT administrator and retry.')
+    : checking ? (chinese ? '正在检查更新…' : 'Checking for updates…')
     : downloaded ? downloadedInstructions
     : downloading ? (chinese ? '正在下载新版本…' : 'Downloading the new version…')
       : state.phase === 'restartRequired' ? (chinese ? '即将退出并自动重启…' : 'The app will quit and restart…')
@@ -47,21 +52,35 @@ function paintUpdatePrompt(state: UpdateState, chinese: boolean, linux: boolean,
       ? bytes(p.downloaded) + ' / ' + bytes(p.total)
       : (chinese ? '已下载 ' : 'Downloaded ') + bytes(p?.downloaded ?? 0)
   }
+  ignore.hidden = mandatory
   for (const button of [install, ignore]) {
     button.setAttribute('aria-disabled', String(busy))
     button.tabIndex = busy ? -1 : 0
     if (busy) button.removeAttribute('href')
-    else button.setAttribute('href', button === install ? 'dsh-update-action:install' : 'dsh-update-action:ignore')
+    else if (button === install) button.setAttribute('href', noInstaller ? 'dsh-update-action:recheck' : 'dsh-update-action:install')
+    else button.setAttribute('href', 'dsh-update-action:ignore')
   }
-  install.textContent = busy ? (chinese ? '更新中…' : 'Updating…')
+  install.textContent = checking ? (chinese ? '检查中…' : 'Checking…')
+    : busy ? (chinese ? '更新中…' : 'Updating…')
+    : noInstaller ? (chinese ? '重新检查' : 'Retry check')
     : downloaded ? (chinese ? '打开下载位置' : 'Show downloaded file')
     : failed ? (chinese ? '重试下载' : 'Retry download')
     : linux ? (chinese ? '下载新版本' : 'Download update') : (chinese ? '下载并安装' : 'Download and install')
-  later.textContent = busy
-    ? (chinese ? '后台继续' : 'Continue in background') : (chinese ? '稍后' : 'Later')
+  if (mandatory) {
+    later.setAttribute('aria-disabled', String(busy))
+    later.tabIndex = busy ? -1 : 0
+    if (busy) later.removeAttribute('href')
+    else later.setAttribute('href', 'dsh-update-action:quit')
+    later.textContent = downloaded
+      ? (chinese ? '退出以完成安装' : 'Quit to finish installing')
+      : (chinese ? '退出应用' : 'Quit app')
+  } else {
+    later.textContent = busy
+      ? (chinese ? '后台继续' : 'Continue in background') : (chinese ? '稍后' : 'Later')
+  }
 }
 
-export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, icon: string, copy: { found: string; later: string; ignore: string; install: string }, platform: NodeJS.Platform = process.platform): string {
+export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, icon: string, copy: { found: string; later: string; ignore: string; install: string }, platform: NodeJS.Platform = process.platform, mandatory = false): string {
   // The whole page travels as a data: URL, and Chromium caps how large such a
   // URL may be: an oversized changelog must not make the prompt fail to load
   // and close silently, with the user never learning an update exists. The
@@ -70,15 +89,20 @@ export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, ic
   const notesLabel = chinese ? '本次更新' : "What's new"
   const notesEmpty = chinese ? '此版本没有提供更新说明。' : 'No release notes were provided for this version.'
   const versionLabel = chinese ? '版本' : 'Version'
-  const hint = platform === 'darwin'
+  const heading = mandatory ? (chinese ? '需要升级到新版本' : 'Update required') : copy.found
+  const platformHint = platform === 'darwin'
     ? (chinese ? '下载并验证后，应用将自动更新并重启。这会中断本地正在运行的任务。' : 'The app will update and restart after verification. This interrupts running local tasks.')
     : platform === 'linux' ? (info.fileName?.toLowerCase().endsWith('.deb')
       ? (chinese ? '下载并校验 DEB 后，请退出客户端，用 sudo apt install ./文件名.deb 安装新版，再重新打开。下载不会中断任务。' : 'After downloading and verifying the DEB, quit, install it with sudo apt install ./filename.deb, then reopen. Downloading leaves tasks active.')
       : (chinese ? '下载并校验 AppImage 后，请退出客户端，手动替换原文件，再重新打开。下载不会中断正在运行的任务。' : 'After downloading and verifying the AppImage, quit, replace the original file manually, then reopen it. Downloading leaves running tasks active.'))
     : chinese ? '下载完成后将打开安装程序。' : 'The installer will open when the download finishes.'
+  const hint = mandatory
+    ? (chinese ? '组织管理员已启用强制升级，升级完成后方可继续使用。' : 'Your organisation requires this update before you can continue. ') + platformHint
+    : platformHint
+  const noInstaller = info.downloadUrl === ''
   const html = '<!doctype html><html lang="' + (chinese ? 'zh-CN' : 'en') + '"><head><meta charset="utf-8">'
     + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'">'
-    + '<meta name="color-scheme" content="light dark"><title>' + escapeHtml(copy.found) + '</title><style>'
+    + '<meta name="color-scheme" content="light dark"><title>' + escapeHtml(heading) + '</title><style>'
     + hostTokensCss()
     + '*{box-sizing:border-box}body{margin:0;min-height:100vh;font-size:14px;line-height:22px}'
     + '[hidden]{display:none!important}main{min-height:100vh;max-height:100vh;padding:24px 24px 20px;display:flex;flex-direction:column}.intro{flex:none;display:flex;align-items:flex-start;gap:14px}'
@@ -123,7 +147,7 @@ export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, ic
     + '@media(hover:hover){.button.primary:hover{background:var(--dsw-alias-button-primary-hover)}}'
     + '.button.primary:active{background:var(--dsw-alias-button-primary-hover);opacity:.9}'
     + '</style></head><body><main><div class="intro">' + icon
-    + '<div class="heading"><h1>' + escapeHtml(copy.found) + '</h1>'
+    + '<div class="heading"><h1>' + escapeHtml(heading) + '</h1>'
     + '<div class="version"><span>' + escapeHtml(versionLabel) + '</span>'
     + '<span>v' + escapeHtml(info.currentVersion) + '</span><span>→</span>'
     + '<span class="version-value new">v' + escapeHtml(info.availableVersion) + '</span></div><p class="hint">' + escapeHtml(hint) + '</p></div></div>'
@@ -134,9 +158,9 @@ export function renderUpdatePromptPageUrl(info: UpdateInfo, chinese: boolean, ic
     + '<div class="status-line"><p id="update-status" class="update-status" role="status" hidden></p><span id="update-percent" aria-hidden="true" hidden></span></div>'
     + '<div id="update-download" hidden><div class="progress-track"><progress id="update-progress" max="100" aria-label="' + (chinese ? '下载进度' : 'Download progress') + '" aria-describedby="update-progress-detail" hidden></progress></div>'
     + '<p id="update-progress-detail"></p></div><div class="actions">'
-    + '<a id="update-later" class="button ghost" href="dsh-update-action:later" target="_blank">' + escapeHtml(copy.later) + '</a><span class="spacer"></span>'
-    + '<a id="update-ignore" class="button" href="dsh-update-action:ignore" target="_blank">' + escapeHtml(copy.ignore) + '</a>'
-    + '<a id="update-install" class="button primary" href="dsh-update-action:install" target="_blank">' + escapeHtml(copy.install) + '</a>'
+    + '<a id="update-later" class="button ghost" href="' + (mandatory ? 'dsh-update-action:quit' : 'dsh-update-action:later') + '" target="_blank">' + escapeHtml(mandatory ? (chinese ? '退出应用' : 'Quit app') : copy.later) + '</a><span class="spacer"></span>'
+    + '<a id="update-ignore" class="button" href="dsh-update-action:ignore" target="_blank"' + (mandatory ? ' hidden' : '') + '>' + escapeHtml(copy.ignore) + '</a>'
+    + '<a id="update-install" class="button primary" href="' + (noInstaller ? 'dsh-update-action:recheck' : 'dsh-update-action:install') + '" target="_blank">' + escapeHtml(noInstaller ? (chinese ? '重新检查' : 'Retry check') : copy.install) + '</a>'
     + '</div></div></main></body></html>'
   return 'data:text/html;charset=utf-8,' + encodeURIComponent(html)
 }

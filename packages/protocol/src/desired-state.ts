@@ -109,6 +109,20 @@ export type AgentRuntimePythonMode = typeof AGENT_RUNTIME_PYTHON_MODES[number]
 export const AGENT_RUNTIME_PLATFORMS = ['win-x64', 'mac-arm64'] as const
 export type AgentRuntimePlatform = typeof AGENT_RUNTIME_PLATFORMS[number]
 
+export const CLIENT_UPDATE_PLATFORMS = [
+  'mac-arm64',
+  'mac-x64',
+  'win-x64',
+  'win-arm64',
+  'linux-deb-x64',
+  'linux-deb-arm64',
+  'linux-x64',
+  'linux-arm64',
+] as const
+export type ClientUpdatePlatform = typeof CLIENT_UPDATE_PLATFORMS[number]
+
+export const CLIENT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/
+
 export interface AgentRuntimePackageSpec {
   sha256: string
   url?: string
@@ -158,6 +172,10 @@ export interface DesiredState {
     /** Replaces the public update feed, for an intranet mirror. */
     feedUrl?: string
     autoCheck?: boolean
+    /** Require clients older than the advertised version to upgrade before continuing. */
+    force?: boolean
+    /** Minimum required client version when mandatory updates are enforced. */
+    minVersion?: string
   }
   offline?: {
     /** Days a cached document keeps working without reaching the server. */
@@ -482,11 +500,15 @@ function parse(value: unknown): DesiredState {
   }
   if (doc['updates'] !== undefined) {
     const updates = record(doc['updates'], '$.updates')
-    onlyKeys(updates, '$.updates', ['feedUrl', 'autoCheck'])
+    onlyKeys(updates, '$.updates', ['feedUrl', 'autoCheck', 'force', 'minVersion'])
     state.updates = {}
     if (updates['feedUrl'] !== undefined) state.updates.feedUrl = httpUrl(updates['feedUrl'], '$.updates.feedUrl')
     const autoCheck = optionalBoolean(updates['autoCheck'], '$.updates.autoCheck')
     if (autoCheck !== undefined) state.updates.autoCheck = autoCheck
+    const force = optionalBoolean(updates['force'], '$.updates.force')
+    if (force !== undefined) state.updates.force = force
+    const minVersion = optionalString(updates['minVersion'], '$.updates.minVersion', { max: 64, pattern: CLIENT_VERSION_RE })
+    if (minVersion !== undefined) state.updates.minVersion = minVersion
   }
   if (doc['offline'] !== undefined) {
     const offline = record(doc['offline'], '$.offline')

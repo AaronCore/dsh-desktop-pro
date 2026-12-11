@@ -1,0 +1,517 @@
+import { t, tf } from './i18n.js'
+import { api, apiBinary } from './api.js'
+import { full, percent, shareBar } from './format.js'
+import {
+  absolute, badge, busy, button, callout, confirmAction, copyButton, empty, field, h, icon, openDialog, pageHead, panel, select, setFieldError, table, tabs, timeCell, toast,
+} from './ui.js'
+
+const VERSION_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/
+
+export const CLIENT_PLATFORMS = [
+  { key: 'win-x64', label: 'Windows x64 (.exe)', ext: '.exe' },
+  { key: 'win-arm64', label: 'Windows ARM64 (.exe)', ext: '.exe' },
+  { key: 'mac-arm64', label: 'macOS Apple Silicon (.dmg)', ext: '.dmg' },
+  { key: 'mac-x64', label: 'macOS Intel (.dmg)', ext: '.dmg' },
+  { key: 'linux-deb-x64', label: 'Linux Ubuntu/Debian x64 (.deb)', ext: '.deb' },
+  { key: 'linux-deb-arm64', label: 'Linux Ubuntu/Debian ARM64 (.deb)', ext: '.deb' },
+  { key: 'linux-x64', label: 'Linux x64 (.AppImage)', ext: '.AppImage' },
+  { key: 'linux-arm64', label: 'Linux ARM64 (.AppImage)', ext: '.AppImage' },
+]
+
+const PLATFORM_LABEL = new Map(CLIENT_PLATFORMS.map(item => [item.key, item.label]))
+const PLATFORM_EXT = new Map(CLIENT_PLATFORMS.map(item => [item.key, item.ext]))
+
+const FILENAME_MATCHERS = [
+  { platform: 'mac-arm64', suffixes: ['-mac-arm64.dmg'] },
+  { platform: 'mac-x64', suffixes: ['-mac-x64.dmg'] },
+  { platform: 'win-arm64', suffixes: ['-win-arm64.exe'] },
+  { platform: 'win-x64', suffixes: ['-win-x64.exe'] },
+  { platform: 'linux-deb-arm64', suffixes: ['-linux-arm64.deb'] },
+  { platform: 'linux-deb-x64', suffixes: ['-linux-amd64.deb', '-linux-x64.deb'] },
+  { platform: 'linux-arm64', suffixes: ['-linux-arm64.appimage'] },
+  { platform: 'linux-x64', suffixes: ['-linux-x86_64.appimage', '-linux-x64.appimage'] },
+]
+
+/** Detect `{ version, platform }` from standard build/GitHub installer filenames. */
+export function parseInstallerFilename(filename) {
+  const name = String(filename ?? '').trim().split(/[\\/]/).pop() ?? ''
+  const lower = name.toLowerCase()
+  const prefix = ['dsh-desktop-pro-', 'dsh-desktop-'].find(item => lower.startsWith(item))
+  if (prefix) {
+    for (const matcher of FILENAME_MATCHERS) {
+      for (const suffix of matcher.suffixes) {
+        if (!lower.endsWith(suffix)) continue
+        const version = name.slice(prefix.length, name.length - suffix.length)
+        if (VERSION_RE.test(version)) return { version, platform: matcher.platform }
+      }
+    }
+  }
+  // Fallback: guess platform by extension only so renamed custom builds still pre-select a sensible target.
+  if (lower.endsWith('.exe')) return { version: '', platform: lower.includes('arm64') ? 'win-arm64' : 'win-x64' }
+  if (lower.endsWith('.dmg')) return { version: '', platform: lower.includes('x64') ? 'mac-x64' : 'mac-arm64' }
+  if (lower.endsWith('.deb')) return { version: '', platform: lower.includes('arm64') ? 'linux-deb-arm64' : 'linux-deb-x64' }
+  if (lower.endsWith('.appimage')) return { version: '', platform: lower.includes('arm64') ? 'linux-arm64' : 'linux-x64' }
+  return undefined
+}
+
+/** Active fleet (os, arch) buckets not covered by a release's present assets. */
+export function missingFleetPlatforms(fleetByPlatform, assets) {
+  const present = new Set((assets ?? []).filter(asset => asset.filePresent !== false).map(asset => asset.platform))
+  const missing = []
+  for (const bucket of fleetByPlatform ?? []) {
+    if (bucket.os === 'darwin') {
+      const key = bucket.arch === 'arm64' ? 'mac-arm64' : 'mac-x64'
+      if (!present.has(key)) missing.push({ label: PLATFORM_LABEL.get(key) ?? key, count: bucket.count })
+    } else if (bucket.os === 'win32') {
+      const key = bucket.arch === 'arm64' ? 'win-arm64' : 'win-x64'
+      if (!present.has(key)) missing.push({ label: PLATFORM_LABEL.get(key) ?? key, count: bucket.count })
+    } else if (bucket.os === 'linux') {
+      const covered = bucket.arch === 'arm64'
+        ? (present.has('linux-deb-arm64') || present.has('linux-arm64'))
+        : (present.has('linux-deb-x64') || present.has('linux-x64'))
+      if (!covered) missing.push({ label: bucket.arch === 'arm64' ? 'Linux ARM64' : 'Linux x64', count: bucket.count })
+    }
+  }
+  return missing
+}
+
+function formatMb(bytes) {
+  return (Number(bytes) / 1024 / 1024).toFixed(1) + ' MB'
+}
+
+function releaseStatusBadge(status) {
+  if (status === 'published') return badge(t('当前发布'), 'ok')
+  if (status === 'draft') return badge(t('草稿'), 'warn')
+  return badge(t('历史版本'), 'plain')
+}
+
+export async function render(ctx) {
+  const data = await api('GET', '/admin/api/client-updates')
+  const writable = ctx.canWrite()
+  const published = data.releases.find(item => item.status === 'published') ?? null
+
+  const draft = {
+    mode: data.policy.mode ?? 'official',
+    feedUrl: data.policy.feedUrl ?? '',
+    autoCheck: data.policy.autoCheck === undefined ? '' : (data.policy.autoCheck ? 'on' : 'off'),
+    force: data.policy.force === true,
+    minVersion: data.policy.minVersion ?? '',
+  }
+
+  const MODES = [
+    ['hosted', t('跟随服务端托管（推荐 · 企业内网）'), t('客户端仅从本服务端获取已发布的版本，不访问 GitHub；服务端未发布新版时客户端保持当前版本不升级')],
+    ['custom', t('自定义内网更新源'), t('指向企业自建静态服务或镜像站的 latest.json 地址，客户端不访问 GitHub')],
+    ['disabled', t('锁定版本（禁止客户端升级）'), t('关闭自动检查并将更新源指向服务端空清单，自动与手动检查均不触发升级')],
+    ['official', t('官方 GitHub 更新源'), t('使用官方 GitHub Releases 自动检查更新，适用于可直连公网的环境')],
+  ]
+
+  const policyHost = h('div')
+  const feedError = h('div', { class: 'error', role: 'alert' })
+  const minVerError = h('div', { class: 'error', role: 'alert' })
+  let currentFeedInput = null
+  let currentMinVerInput = null
+
+  const savePolicy = async (btn) => busy(btn, async () => {
+    setFieldError(currentFeedInput, feedError, '')
+    setFieldError(currentMinVerInput, minVerError, '')
+    if (draft.mode === 'custom') {
+      const trimmed = draft.feedUrl.trim()
+      if (!/^https?:\/\//i.test(trimmed)) {
+        setFieldError(currentFeedInput, feedError, t('请填写以 http:// 或 https:// 开头的 latest.json 地址'))
+        currentFeedInput?.focus()
+        return
+      }
+    }
+    const cleanMinVer = draft.minVersion.trim().replace(/^v/i, '')
+    if (draft.mode !== 'disabled' && draft.force && cleanMinVer !== '' && !VERSION_RE.test(cleanMinVer)) {
+      setFieldError(currentMinVerInput, minVerError, t('版本号格式须为 x.y.z，例如 0.11.0'))
+      currentMinVerInput?.focus()
+      return
+    }
+    const payload = {
+      mode: draft.mode,
+      feedUrl: draft.mode === 'custom' ? draft.feedUrl.trim() : null,
+      autoCheck: draft.mode === 'disabled' ? false : (draft.autoCheck === '' ? null : draft.autoCheck === 'on'),
+      force: draft.mode === 'disabled' ? false : draft.force,
+      minVersion: (draft.mode === 'disabled' || !draft.force || cleanMinVer === '') ? null : cleanMinVer,
+    }
+    const res = await api('PATCH', '/admin/api/client-updates/policy', payload)
+    ctx.me.organization.revision = res.revision
+    toast(t('已保存客户端升级策略，在线设备将自动同步'))
+    ctx.refresh()
+  })
+
+  const drawPolicy = () => {
+    const modeCards = h('div', { class: 'checks two' }, MODES.map(([id, title, desc]) =>
+      h('label', { class: 'check' + (draft.mode === id ? ' on' : '') },
+        h('input', {
+          type: 'radio',
+          name: 'client-update-mode',
+          checked: draft.mode === id,
+          disabled: !writable,
+          onchange: () => {
+            draft.mode = id
+            setFieldError(null, feedError, '')
+            setFieldError(null, minVerError, '')
+            drawPolicy()
+          },
+        }),
+        h('div', {}, h('div', { class: 'check-title' }, title), h('div', { class: 'check-desc' }, desc)))))
+
+    const feedInput = h('input', {
+      value: draft.feedUrl,
+      disabled: !writable,
+      placeholder: 'https://intranet.example.com/dsh/latest.json',
+      oninput: (event) => { draft.feedUrl = event.target.value; setFieldError(feedInput, feedError, '') },
+    })
+
+    const minVerInput = h('input', {
+      value: draft.minVersion,
+      disabled: !writable,
+      placeholder: draft.mode === 'hosted' ? t('留空则自动跟随当前发布版本') : t('留空则强制升级到更新源最新版本'),
+      oninput: (event) => { draft.minVersion = event.target.value; setFieldError(minVerInput, minVerError, '') },
+    })
+
+    currentFeedInput = draft.mode === 'custom' ? feedInput : null
+    currentMinVerInput = (draft.mode !== 'disabled' && draft.force) ? minVerInput : null
+
+    const saveBtn = writable ? button(t('保存升级策略'), { kind: 'primary', onclick: () => savePolicy(saveBtn) }) : null
+
+    policyHost.replaceChildren(...[
+      h('dl', { class: 'props' },
+        h('dt', {}, t('服务端版本')), h('dd', { class: 'mono' }, 'v' + data.serverVersion),
+        h('dt', {}, t('当前发布客户端')),
+        h('dd', {}, published
+          ? h('span', { class: 'title-line' }, h('span', { class: 'mono' }, 'v' + published.version), badge(tf('{n} 个平台包', { n: published.assets.filter(a => a.filePresent).length }), 'ok'))
+          : h('span', { class: 'faint' }, t('未发布（托管模式下客户端不会升级）'))),
+        h('dt', {}, t('托管更新源地址')),
+        h('dd', {}, h('div', { class: 'title-line' }, h('code', { class: 'mono' }, data.hostedFeedUrl), copyButton(data.hostedFeedUrl)))),
+      h('div', { class: 'field' }, h('div', { class: 'label' }, t('更新源模式')), modeCards),
+      draft.mode === 'custom' && field(t('内网更新源地址（latest.json）'), feedInput, t('客户端将从该地址读取更新清单并下载同源安装包'), feedError),
+      draft.mode !== 'disabled' && h('div', { class: 'field-row' },
+        field(
+          t('强制升级'),
+          select([['off', t('关闭（允许员工稍后或忽略）')], ['on', t('开启（低于目标版本必须升级）')]], draft.force ? 'on' : 'off', (value) => {
+            draft.force = value === 'on'
+            setFieldError(null, minVerError, '')
+            drawPolicy()
+          }, t('强制升级')),
+          t('开启后，版本不满足要求的在线设备将立即收到不可忽略的强制更新弹窗'),
+        ),
+        draft.force && field(
+          t('最低要求版本（可选）'),
+          minVerInput,
+          draft.mode === 'hosted'
+            ? t('留空时自动跟随下方「当前发布」的客户端版本；每次发布新版本后，在线设备将自动触发强制升级')
+            : t('留空时只要更新源存在更高版本即强制升级'),
+          minVerError,
+        ),
+        field(
+          t('自动检查更新'),
+          select([['', t('默认（开启）')], ['on', t('开启')], ['off', t('关闭')]], draft.autoCheck, (value) => {
+            draft.autoCheck = value
+          }, t('自动检查更新')),
+          t('开启强制升级时，客户端收到新策略会立即检查，不受 12 小时自动检查间隔限制'),
+        ),
+      ),
+      draft.mode === 'hosted' && !published && callout('info', t('当前尚未发布任何客户端版本。客户端切换到服务端托管模式后将保持现有版本不升级，待您上传并发布新版本后才会一起升级。')),
+      draft.mode !== 'disabled' && draft.force && data.fleet.legacyProtocolCount > 0 && callout('warn', tf('当前有 {n} 台在用设备运行旧版客户端（协议低于 v7）。这些设备会先通过已下发的内网更新源升级到新版，升级完成后即可全程受强制升级策略管控。', { n: data.fleet.legacyProtocolCount })),
+      saveBtn && h('div', { class: 'inline-add' }, saveBtn),
+    ].filter(Boolean))
+    if (!writable) {
+      for (const el of policyHost.querySelectorAll('select')) el.disabled = true
+    }
+  }
+  drawPolicy()
+
+  const openUploadDialog = (initialVersion = '', initialNotes = '') => {
+    let chosenFile = null
+    const verError = h('div', { class: 'error', role: 'alert' })
+    const fileError = h('div', { class: 'error', role: 'alert' })
+    const verInput = h('input', {
+      value: initialVersion,
+      autocomplete: 'off',
+      placeholder: '0.11.0',
+      oninput: () => setFieldError(verInput, verError, ''),
+    })
+    let selectedPlatform = 'win-x64'
+    const platformSelect = select(
+      CLIENT_PLATFORMS.map(item => [item.key, item.label]),
+      selectedPlatform,
+      (value) => { selectedPlatform = value },
+      t('目标平台'),
+    )
+    const notesInput = h('textarea', {
+      rows: '3',
+      value: initialNotes,
+      placeholder: t('选填：展示在员工更新弹窗中的本次更新说明（支持 Markdown）'),
+    })
+    const fileLabel = h('span', { class: 'muted' }, t('尚未选择文件'))
+    const fileInput = h('input', { type: 'file', accept: '.exe,.dmg,.deb,.AppImage,.appimage', hidden: true })
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files?.[0] ?? null
+      chosenFile = file
+      setFieldError(null, fileError, '')
+      if (!file) { fileLabel.textContent = t('尚未选择文件'); return }
+      fileLabel.textContent = file.name + ' (' + formatMb(file.size) + ')'
+      const parsed = parseInstallerFilename(file.name)
+      if (parsed) {
+        if (!verInput.value.trim() && parsed.version) verInput.value = parsed.version
+        selectedPlatform = parsed.platform
+        platformSelect.value = parsed.platform
+      }
+    })
+    return openDialog({
+      title: initialVersion ? tf('为 v{ver} 上传平台安装包', { ver: initialVersion }) : t('上传客户端安装包'),
+      wide: true,
+      isDirty: () => chosenFile !== null || verInput.value.trim() !== initialVersion || notesInput.value !== initialNotes,
+      build: (close) => {
+        const uploadBtn = button(t('上传安装包'), {
+          kind: 'primary',
+          iconName: 'upload',
+          onclick: () => busy(uploadBtn, async () => {
+            const cleanVer = verInput.value.trim().replace(/^v/i, '')
+            let invalid = false
+            if (setFieldError(verInput, verError, !VERSION_RE.test(cleanVer) ? t('请填写有效版本号，例如 0.11.0') : '')) invalid = true
+            if (setFieldError(null, fileError, !chosenFile ? t('请选择要上传的客户端安装包') : '')) invalid = true
+            if (invalid) return
+            const expectedExt = PLATFORM_EXT.get(selectedPlatform) ?? ''
+            if (expectedExt && !chosenFile.name.toLowerCase().endsWith(expectedExt.toLowerCase())) {
+              setFieldError(null, fileError, tf('所选平台需要 {ext} 格式的安装包', { ext: expectedExt }))
+              return
+            }
+            if (chosenFile.size > data.maxBytes) {
+              setFieldError(null, fileError, tf('文件体积 ({size}) 超过服务端允许上限 ({max})', { size: formatMb(chosenFile.size), max: formatMb(data.maxBytes) }))
+              return
+            }
+            const qs = new URLSearchParams({ platform: selectedPlatform, filename: chosenFile.name })
+            const uploaded = await apiBinary(
+              'POST',
+              '/admin/api/client-updates/releases/' + encodeURIComponent(cleanVer) + '/assets?' + qs.toString(),
+              chosenFile,
+              'application/octet-stream',
+            )
+            // Send release notes via JSON body instead of query string so large changelogs never exceed HTTP header limits.
+            let notesFailed = false
+            if (notesInput.value !== initialNotes && (notesInput.value.trim() !== '' || initialNotes !== '')) {
+              try {
+                await api('POST', '/admin/api/client-updates/releases', { version: cleanVer, notes: notesInput.value })
+              } catch {
+                notesFailed = true
+              }
+            }
+            toast(
+              notesFailed
+                ? tf('已上传 v{ver} ({plat}) 安装包，但保存更新说明失败', { ver: uploaded.version, plat: uploaded.platform })
+                : tf('已上传 v{ver} ({plat}) 安装包', { ver: uploaded.version, plat: uploaded.platform }),
+              notesFailed ? 'warn' : '',
+            )
+            close(true)
+            ctx.refresh()
+          }),
+        })
+        return {
+          body: [
+            callout('info', t('支持直接上传企业自行打包的产物（npm run dist）或从 GitHub Releases 下载的官方安装包。上传后默认为草稿，待所有需要的平台包上传齐全后再点击「设为当前发布版本」。')),
+            field(
+              t('安装包文件'),
+              h('div', { class: 'title-line' },
+                button(t('选择安装包'), { iconName: 'upload', onclick: () => fileInput.click() }),
+                fileLabel,
+                fileInput),
+              tf('支持 .exe、.dmg、.deb、.AppImage，单文件上限 {max}', { max: formatMb(data.maxBytes) }),
+              fileError,
+            ),
+            h('div', { class: 'field-row' },
+              field(t('客户端版本号'), verInput, t('选择标准命名的安装包后会自动识别，也可手动填写'), verError),
+              field(t('目标平台'), platformSelect, t('须与安装包格式一致'))),
+            field(t('更新说明（可选）'), notesInput),
+          ],
+          actions: [button(t('取消'), { onclick: () => close() }), uploadBtn],
+        }
+      },
+    })
+  }
+
+  const openNotesDialog = (release) => {
+    const notesInput = h('textarea', { rows: '6', value: release.notes ?? '' })
+    return openDialog({
+      title: tf('编辑 v{ver} 更新说明', { ver: release.version }),
+      wide: true,
+      isDirty: () => notesInput.value !== (release.notes ?? ''),
+      build: (close) => {
+        const save = button(t('保存'), {
+          kind: 'primary',
+          onclick: () => busy(save, async () => {
+            await api('POST', '/admin/api/client-updates/releases', { version: release.version, notes: notesInput.value })
+            toast(t('已更新发布说明'))
+            close(true)
+            ctx.refresh()
+          }),
+        })
+        return {
+          body: field(t('更新说明（Markdown）'), notesInput, t('展示在员工端更新提示窗口中')),
+          actions: [button(t('取消'), { onclick: () => close() }), save],
+        }
+      },
+    })
+  }
+
+  const releasePanels = data.releases.length === 0
+    ? [panel({
+      title: t('服务端托管客户端版本'),
+      description: t('上传自行打包或从 GitHub 下载的安装包，由服务端自动生成 latest.json 并校验 SHA-256'),
+      actions: writable ? [button(t('上传安装包'), { kind: 'primary', iconName: 'upload', onclick: () => openUploadDialog() })] : [],
+      body: empty({
+        iconName: 'upload',
+        title: t('暂无托管的客户端版本'),
+        text: t('上传各平台客户端安装包后点击发布，企业内网设备即可直接从本服务端安全升级'),
+        action: writable ? button(t('上传首个安装包'), { kind: 'primary', iconName: 'upload', onclick: () => openUploadDialog() }) : null,
+      }),
+    })]
+    : [
+      panel({
+        title: t('服务端托管客户端版本'),
+        description: t('上传自行打包或从 GitHub 下载的安装包，按版本管理多平台包并一键发布或回滚'),
+        actions: [
+          h('a', { class: 'btn small', href: '/v1/client-updates/latest.json', target: '_blank', rel: 'noreferrer' }, icon('book'), t('查看 latest.json')),
+          ...(writable ? [button(t('上传安装包'), { kind: 'primary small', iconName: 'upload', onclick: () => openUploadDialog() })] : []),
+        ],
+        body: data.releases.map((release) => {
+          const missing = missingFleetPlatforms(data.fleet.byPlatform, release.assets)
+          const presentCount = release.assets.filter(asset => asset.filePresent).length
+          const publishBtn = writable && release.status !== 'published' ? button(t('设为当前发布版本'), {
+            kind: 'primary small',
+            disabled: presentCount === 0,
+            onclick: async () => {
+              const warnings = []
+              if (missing.length > 0) {
+                warnings.push(tf('当前在用设备包含以下尚未上传安装包的平台：{list}。', { list: missing.map(item => item.label + ' (' + item.count + ')').join('、') }))
+              }
+              if (data.policy.force) {
+                warnings.push(t('当前已开启强制升级，发布后低于该版本的在线客户端将立即弹出强制升级提示。'))
+              }
+              if (!await confirmAction({
+                title: tf('发布客户端 v{ver}？', { ver: release.version }),
+                text: warnings.length > 0
+                  ? warnings.join(' ')
+                  : t('将把服务端托管更新源 latest.json 切换为此版本，并通知在线设备同步。'),
+                confirmLabel: t('确认发布'),
+                danger: missing.length > 0,
+              })) return
+              await busy(publishBtn, async () => {
+                await api('POST', '/admin/api/client-updates/releases/' + encodeURIComponent(release.version) + '/publish')
+                toast(tf('已发布客户端 v{ver}，在线设备将自动同步', { ver: release.version }))
+                ctx.refresh()
+              })
+            },
+          }) : null
+          const unpublishBtn = writable && release.status === 'published' ? button(t('取消发布'), {
+            kind: 'small',
+            onclick: async () => {
+              if (!await confirmAction({
+                title: tf('取消发布 v{ver}？', { ver: release.version }),
+                text: t('取消发布后，latest.json 将返回空清单，托管模式下的客户端将停止收到新版本升级提示。已上传的安装包会保留在列表中。'),
+                confirmLabel: t('取消发布'),
+              })) return
+              await busy(unpublishBtn, async () => {
+                await api('POST', '/admin/api/client-updates/unpublish')
+                toast(t('已取消当前发布版本'))
+                ctx.refresh()
+              })
+            },
+          }) : null
+          const deleteReleaseBtn = writable && release.status !== 'published' ? button(t('删除版本'), {
+            kind: 'small danger ghost',
+            onclick: async () => {
+              if (!await confirmAction({
+                title: tf('删除版本 v{ver}？', { ver: release.version }),
+                text: t('将删除该版本记录及其托管的安装包文件，此操作不可撤销。'),
+                confirmLabel: t('删除'),
+              })) return
+              await busy(deleteReleaseBtn, async () => {
+                await api('DELETE', '/admin/api/client-updates/releases/' + encodeURIComponent(release.version))
+                toast(tf('已删除版本 v{ver}', { ver: release.version }))
+                ctx.refresh()
+              })
+            },
+          }) : null
+
+          return h('div', { class: 'subsection' },
+            h('div', { class: 'toolbar' },
+              h('div', { class: 'title-line' },
+                h('strong', { class: 'mono' }, 'v' + release.version),
+                releaseStatusBadge(release.status),
+                release.publishedAt && h('span', { class: 'faint' }, tf('发布于 {time}', { time: absolute(release.publishedAt) }))),
+              h('span', { class: 'spacer' }),
+              writable && button(t('继续上传平台包'), { kind: 'small', iconName: 'upload', onclick: () => openUploadDialog(release.version, release.notes) }),
+              writable && button(t('更新说明'), { kind: 'small ghost', iconName: 'edit', onclick: () => openNotesDialog(release) }),
+              publishBtn,
+              unpublishBtn,
+              deleteReleaseBtn),
+            missing.length > 0 && callout(
+              release.status === 'published' ? 'warn' : 'info',
+              tf('以下在用设备平台尚未上传此版本的安装包：{list}', { list: missing.map(item => item.label + ' (' + item.count + ' ' + t('台') + ')').join('、') }),
+            ),
+            release.notes && h('p', { class: 'muted' }, release.notes.length > 200 ? release.notes.slice(0, 200) + '…' : release.notes),
+            table([
+              { label: t('平台'), cell: asset => PLATFORM_LABEL.get(asset.platform) ?? asset.platform },
+              { label: t('文件名'), cell: asset => h('div', {},
+                h('div', { class: 'cell-title mono' }, asset.filename),
+                !asset.filePresent && h('div', { class: 'cell-sub' }, badge(t('文件缺失'), 'bad'))) },
+              { label: t('大小'), className: 'num', cell: asset => formatMb(asset.sizeBytes) },
+              { label: 'SHA-256', cell: asset => h('div', { class: 'title-line' }, h('code', { class: 'mono', title: asset.sha256 }, asset.sha256.slice(0, 16) + '…'), copyButton(asset.sha256)) },
+              { label: t('上传时间'), cell: asset => timeCell(asset.uploadedAt) },
+              { label: '', className: 'right', cell: asset => h('div', { class: 'row-actions' },
+                asset.filePresent && h('a', { class: 'btn small ghost', href: asset.downloadUrl, download: asset.filename }, icon('download'), t('下载')),
+                writable && button(t('删除'), {
+                  kind: 'small danger ghost',
+                  onclick: async (event) => {
+                    const btn = event.currentTarget
+                    if (!await confirmAction({
+                      title: tf('删除 {file}？', { file: asset.filename }),
+                      text: t('删除后该平台设备将无法从本版本下载此安装包。'),
+                      confirmLabel: t('删除'),
+                    })) return
+                    await busy(btn, async () => {
+                      await api('DELETE', '/admin/api/client-updates/releases/' + encodeURIComponent(release.version) + '/assets/' + encodeURIComponent(asset.platform))
+                      toast(t('已删除安装包'))
+                      ctx.refresh()
+                    })
+                  },
+                })) },
+            ], release.assets, { emptyState: empty({ iconName: 'upload', title: t('该版本尚未上传安装包') }) }))
+        }),
+      }),
+    ]
+
+  const fleetPanel = data.fleet.total > 0 ? panel({
+    title: t('在用设备版本分布'),
+    description: tf('共 {n} 台企业模式在用设备', { n: full(data.fleet.total) }),
+    actions: [h('a', { class: 'btn small', href: '#/devices' }, t('查看设备列表'))],
+    flush: true,
+    body: table([
+      { label: t('客户端版本'), cell: row => h('div', { class: 'title-line' },
+        h('span', { class: 'mono' }, row.version === 'unknown' ? t('未知') : 'v' + row.version),
+        published && row.version === published.version && badge(t('已对齐发布版本'), 'ok')) },
+      { label: t('设备数'), className: 'num', cell: row => full(row.count) },
+      { label: t('占比'), cell: row => shareBar(row.count, data.fleet.total, percent(row.count, data.fleet.total)) },
+    ], data.fleet.byVersion),
+  }) : null
+
+  ctx.render([{ label: t('设备与接入') }], [
+    pageHead({ title: t('设备与接入') }),
+    tabs([
+      { id: 'devices', label: t('已接入设备'), href: '#/devices' },
+      { id: 'distribution', label: t('员工接入'), href: '#/distribution' },
+      { id: 'updates', label: t('客户端更新'), href: '#/updates' },
+    ], 'updates'),
+    panel({
+      title: t('客户端升级策略'),
+      description: t('统一控制企业设备的更新源与强制升级策略，实现客户端版本跟随服务端同步迭代'),
+      body: policyHost,
+    }),
+    ...releasePanels,
+    fleetPanel,
+  ].filter(Boolean))
+}

@@ -77,8 +77,8 @@ export function renderOnboardingPageUrl(chinese: boolean, icon: string): string 
     + '<p class="desc">' + escapeHtml(h('使用个人账号或 API Key，本地即开即用', 'Start locally with your own account or API key')) + '</p>'
     + '<ul>'
     + item('内置官方 DSH 运行时', 'Bundled official DSH runtime')
-    + item('独立个人数据与插件配置', 'Personal data, models, and plugins')
-    + item('内置 DSH Market Pro', 'Curated plugin index and DSH Market Pro')
+    + item('内置离线 Python 与 Word / Excel / PPT / PDF 办公库（按需自动就绪）', 'Offline Python & Word / Excel / PPT / PDF libraries (auto-ready on demand)')
+    + item('独立个人数据与插件配置，内置 DSH Market Pro', 'Personal data, plugins, and bundled DSH Market Pro')
     + '</ul>'
     + '<div class="card-foot"><button id="onboarding-personal" class="primary" type="button">' + escapeHtml(h('开始个人使用', 'Continue for personal use')) + '</button></div>'
     + '</section>'
@@ -86,7 +86,7 @@ export function renderOnboardingPageUrl(chinese: boolean, icon: string): string 
     + '<div class="card-head"><span class="badge-icon">' + ORG_SVG + '</span><h2>' + escapeHtml(h('加入组织', 'Join organisation')) + '</h2></div>'
     + '<p class="desc">' + escapeHtml(h('输入 IT 提供的组织地址，企业账号一键接入', 'Enter the organisation address from IT to sign in')) + '</p>'
     + '<ul>'
-    + item('自动配置企业模型与权限', 'Managed models and permissions, no personal key')
+    + item('自动配置企业模型、权限与离线签名 Python 办公运行时', 'Managed models, permissions, and signed offline Python runtime')
     + item('同步团队插件与公司 Skill', 'Synced team plugins and company skills')
     + item('与个人数据目录完全隔离', 'Isolated from your personal ~/.dsh; leave any time')
     + '</ul>'
