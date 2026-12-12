@@ -509,13 +509,31 @@ try {
 
   // Console sign-in with new password + self-service password change (revokes bobClient session AND bobClient gateway key)
   const bobConsolePage = await fetch(base + '/admin/login?idp=password')
+  assert.equal(bobConsolePage.headers.get('referrer-policy'), 'same-origin')
   const bobConsoleCookie = extractCookie(bobConsolePage.headers, 'dsh_auth_flow')
   const bobConsoleFlow = /name="flow" value="([^"]+)"/.exec(await bobConsolePage.text())?.[1]
   const bobConsoleDone = await fetch(base + '/v1/auth/password', {
-    method: 'POST', redirect: 'manual', headers: { cookie: bobConsoleCookie },
+    method: 'POST', redirect: 'manual',
+    headers: { cookie: bobConsoleCookie, origin: base, 'sec-fetch-site': 'same-origin' },
     body: new URLSearchParams({ flow: bobConsoleFlow, email: 'bob@sec.example', password: 'BobSecret99' }),
   })
   assert.equal(bobConsoleDone.status, 302)
+  const devLoginPage = await fetch(base + '/admin/login?idp=dev')
+  assert.equal(devLoginPage.headers.get('referrer-policy'), 'same-origin')
+  const devLoginFlow = /name="flow" value="([^"]+)"/.exec(await devLoginPage.text())?.[1]
+  const nullOriginDev = await fetch(base + '/v1/auth/dev', {
+    method: 'POST', redirect: 'manual',
+    headers: { origin: 'null', 'sec-fetch-site': 'same-origin' },
+    body: new URLSearchParams({ flow: devLoginFlow, email: 'alice@sec.example' }),
+  })
+  assert.equal(nullOriginDev.status, 403)
+  assert.equal((await nullOriginDev.json()).error, 'cross_site_request')
+  const sameOriginDev = await fetch(base + '/v1/auth/dev', {
+    method: 'POST', redirect: 'manual',
+    headers: { origin: base, 'sec-fetch-site': 'same-origin' },
+    body: new URLSearchParams({ flow: devLoginFlow, email: 'alice@sec.example' }),
+  })
+  assert.equal(sameOriginDev.status, 302)
   const bobCookie = extractCookie(bobConsoleDone.headers, 'dsh_console')
   assert.equal((await admin('GET', '/admin/api/me', undefined, bobCookie)).body.hasPassword, true)
   // Wrong current password on self-service change is rejected and audited

@@ -68,7 +68,8 @@ export type Router = ReturnType<typeof createRouter>
 
 export function securityHeaders(res: ServerResponse): void {
   res.setHeader('x-content-type-options', 'nosniff')
-  res.setHeader('referrer-policy', 'no-referrer')
+  // Same-origin preserves Origin on HTML form POSTs (no-referrer makes browsers send Origin: null).
+  res.setHeader('referrer-policy', 'same-origin')
   res.setHeader('x-frame-options', 'DENY')
   res.setHeader('cache-control', 'no-store')
 }
