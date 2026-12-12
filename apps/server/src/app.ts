@@ -383,7 +383,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     redirect(res, await auth.redirectTo(params['idp'] ?? '', await auth.flow(url.searchParams.get('flow') ?? '')))
   })
 
-  async function finishLogin(ctx: Context, done: Awaited<ReturnType<Auth['callback']>>): Promise<void> {
+  async function finishLogin(ctx: Context, done: Awaited<ReturnType<Auth['callback']>>, options?: { closeBootstrap?: boolean }): Promise<void> {
     setCookie(ctx.res, AUTH_AUDIENCE_COOKIE, '', { secure: secureCookies, maxAge: 0 })
     setCookie(ctx.res, AUTH_FLOW_COOKIE, '', { secure: secureCookies, maxAge: 0 })
     if ('errorCode' in done) {
@@ -391,7 +391,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       return
     }
     if (done.flow.kind === 'console') {
-      const cookie = await auth.consoleSession(done.person, done.flow.id)
+      const cookie = await auth.consoleSession(done.person, done.flow.id, options)
       setCookie(ctx.res, CONSOLE_COOKIE, cookie, { secure: secureCookies, maxAge: config.refreshTokenDays * 86_400 })
       redirect(ctx.res, '/console/')
       return
@@ -403,7 +403,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.get('/v1/auth/:idp/callback', async (ctx) => { await finishLogin(ctx, await auth.callback(ctx.params['idp'] ?? '', ctx.url.searchParams)) })
   router.post('/v1/auth/dev', async (ctx) => {
     const form = await readForm(ctx.req)
-    await finishLogin(ctx, await auth.devLogin(form.get('flow') ?? '', str(form.get('email'), 'email')))
+    await finishLogin(ctx, await auth.devLogin(form.get('flow') ?? '', str(form.get('email'), 'email')), { closeBootstrap: false })
   })
 
   router.post('/v1/auth/password', async (ctx) => {

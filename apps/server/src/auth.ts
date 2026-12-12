@@ -634,7 +634,7 @@ export function createAuth(store: Store, config: ServerConfig, initialConnectors
   }
 
   /** Console sign-in finished: a browser session cookie value. */
-  async function consoleSession(person: User, flowId?: string): Promise<string> {
+  async function consoleSession(person: User, flowId?: string, options?: { closeBootstrap?: boolean }): Promise<string> {
     if (person.role === 'member') throw new HttpError(403, 'not_an_administrator', 'Only administrators and auditors can open the console.')
     if (flowId !== undefined) {
       const consumed = await store.db.run('DELETE FROM login_flows WHERE tenant_id = $1 AND id = $2', [store.tenantId, flowId])
@@ -643,7 +643,7 @@ export function createAuth(store: Store, config: ServerConfig, initialConnectors
     const { refreshToken } = await createSession(person, 'console')
     await store.audit({ actorType: 'admin', actorId: person.id, action: 'console.login' })
     // An administrator can sign in for real: the bootstrap token is done.
-    if (person.role === 'admin') {
+    if (person.role === 'admin' && options?.closeBootstrap !== false) {
       const closed = await store.db.run('UPDATE tenants SET bootstrap_closed_at = $1 WHERE id = $2 AND bootstrap_closed_at IS NULL', [Date.now(), store.tenantId])
       if (closed === 1) await store.audit({ actorType: 'system', action: 'bootstrap.closed', detail: { by: person.id } })
     }

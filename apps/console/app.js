@@ -363,6 +363,9 @@ async function login(prefetchedInfo) {
         class: 'btn wide' + (primary && ssoMethods.length === 0 && !hasPasswordLogin ? ' primary' : ''),
         href: ssoMethods.length > 0 || hasPasswordLogin ? '/admin/login?idp=dev' : '/admin/login',
       }, t('使用评估邮箱登录'), badge(t('仅限试用'), 'warn plain')))
+      if (ssoMethods.length === 0 && !hasPasswordLogin) {
+        items.push(h('div', { class: 'login-note' }, t('尚未启用正式登录方式。登录后可在「成员与组织 → 登录与通讯录」中接入企业 SSO 或启用账号密码登录')))
+      }
     } else if (info === null) {
       items.push(h('a', { class: 'btn wide' + (primary ? ' primary' : ''), href: '/admin/login' }, t('使用企业账号登录')))
     } else if (ssoMethods.length === 0 && !hasPasswordLogin) {
@@ -443,7 +446,7 @@ async function login(prefetchedInfo) {
     if (setupOpen) {
       const form = buildTokenForm(false)
       body.push(
-        h('p', { class: 'login-hint' }, t('管理员首次通过上方方式登录后，初始令牌将自动失效')),
+        h('p', { class: 'login-hint' }, t('管理员首次通过正式方式登录后，初始令牌将自动失效')),
         h('details', {},
           h('summary', {}, t('使用初始令牌登录')),
           form.node),

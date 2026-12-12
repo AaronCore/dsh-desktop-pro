@@ -384,7 +384,7 @@ try {
   assert.equal(retiredCalls, 1, 'onRetired fires at most once')
   ctrl.stop()
 
-  // Console session idle timeout (logging in as Alice also closes bootstrap session, so switch consoleCookie to a fresh admin session)
+  // Console session idle timeout (evaluation login keeps bootstrap open; switch consoleCookie to a fresh admin session)
   const loginAliceConsole = async () => {
     const res = await fetch(base + '/admin/login', { redirect: 'manual' })
     const flow = /name="flow" value="([^"]+)"/.exec(await res.text())?.[1]
@@ -394,6 +394,8 @@ try {
     return extractCookie(done.headers, 'dsh_console')
   }
   const aliceConsoleCookie = await loginAliceConsole()
+  assert.equal((await admin('GET', '/admin/api/bootstrap', undefined, '')).body.open, true, 'evaluation sign-in does not close the bootstrap token')
+  assert.equal((await admin('GET', '/admin/api/me', undefined, consoleCookie)).status, 200, 'bootstrap session remains valid after evaluation sign-in')
   assert.equal((await admin('GET', '/admin/api/me', undefined, aliceConsoleCookie)).status, 200)
   await db.run("UPDATE sessions SET last_active_at = $1 WHERE tenant_id = $2 AND user_id = $3 AND kind = 'console' AND revoked = 0", [Date.now() - 16 * 60_000, 'sec-org', alice.id])
   const expiredConsole = await admin('GET', '/admin/api/me', undefined, aliceConsoleCookie)
@@ -508,6 +510,7 @@ try {
   assert.equal(bobAfterChange.must_change_password, false)
 
   // Console sign-in with new password + self-service password change (revokes bobClient session AND bobClient gateway key)
+  assert.equal((await admin('GET', '/admin/api/bootstrap', undefined, '')).body.open, true)
   const bobConsolePage = await fetch(base + '/admin/login?idp=password')
   assert.equal(bobConsolePage.headers.get('referrer-policy'), 'same-origin')
   const bobConsoleCookie = extractCookie(bobConsolePage.headers, 'dsh_auth_flow')
@@ -518,6 +521,7 @@ try {
     body: new URLSearchParams({ flow: bobConsoleFlow, email: 'bob@sec.example', password: 'BobSecret99' }),
   })
   assert.equal(bobConsoleDone.status, 302)
+  assert.equal((await admin('GET', '/admin/api/bootstrap', undefined, '')).body.open, false, 'formal password sign-in closes the bootstrap token')
   const devLoginPage = await fetch(base + '/admin/login?idp=dev')
   assert.equal(devLoginPage.headers.get('referrer-policy'), 'same-origin')
   const devLoginFlow = /name="flow" value="([^"]+)"/.exec(await devLoginPage.text())?.[1]
