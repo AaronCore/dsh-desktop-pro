@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-12
+
+- **本地运行时网络代理设置**：在桌面设置中新增「网络代理」选项，支持跟随系统（通过 Chromium `session.resolveProxy` 自动解析 HTTP/HTTPS 代理，并尊重显式环境变量）、自定义代理与强制直连模式，同时保留回环地址 `NO_PROXY` 排除规则，并向 `dsh web` 与插件 CLI 子进程注入代理及 pnpm 请求超时配置；保存后按实际变更自动重载本地服务，对外接口与诊断包严格脱敏代理凭据并按本地详情边界门控。
+- **个人模式插件安装源与超时优化**：在桌面设置中新增「插件安装源」选项（自动 / 中国大陆镜像 / npm 官方 / 自定义，仅个人模式生效），中文环境自动优先 `npmmirror` 并回退官方源，自动识别并保留环境变量 `npm_config_registry`、`.npmrc` 私有源以及 `profiles/web/cordis.patch.yml` 与 `<dshHome>/cordis.patch.yml` 中的既有 `plugin-manager` 配置，并将废弃淘宝镜像平滑切换至 `npmmirror`；同时为 GitHub 连接检查与 Git 传输探测注入 15 秒默认超时。
+
 ## [0.12.0] - 2026-12-12
 
 - **企业会话与设备安全联动**：搭配 `console-v1.8.0`，支持单人设备数超限被驱逐（`device_evicted`）与静默超时失效（`session_idle_expired`）后的登录态清理和重新登录引导；通过 `/v1/activity` 结合系统空闲时长、锁屏/解锁与休眠/唤醒状态上报活跃心跳，后台轮询不续期。
