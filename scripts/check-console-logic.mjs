@@ -32,6 +32,7 @@ const {
   ALLOWED_SVG_ATTRS: CONSOLE_SVG_ATTRS, ALLOWED_SVG_ELEMENTS: CONSOLE_SVG_ELEMENTS, MAX_SVG_DEPTH: CONSOLE_MAX_SVG_DEPTH,
 } = await import('../apps/console/page-branding.js')
 const { isAllowedOidcIssuer } = await import('../apps/console/page-identity.js')
+const { actionTone, deviceState } = await import('../apps/console/api.js')
 
 // Smart paste: curl, dotenv/OpenAI-style variables, OpenCode JSON and labelled plain text.
 const curl = parsePastedConfig('curl https://api.deepseek.com/chat/completions -H "Authorization: Bearer sk-test123456789" -d \'{"model":"deepseek-chat"}\'')
@@ -354,9 +355,30 @@ for (const key of [
   '在用设备版本分布',
   '更新了客户端升级策略',
   '发布了客户端版本',
+  '设备数量管控',
+  '静默超时退出',
+  '账号密码登录',
+  '修改密码',
+  '因达到设备上限自动下线旧设备',
+  '因达到设备上限拒绝新设备接入',
+  '登录态静默超时退出',
+  '连续输错密码触发账号锁定',
+  '修改了登录密码',
+  '重置了成员密码',
+  '清除了成员本地密码',
+  '解除了成员登录锁定',
+  '已下线',
+  '修改密码校验失败',
+  '当前会话已绑定其他活跃设备，请刷新后重试',
+  '关闭账号密码登录？',
+  '当前配置已是该数值',
 ]) {
   assert.ok(Object.hasOwn(EN, key), 'missing EN translation for client updates key: ' + key)
 }
+assert.equal(actionTone('user.unlocked'), 'ok')
+assert.equal(actionTone('login.locked'), 'bad')
+assert.equal(actionTone('device.evicted'), 'warn')
+assert.equal(deviceState({ status: 'evicted' }), 'evicted')
 console.log('✓ client update installer detection, fleet coverage and EN translations verified')
 
 // Usage detail filters expose success as a first-class outcome and carry validated status filters into summary/detail/export queries.

@@ -616,11 +616,11 @@ table.data td .title-line { flex-wrap: nowrap; }
 .filters select { height: 34px; max-width: 200px; }
 .filters .spacer { flex: 1; }
 .segmented { display: inline-flex; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); }
-.segmented a { padding: 0 12px; height: 28px; display: inline-flex; align-items: center; border-radius: var(--dsw-radius-sm); color: var(--console-ink-secondary); font-size: 13px; line-height: 20px; transition: background-color var(--ds-transition-duration-fast) var(--ds-ease-in-out), color var(--ds-transition-duration-fast) var(--ds-ease-in-out); }
-.segmented a.active { background: var(--dsw-alias-button-elevated-fill); color: var(--dsw-alias-label-primary); font-weight: 500; box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2); }
-.segmented.small a { height: 26px; padding: 0 10px; font-size: 13px; line-height: 20px; }
+.segmented a, .segmented button { padding: 0 12px; height: 28px; display: inline-flex; align-items: center; border: 0; background: transparent; border-radius: var(--dsw-radius-sm); color: var(--console-ink-secondary); font-size: 13px; line-height: 20px; font-weight: 400; cursor: pointer; transition: background-color var(--ds-transition-duration-fast) var(--ds-ease-in-out), color var(--ds-transition-duration-fast) var(--ds-ease-in-out); }
+.segmented a.active, .segmented button.active { background: var(--dsw-alias-button-elevated-fill); color: var(--dsw-alias-label-primary); font-weight: 500; box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2); }
+.segmented.small a, .segmented.small button { height: 26px; padding: 0 10px; font-size: 13px; line-height: 20px; }
 @media (hover: hover) {
-  .segmented a:hover:not(.active) { text-decoration: none; color: var(--dsw-alias-label-primary); }
+  .segmented a:hover:not(.active), .segmented button:hover:not(.active) { text-decoration: none; background: transparent; color: var(--dsw-alias-label-primary); }
 }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-bottom: 20px; }
 .kpi { background: var(--console-surface); border: 1px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-lg); padding: 16px 20px; min-width: 0; }

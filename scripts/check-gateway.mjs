@@ -479,7 +479,10 @@ try {
     try {
       await migDb.run('CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, applied_at BIGINT NOT NULL)')
       await migDb.run('CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY)')
-      await migDb.run('CREATE TABLE IF NOT EXISTS devices (tenant_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (tenant_id, id))')
+      await migDb.run('CREATE TABLE IF NOT EXISTS devices (tenant_id TEXT NOT NULL, id TEXT NOT NULL, user_id TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY (tenant_id, id))')
+      await migDb.run('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, created_at BIGINT NOT NULL)')
+      await migDb.run('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL)')
+      await migDb.run('CREATE TABLE IF NOT EXISTS login_flows (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL)')
       await migDb.run(`CREATE TABLE IF NOT EXISTS catalog_models (
         tenant_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, upstream_id TEXT NOT NULL, upstream_model TEXT NOT NULL,
         input_price BIGINT, output_price BIGINT, cache_read_price BIGINT, context_window BIGINT, tags TEXT NOT NULL,
@@ -497,7 +500,8 @@ try {
     console.log('✓ catalog model capabilities sync live to desired-state, gate by protocol, and backfill via migration 17')
   }
 
-  // Each device has its own key: revoking one leaves the person's others working.
+  // Each device has its own key: allow 2 concurrent devices first, then verify revoking one leaves the person's other working.
+  await admin('PATCH', '/admin/api/organization', { maxDevicesPerUser: 2 })
   const laptop = new ServerSession({ enrollment, home: join(work, 'alice-laptop'), secrets: PLAIN_CODEC, openBrowser: browserFor('alice@acme.example'), clientVersion: '1.0.0', signInTimeoutMs: 3000 })
   await laptop.signIn()
   const laptopKey = (await laptop.fetchDesiredState()).credentials.DSH_ORG_GATEWAY_KEY

@@ -26,6 +26,8 @@ export const API = {
   watch: '/v1/desired-state/watch',
   status: '/v1/status',
   audit: '/v1/audit',
+  activity: '/v1/activity',
+  changePassword: '/v1/account/password',
   discovery: '/v1/discovery',
   /**
    * The organisation's enrollment (server origin, organisation, signing keys)
@@ -70,6 +72,7 @@ export interface TokenResponse {
 export interface EnrollRequest {
   /** Base64 SPKI DER of the device's Ed25519 public key. */
   publicKey: string
+  deviceId?: string
   platform: string
   arch: string
   clientVersion: string

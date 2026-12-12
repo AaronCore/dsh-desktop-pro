@@ -46,13 +46,15 @@ export function isRetryable(error: unknown): boolean {
   return code === '40001' || code === '23505'
 }
 
-/** Retry a database-only transaction once on PostgreSQL SSI / unique conflicts. */
+/** Retry a database-only transaction on PostgreSQL SSI / unique conflicts. */
 export async function retryTransaction<T>(db: Db, work: (tx: Db) => Promise<T>): Promise<T> {
-  try {
-    return await db.transaction(work)
-  } catch (error) {
-    if (!isRetryable(error)) throw error
-    return db.transaction(work)
+  const MAX_RETRIES = 4
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await db.transaction(work)
+    } catch (error) {
+      if (!isRetryable(error) || attempt >= MAX_RETRIES) throw error
+    }
   }
 }
 

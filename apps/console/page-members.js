@@ -518,9 +518,15 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
     placeholder: 'employee_id=E10086',
     oninput: () => setFieldError(attrsInput, attrsError, ''),
   })
+  const passwordError = h('div', { class: 'error', role: 'alert' })
+  const passwordInput = person ? null : h('input', {
+    type: 'password', autocomplete: 'new-password',
+    placeholder: t('留空则暂不设置本地密码；如填写须不少于 8 位且含字母和数字'),
+    oninput: () => setFieldError(passwordInput, passwordError, ''),
+  })
   return openDialog({
     title: person ? tf('编辑 {name}', { name: person.name }) : t('添加成员'),
-    isDirty: () => name.value !== (person?.name ?? '') || email.value !== (person?.email ?? '') || selectedDepartmentId !== initialDept || role.value !== (person?.role ?? 'member') || attrsInput.value !== initialAttrsText,
+    isDirty: () => name.value !== (person?.name ?? '') || email.value !== (person?.email ?? '') || selectedDepartmentId !== initialDept || role.value !== (person?.role ?? 'member') || attrsInput.value !== initialAttrsText || (passwordInput !== null && passwordInput.value !== ''),
     build: (close) => {
       const save = button(person ? t('保存') : t('添加'), { kind: 'primary', onclick: () => busy(save, async () => {
         if (managed === null) {
@@ -528,6 +534,14 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
           if (setFieldError(name, nameError, name.value.trim() === '' ? t('请填写姓名') : '')) firstInvalid ??= name
           if (setFieldError(email, emailError, !EMAIL_RE.test(email.value.trim()) ? t('请填写正确的邮箱地址，例如 name@example.com') : '')) firstInvalid ??= email
           if (firstInvalid) { firstInvalid.focus(); return }
+        }
+        if (passwordInput !== null && passwordInput.value !== '') {
+          const pw = passwordInput.value
+          if (pw.length < 8 || pw.length > 128 || !/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) {
+            setFieldError(passwordInput, passwordError, t('密码须为 8–128 位，且同时包含英文字母与数字'))
+            passwordInput.focus()
+            return
+          }
         }
         const parsedAttrs = textToAttrs(attrsInput.value)
         if (parsedAttrs.error) {
@@ -541,7 +555,7 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
           ? { role: role.value, attributes: parsedAttrs.value }
           : { name: name.value.trim(), role: role.value, departmentId: selectedDepartmentId, attributes: parsedAttrs.value, ...(emailChanged ? { email: trimmedEmail } : {}) }
         if (person) await api('PATCH', '/admin/api/users/' + person.id, body)
-        else await api('POST', '/admin/api/users', { ...body, email: email.value.trim() })
+        else await api('POST', '/admin/api/users', { ...body, email: email.value.trim(), ...(passwordInput && passwordInput.value !== '' ? { password: passwordInput.value, mustChangePassword: true } : {}) })
         toast(person ? (emailChanged ? t('已保存，该成员需使用新邮箱重新登录') : t('已保存')) : tf('已添加 {name}', { name: name.value.trim() }))
         close(true)
         ctx.refresh()
@@ -553,8 +567,9 @@ function memberDialog(ctx, departments, path, person, initialDepartmentId = '', 
           field(t('邮箱'), email, managed !== null ? null : person ? t('修改邮箱后，该成员需使用新邮箱重新登录客户端与控制台') : t('需与企业登录邮箱一致'), emailError),
           field(t('部门'), departmentControl, t('决定适用的部门场景包')),
           field(t('角色'), role, roleLocked ? roleLockReason : t('管理员可编辑配置，审计员仅可查看')),
+          passwordInput && field(t('初始密码（可选）'), passwordInput, t('设置后成员可使用账号密码登录，且首次登录须修改密码'), passwordError),
           field(t('扩展属性（可选）'), attrsInput, t('每行一条，格式为 属性名=属性值（如 employee_id=E10086），可用于 OIDC 同步展示或 MCP 代理透传'), attrsError),
-        ],
+        ].filter(Boolean),
         actions: [button(t('取消'), { onclick: () => close() }), save],
       }
     },
@@ -821,6 +836,61 @@ function importDialog(ctx, users = [], deptPath = () => '') {
 
 // ---------- detail ----------
 
+function passwordDialog(ctx, person, options = {}) {
+  const isSelf = options.isSelf === true
+  const pwError = h('div', { class: 'error', role: 'alert' })
+  const confirmError = h('div', { class: 'error', role: 'alert' })
+  const pwInput = h('input', { type: 'password', autocomplete: 'new-password', oninput: () => setFieldError(pwInput, pwError, '') })
+  const confirmInput = h('input', { type: 'password', autocomplete: 'new-password', oninput: () => setFieldError(confirmInput, confirmError, '') })
+  let mustChange = !isSelf
+  const mustChangeBox = isSelf ? null : h('label', { class: 'check on' },
+    h('input', { type: 'checkbox', checked: true, onchange: (e) => { mustChange = e.target.checked; e.target.closest('.check').classList.toggle('on', mustChange) } }),
+    h('div', {}, h('div', { class: 'check-title' }, t('首次登录强制修改密码')), h('div', { class: 'check-desc' }, t('成员使用此密码登录后须立即设置个人新密码'))))
+  return openDialog({
+    title: person.has_password ? tf('重置 {name} 的密码', { name: person.name }) : tf('为 {name} 设置密码', { name: person.name }),
+    isDirty: () => pwInput.value !== '' || confirmInput.value !== '',
+    build: (close) => {
+      const save = button(t('保存'), {
+        kind: 'primary',
+        onclick: () => busy(save, async () => {
+          const pw = pwInput.value
+          const weak = pw.length < 8 || pw.length > 128 || !/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)
+          if (setFieldError(pwInput, pwError, weak ? t('密码须为 8–128 位，且同时包含英文字母与数字') : '')) { pwInput.focus(); return }
+          if (setFieldError(confirmInput, confirmError, confirmInput.value !== pw ? t('两次输入的密码不一致') : '')) { confirmInput.focus(); return }
+          await api('POST', '/admin/api/users/' + person.id + '/password', { password: pw, mustChangePassword: mustChange })
+          toast(t('已保存登录密码'))
+          close(true)
+          ctx.refresh()
+        }),
+      })
+      const clearBtn = person.has_password && !isSelf
+        ? button(t('清除本地密码'), {
+          kind: 'danger-outline',
+          onclick: async () => {
+            if (!await confirmAction({ title: tf('清除 {name} 的本地密码？', { name: person.name }), text: t('清除后该成员将无法使用账号密码登录，仍可通过企业 SSO 登录'), confirmLabel: t('清除') })) return
+            await busy(clearBtn, async () => {
+              await api('DELETE', '/admin/api/users/' + person.id + '/password')
+              toast(t('已清除本地密码'))
+              close(true)
+              ctx.refresh()
+            })
+          },
+        })
+        : null
+      return {
+        body: [
+          isSelf && callout('info', t('为当前账号设置本地密码后将撤销当前控制台会话，请使用新密码重新登录')),
+          person.source && callout('info', t('该成员来自企业通讯录，设置本地密码后仅在账号密码登录启用时作为兜底登录凭据')),
+          field(t('新密码'), pwInput, t('密码须为 8–128 位，且同时包含英文字母与数字'), pwError),
+          field(t('确认密码'), confirmInput, null, confirmError),
+          mustChangeBox,
+        ].filter(Boolean),
+        actions: [clearBtn, button(t('取消'), { onclick: () => close() }), save].filter(Boolean),
+      }
+    },
+  })
+}
+
 export async function renderDetail(ctx, id, tab = 'config') {
   const [users, departments, devices, events, profiles, bindings] = await Promise.all([
     api('GET', '/admin/api/users'), api('GET', '/admin/api/departments'), api('GET', '/admin/api/devices'),
@@ -876,7 +946,10 @@ export async function renderDetail(ctx, id, tab = 'config') {
           h('h1', {}, person.name),
           roleBadge(person.role),
           statusBadge(person.status),
-          person.source && badge(SOURCE_LABEL[person.source] ?? person.source, 'plain')),
+          person.source && badge(SOURCE_LABEL[person.source] ?? person.source, 'plain'),
+          person.has_password && badge(t('已设密码'), 'plain'),
+          person.must_change_password && badge(t('待首次改密'), 'warn'),
+          person.locked_until && person.locked_until > Date.now() && badge(t('登录已锁定'), 'bad')),
         h('div', { class: 'member-hero-meta' },
           h('span', { class: 'member-hero-meta-item' },
             icon('folder'),
@@ -889,6 +962,16 @@ export async function renderDetail(ctx, id, tab = 'config') {
           ...Object.entries(person.attributes ?? {}).map(([k, v]) => h('span', { class: 'member-hero-meta-item mono', title: k + '=' + v }, k + ': ' + v)))),
       writable && h('div', { class: 'member-hero-actions' },
         button(t('编辑'), { iconName: 'edit', onclick: () => memberDialog(ctx, departments, path, person, '', { isLastActiveAdmin }) }),
+        person.email && (isSelf && person.has_password
+          ? button(t('修改密码'), { iconName: 'key', onclick: () => ctx.changeOwnPassword?.() })
+          : button(person.has_password ? t('重置密码') : t('设置密码'), { iconName: 'key', onclick: () => passwordDialog(ctx, person, { isSelf }) })),
+        person.locked_until && person.locked_until > Date.now() && button(t('解除锁定'), {
+          onclick: (event) => busy(event.currentTarget, async () => {
+            await api('POST', '/admin/api/users/' + id + '/unlock')
+            toast(t('已解除账号锁定'))
+            ctx.refresh()
+          }),
+        }),
         person.status === 'active'
           ? disableBlocked
             ? button(t('停用'), { kind: 'danger-outline', iconName: 'ban', disabled: true, title: disableReason })

@@ -16,10 +16,11 @@ import {
 import { appendAuditInTransaction, queryAudit, verifyAudit } from './audit.ts'
 import { ATTRIBUTE_KEY_RE, CLAIM_PATH_RE, normalizeUserAttributes, parseClaimMappings } from './attributes.ts'
 import { createAuth, isLoopbackRedirect, type Auth } from './auth.ts'
-import { messagePage, pageLanguage, signInPage, type MessageAction, type PageLanguage } from './pages.ts'
+import { changePasswordPage, messagePage, pageLanguage, signInPage, type MessageAction, type PageLanguage } from './pages.ts'
+import { hashPassword, validatePasswordStrength } from './password.ts'
 import { createComposer, type Composer } from './compose.ts'
 import type { DirectoryConfig, OidcConfig, ServerConfig } from './config.ts'
-import { createSealer, newId } from './crypto.ts'
+import { createSealer, newId, safeEqual, sha256 } from './crypto.ts'
 import { parseCsv, sendCsv } from './csv.ts'
 import { isSerializationFailure, retryTransaction, type Db } from './db.ts'
 import { createGateway } from './gateway.ts'
@@ -68,6 +69,7 @@ function normalizeOidcIssuer(value: string): string | undefined {
 
 const CONSOLE_COOKIE = 'dsh_console'
 const AUTH_AUDIENCE_COOKIE = 'dsh_auth_aud'
+const AUTH_FLOW_COOKIE = 'dsh_auth_flow'
 const LANG_COOKIE = 'dsh_lang'
 
 export const SERVER_VERSION: string = (() => {
@@ -121,6 +123,8 @@ const SIGN_IN_ERRORS_ZH: Record<string, string> = {
   wrong_organization: '你登录的不是本公司的账号，请切换到公司账号后重试。',
   ambiguous_identity: '有多个组织成员匹配到同一身份属性，无法自动登录，请联系公司 IT 管理员核对。',
   identity_conflict: '匹配到的组织成员已关联其他登录账号，请联系公司 IT 管理员核对。',
+  password_login_disabled: '当前组织未启用账号密码登录，请使用企业 SSO 登录或联系公司 IT 管理员。',
+  cross_site_request: '登录页面状态已失效，请回到登录入口重新开始。',
 }
 
 const SIGN_IN_ERRORS_CONSOLE_ZH: Record<string, string> = {
@@ -131,6 +135,8 @@ const SIGN_IN_ERRORS_CONSOLE_ZH: Record<string, string> = {
   idp_refused: '登录被取消或被拒绝，请重新登录控制台。',
   ambiguous_identity: '有多个组织成员匹配到同一身份属性，请联系公司 IT 管理员核对。',
   identity_conflict: '匹配到的组织成员已关联其他登录账号，请联系公司 IT 管理员核对。',
+  password_login_disabled: '当前组织未启用账号密码登录，请使用其他方式登录。',
+  cross_site_request: '登录页面状态已失效，请回到登录入口重新开始。',
 }
 
 const SIGN_IN_ERRORS_CONSOLE_EN: Record<string, string> = {
@@ -141,6 +147,22 @@ const SIGN_IN_ERRORS_CONSOLE_EN: Record<string, string> = {
   idp_refused: 'Sign-in was cancelled or refused. Please try signing in again.',
   ambiguous_identity: 'Multiple organisation members share the matched sign-in attribute. Ask your IT administrator.',
   identity_conflict: 'The matched organisation member is already linked to another sign-in account. Ask your IT administrator.',
+  password_login_disabled: 'Password sign-in is disabled for this organisation.',
+  cross_site_request: 'Sign-in session check failed. Please start signing in again.',
+}
+
+function passwordFormErrorText(lang: PageLanguage, code: string, lockedMinutes?: number): string {
+  const zh = lang === 'zh'
+  if (code === 'account_locked') {
+    const mins = String(lockedMinutes ?? 15)
+    return zh
+      ? '连续输错密码次数过多，账号已暂时锁定（约 ' + mins + ' 分钟后解锁，或联系管理员解锁）。'
+      : 'Too many failed attempts. Account locked for about ' + mins + ' minutes.'
+  }
+  if (code === 'password_mismatch') return zh ? '两次输入的新密码不一致。' : 'The two passwords do not match.'
+  if (code === 'password_too_weak') return zh ? '密码须为 8–128 位，且同时包含英文字母与数字。' : 'Password must be 8–128 characters and include both letters and numbers.'
+  if (code === 'password_unchanged') return zh ? '新密码不能与当前密码相同。' : 'New password must differ from current password.'
+  return zh ? '邮箱或密码错误。' : 'Invalid email or password.'
 }
 
 function requestLang(req: { headers: Record<string, string | string[] | undefined> }, url: URL): PageLanguage {
@@ -164,7 +186,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   await migrate(db)
   const sealer = createSealer(config.secret)
   const store = createStore(db, config.tenant.id, sealer)
-  await store.ensureTenant(config.tenant.name)
+  await store.ensureTenant(config.tenant.name, { passwordLoginEnabled: config.passwordLogin })
 
   // Live identity settings: database overrides .env so IT can connect Feishu,
   // DingTalk, WeCom or OIDC right from the console without editing .env or restarting.
@@ -266,14 +288,23 @@ export async function createApp(options: AppOptions): Promise<App> {
    * Sec-Fetch-Site); a write that another site's page sent is refused even
    * when SameSite let the cookie through. Scripts send neither header.
    */
+  const AUTH_POST_PATHS = new Set(['/v1/auth/password', '/v1/auth/password/change', '/v1/auth/dev'])
   function crossSiteWrite(req: { method?: string; headers: Record<string, string | string[] | undefined> }, pathname: string): boolean {
     const method = (req.method ?? 'GET').toUpperCase()
-    if (method === 'GET' || method === 'HEAD' || !pathname.startsWith('/admin/api/')) return false
+    if (method === 'GET' || method === 'HEAD') return false
+    if (!pathname.startsWith('/admin/api/') && !AUTH_POST_PATHS.has(pathname)) return false
     const origin = req.headers['origin']
     const site = req.headers['sec-fetch-site']
     // Read each time: tests (and the demo) learn their port only after start.
     if (typeof origin === 'string' && origin !== new URL(config.publicUrl).origin) return true
     return typeof site === 'string' && site !== 'same-origin' && site !== 'none'
+  }
+
+  function assertFlowCookie(ctx: Context, flowId: string): void {
+    const cookie = cookies(ctx.req)[AUTH_FLOW_COOKIE] ?? ''
+    if (flowId === '' || cookie === '' || !safeEqual(cookie, sha256(flowId))) {
+      throw new HttpError(403, 'cross_site_request', 'Sign-in session check failed.')
+    }
   }
 
   /**
@@ -316,7 +347,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const body: DiscoveryResponse = {
       protocol,
       organization: { id: tenant.id, name: tenant.name },
-      signIn: auth.signInMethods(),
+      signIn: auth.signInMethods(tenant.password_login_enabled !== 0),
       keyFingerprint: keyFingerprint(publicKeys),
       ...discoveryBranding !== undefined && { branding: discoveryBranding },
     }
@@ -339,10 +370,13 @@ export async function createApp(options: AppOptions): Promise<App> {
       return
     }
     const flow = await auth.startFlow('client', { redirect: redirectUri, state: url.searchParams.get('state') ?? '', challenge: url.searchParams.get('code_challenge') ?? '' })
-    const methods = auth.signInMethods()
-    // One real provider and no development login: go straight to it.
-    if (methods.length === 1 && methods[0] !== undefined && methods[0].id !== 'dev') { redirect(res, await auth.redirectTo(methods[0].id, flow)); return }
-    sendHtml(res, 200, signInPage({ organization: (await store.tenant()).name, flowId: flow.id, methods, devLogin: config.devLogin, audience: 'client', lang, host: host() }))
+    setCookie(res, AUTH_FLOW_COOKIE, sha256(flow.id), { secure: secureCookies, maxAge: 600 })
+    const tenant = await store.tenant()
+    const passwordLogin = tenant.password_login_enabled !== 0
+    const methods = auth.signInMethods(passwordLogin)
+    // One real provider and no local password / development login: go straight to it.
+    if (methods.length === 1 && methods[0] !== undefined && methods[0].id !== 'dev' && methods[0].id !== 'password') { redirect(res, await auth.redirectTo(methods[0].id, flow)); return }
+    sendHtml(res, 200, signInPage({ organization: tenant.name, flowId: flow.id, methods, devLogin: config.devLogin, passwordLogin, audience: 'client', lang, host: host() }))
   })
 
   router.get('/v1/auth/start/:idp', async ({ res, url, params }) => {
@@ -351,12 +385,13 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   async function finishLogin(ctx: Context, done: Awaited<ReturnType<Auth['callback']>>): Promise<void> {
     setCookie(ctx.res, AUTH_AUDIENCE_COOKIE, '', { secure: secureCookies, maxAge: 0 })
+    setCookie(ctx.res, AUTH_FLOW_COOKIE, '', { secure: secureCookies, maxAge: 0 })
     if ('errorCode' in done) {
       redirect(ctx.res, await auth.clientErrorRedirect(done.flow, done.errorCode))
       return
     }
     if (done.flow.kind === 'console') {
-      const cookie = await auth.consoleSession(done.person)
+      const cookie = await auth.consoleSession(done.person, done.flow.id)
       setCookie(ctx.res, CONSOLE_COOKIE, cookie, { secure: secureCookies, maxAge: config.refreshTokenDays * 86_400 })
       redirect(ctx.res, '/console/')
       return
@@ -371,6 +406,68 @@ export async function createApp(options: AppOptions): Promise<App> {
     await finishLogin(ctx, await auth.devLogin(form.get('flow') ?? '', str(form.get('email'), 'email')))
   })
 
+  router.post('/v1/auth/password', async (ctx) => {
+    const form = await readForm(ctx.req)
+    const flowId = form.get('flow') ?? ''
+    assertFlowCookie(ctx, flowId)
+    const email = form.get('email') ?? ''
+    const password = form.get('password') ?? ''
+    const result = await auth.passwordLogin(flowId, email, password)
+    const lang = requestLang(ctx.req, ctx.url)
+    if (result.kind === 'retry') {
+      const tenant = await store.tenant()
+      const passwordLogin = tenant.password_login_enabled !== 0
+      sendHtml(ctx.res, 401, signInPage({
+        organization: tenant.name,
+        flowId: result.flow.id,
+        methods: auth.signInMethods(passwordLogin),
+        devLogin: config.devLogin,
+        passwordLogin,
+        audience: result.flow.kind,
+        lang,
+        host: host(),
+        emailValue: result.email,
+        errorMessage: passwordFormErrorText(lang, result.errorCode, result.lockedMinutes),
+      }))
+      return
+    }
+    if (result.kind === 'must_change_password') {
+      sendHtml(ctx.res, 200, changePasswordPage({
+        flowId: result.flow.id,
+        email: result.person.email ?? email,
+        lang,
+        host: host(),
+      }))
+      return
+    }
+    if (result.kind === 'refused') {
+      await finishLogin(ctx, { flow: result.flow, errorCode: result.errorCode })
+      return
+    }
+    await finishLogin(ctx, { flow: result.flow, person: result.person })
+  })
+
+  router.post('/v1/auth/password/change', async (ctx) => {
+    const form = await readForm(ctx.req)
+    const flowId = form.get('flow') ?? ''
+    assertFlowCookie(ctx, flowId)
+    const newPassword = form.get('new_password') ?? ''
+    const confirmPassword = form.get('confirm_password') ?? ''
+    const result = await auth.completePasswordChange(flowId, newPassword, confirmPassword)
+    if (result.kind === 'retry') {
+      const lang = requestLang(ctx.req, ctx.url)
+      sendHtml(ctx.res, 400, changePasswordPage({
+        flowId: result.flow.id,
+        email: result.person.email ?? '',
+        lang,
+        host: host(),
+        errorMessage: passwordFormErrorText(lang, result.errorCode),
+      }))
+      return
+    }
+    await finishLogin(ctx, { flow: result.flow, person: result.person })
+  })
+
   router.post(API.token, async ({ req, res }) => {
     sendJson(res, 200, await auth.token(await readForm(req)))
   })
@@ -380,11 +477,14 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(res, 200, { ok: true })
   })
 
-  async function signedIn(ctx: Context): Promise<{ person: User; sessionId: string }> {
+  async function signedIn(ctx: Context): Promise<{ person: User; sessionId: string; deviceId: string | null; lastActiveAt: number | null }> {
     const found = await auth.authenticate(bearer(ctx.req))
-    if (found === undefined) throw new HttpError(401, 'unauthorized')
+    if (found.status === 'invalid') {
+      if (found.code === 'device_revoked') throw new HttpError(403, 'device_revoked')
+      throw new HttpError(401, found.code)
+    }
     if (found.person.status !== 'active') throw new HttpError(403, 'user_disabled')
-    return found
+    return { person: found.person, sessionId: found.sessionId, deviceId: found.deviceId, lastActiveAt: found.lastActiveAt }
   }
 
   /** Proofs already accepted, until they expire: each one is good for a single request. */
@@ -394,15 +494,17 @@ export async function createApp(options: AppOptions): Promise<App> {
    * Bearer token plus a proof from the device key the server enrolled. The
    * proof signs the body too, so the body is read here and handed back parsed.
    */
-  async function device(ctx: Context): Promise<{ person: User; deviceId: string; body: unknown; protocol: number }> {
-    const { person } = await signedIn(ctx)
+  async function device(ctx: Context, options: { touchActivity?: boolean } = {}): Promise<{ person: User; deviceId: string; sessionId: string; body: unknown; protocol: number }> {
+    const { person, sessionId, deviceId: sessionDeviceId, lastActiveAt } = await signedIn(ctx)
     const raw = ctx.method === 'GET' || ctx.method === 'HEAD' ? '' : await readText(ctx.req, 1_000_000)
     const deviceId = String(ctx.req.headers[DEVICE_ID_HEADER] ?? '')
     const protocol = requestedProtocol(ctx.req.headers[PROTOCOL_HEADER])
     const row = await db.get<{ user_id: string; public_key: string; status: string }>(
       'SELECT user_id, public_key, status FROM devices WHERE tenant_id = $1 AND id = $2', [store.tenantId, deviceId])
     if (row === undefined || row.user_id !== person.id) throw new HttpError(401, 'unknown_device')
+    if (row.status === 'evicted') throw new HttpError(401, 'device_evicted', 'This device was signed out because the account signed in on another device.')
     if (row.status !== 'active') throw new HttpError(403, 'device_revoked')
+    if (sessionDeviceId !== null && sessionDeviceId !== deviceId) throw new HttpError(401, 'unauthorized')
     const key = createPublicKey({ key: Buffer.from(row.public_key, 'base64'), format: 'der', type: 'spki' })
     const proof = String(ctx.req.headers[DEVICE_PROOF_HEADER] ?? '')
     const now = Date.now()
@@ -411,11 +513,13 @@ export async function createApp(options: AppOptions): Promise<App> {
     for (const [seen, until] of usedProofs) if (until <= now) usedProofs.delete(seen)
     usedProofs.set(proof, now + DEVICE_PROOF_WINDOW_MS * 2)
     await db.run('UPDATE devices SET last_seen_at = $1, protocol = $2 WHERE tenant_id = $3 AND id = $4', [now, protocol, store.tenantId, deviceId])
+    if (sessionDeviceId === null) await auth.ensureSessionDevice(sessionId, deviceId)
+    if (options.touchActivity === true) await auth.touchSession(sessionId, lastActiveAt, now)
     let body: unknown = {}
     if (raw !== '') {
       try { body = JSON.parse(raw) as unknown } catch { throw new HttpError(400, 'invalid_json') }
     }
-    return { person, deviceId, body, protocol }
+    return { person, deviceId, sessionId, body, protocol }
   }
 
   /**
@@ -434,23 +538,149 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   router.post(API.devices, async (ctx) => {
-    const { person } = await signedIn(ctx)
+    const { person, sessionId } = await signedIn(ctx)
     const body = await readJson(ctx.req) as Partial<EnrollRequest>
     const publicKey = str(body.publicKey, 'public_key', 1024)
+    let canonicalPublicKey: string
     try {
       const key = createPublicKey({ key: Buffer.from(publicKey, 'base64'), format: 'der', type: 'spki' })
       if (key.asymmetricKeyType !== 'ed25519') throw new Error('not ed25519')
+      canonicalPublicKey = key.export({ type: 'spki', format: 'der' }).toString('base64')
     } catch {
       throw new HttpError(400, 'invalid_public_key')
     }
-    const id = newId('dev')
-    const now = Date.now()
+    const requestedDeviceId = typeof body.deviceId === 'string' && body.deviceId.trim() !== '' ? body.deviceId.trim() : undefined
+    const platform = String(body.platform ?? '').slice(0, 40)
+    const arch = String(body.arch ?? '').slice(0, 40)
+    const hostname = String(body.hostname ?? '').slice(0, 200)
+    const clientVersion = String(body.clientVersion ?? '').slice(0, 40)
     const protocol = requestedProtocol(ctx.req.headers[PROTOCOL_HEADER])
-    await db.run('INSERT INTO devices (id, tenant_id, user_id, public_key, platform, arch, hostname, client_version, status, created_at, last_seen_at, protocol) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)',
-      [id, store.tenantId, person.id, publicKey, String(body.platform ?? '').slice(0, 40), String(body.arch ?? '').slice(0, 40),
-        String(body.hostname ?? '').slice(0, 200), String(body.clientVersion ?? '').slice(0, 40), 'active', now, protocol])
-    await store.audit({ actorType: 'user', actorId: person.id, action: 'device.enrolled', target: id, detail: { platform: String(body.platform ?? ''), hostname: String(body.hostname ?? '') } })
-    sendJson(ctx.res, 200, { deviceId: id })
+    const now = Date.now()
+
+    const outcome = await retryTransaction(db, async (tx) => {
+      const sessionRow = await tx.get<{ id: string; device_id: string | null; revoked: number }>(
+        'SELECT id, device_id, revoked FROM sessions WHERE tenant_id = $1 AND id = $2',
+        [store.tenantId, sessionId],
+      )
+      if (sessionRow === undefined || Number(sessionRow.revoked) !== 0) {
+        throw new HttpError(401, 'unauthorized')
+      }
+      const tenantRow = await tx.get<{ max_devices_per_user: number; device_limit_policy: string }>(
+        'SELECT max_devices_per_user, device_limit_policy FROM tenants WHERE id = $1',
+        [store.tenantId],
+      )
+      const maxDevices = Math.max(0, Number(tenantRow?.max_devices_per_user ?? 1))
+      const limitPolicy = tenantRow?.device_limit_policy === 'reject' ? 'reject' : 'kick_oldest'
+
+      const activeDevices = await tx.all<{ id: string; public_key: string; last_seen_at: number; created_at: number }>(
+        "SELECT id, public_key, last_seen_at, created_at FROM devices WHERE tenant_id = $1 AND user_id = $2 AND status = 'active' ORDER BY last_seen_at ASC, created_at ASC, id ASC",
+        [store.tenantId, person.id],
+      )
+      const existing = (requestedDeviceId !== undefined
+        ? activeDevices.find(item => item.id === requestedDeviceId && item.public_key === canonicalPublicKey)
+        : undefined) ?? activeDevices.find(item => item.public_key === canonicalPublicKey)
+
+      if (existing !== undefined) {
+        if (sessionRow.device_id !== null && sessionRow.device_id !== existing.id) {
+          if (activeDevices.some(item => item.id === sessionRow.device_id)) {
+            throw new HttpError(409, 'session_already_bound')
+          }
+        }
+        await tx.run(
+          'UPDATE devices SET platform = $1, arch = $2, hostname = $3, client_version = $4, last_seen_at = $5, protocol = $6 WHERE tenant_id = $7 AND id = $8',
+          [platform, arch, hostname, clientVersion, now, protocol, store.tenantId, existing.id],
+        )
+        const priorSessions = await tx.all<{ id: string }>(
+          'SELECT id FROM sessions WHERE tenant_id = $1 AND device_id = $2 AND id <> $3 AND revoked = 0',
+          [store.tenantId, existing.id, sessionId],
+        )
+        await tx.run(
+          'UPDATE sessions SET revoked = 1 WHERE tenant_id = $1 AND device_id = $2 AND id <> $3 AND revoked = 0',
+          [store.tenantId, existing.id, sessionId],
+        )
+        for (const prior of priorSessions) {
+          await tx.run('DELETE FROM access_tokens WHERE session_id = $1', [prior.id])
+        }
+        await tx.run('UPDATE sessions SET device_id = $1 WHERE tenant_id = $2 AND id = $3', [existing.id, store.tenantId, sessionId])
+        return { kind: 'reused' as const, deviceId: existing.id }
+      }
+
+      if (sessionRow.device_id !== null && activeDevices.some(item => item.id === sessionRow.device_id)) {
+        throw new HttpError(409, 'session_already_bound')
+      }
+
+      const evictedIds: string[] = []
+      if (maxDevices > 0 && activeDevices.length >= maxDevices) {
+        if (limitPolicy === 'reject') {
+          return { kind: 'rejected' as const, maxDevices, activeCount: activeDevices.length }
+        }
+        const evictCount = activeDevices.length - maxDevices + 1
+        for (const victim of activeDevices.slice(0, evictCount)) {
+          await tx.run("UPDATE devices SET status = 'evicted' WHERE tenant_id = $1 AND id = $2 AND status = 'active'", [store.tenantId, victim.id])
+          const victimSessions = await tx.all<{ id: string }>(
+            'SELECT id FROM sessions WHERE tenant_id = $1 AND device_id = $2 AND revoked = 0',
+            [store.tenantId, victim.id],
+          )
+          await tx.run(
+            "UPDATE sessions SET revoked = 1, revoked_reason = 'device_evicted' WHERE tenant_id = $1 AND device_id = $2 AND revoked = 0",
+            [store.tenantId, victim.id],
+          )
+          for (const vs of victimSessions) {
+            await tx.run('DELETE FROM access_tokens WHERE session_id = $1', [vs.id])
+          }
+          evictedIds.push(victim.id)
+        }
+        const legacySessions = await tx.all<{ id: string }>(
+          "SELECT id FROM sessions WHERE tenant_id = $1 AND user_id = $2 AND kind = 'client' AND device_id IS NULL AND id <> $3 AND revoked = 0",
+          [store.tenantId, person.id, sessionId],
+        )
+        await tx.run(
+          "UPDATE sessions SET revoked = 1, revoked_reason = 'device_evicted' WHERE tenant_id = $1 AND user_id = $2 AND kind = 'client' AND device_id IS NULL AND id <> $3 AND revoked = 0",
+          [store.tenantId, person.id, sessionId],
+        )
+        for (const ls of legacySessions) {
+          await tx.run('DELETE FROM access_tokens WHERE session_id = $1', [ls.id])
+        }
+      }
+
+      const id = newId('dev')
+      await tx.run(
+        'INSERT INTO devices (id, tenant_id, user_id, public_key, platform, arch, hostname, client_version, status, created_at, last_seen_at, protocol) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)',
+        [id, store.tenantId, person.id, canonicalPublicKey, platform, arch, hostname, clientVersion, 'active', now, protocol],
+      )
+      await tx.run('UPDATE sessions SET device_id = $1 WHERE tenant_id = $2 AND id = $3', [id, store.tenantId, sessionId])
+      return { kind: 'enrolled' as const, deviceId: id, evictedIds, maxDevices }
+    })
+
+    if (outcome.kind === 'rejected') {
+      await auth.revokeSession(sessionId, 'device_limit_reached')
+      await store.audit({
+        actorType: 'user',
+        actorId: person.id,
+        action: 'device.enroll_refused',
+        detail: { reason: 'device_limit_reached', maxDevices: outcome.maxDevices, activeDevices: outcome.activeCount, platform, hostname },
+      })
+      throw new HttpError(403, 'device_limit_reached', 'Maximum active device limit reached.', {
+        maxDevices: outcome.maxDevices,
+        activeDevices: outcome.activeCount,
+      })
+    }
+
+    if (outcome.kind === 'enrolled') {
+      for (const victimId of outcome.evictedIds) {
+        await composer.revokeDeviceKey(victimId)
+        await store.audit({
+          actorType: 'system',
+          actorId: person.id,
+          action: 'device.evicted',
+          target: victimId,
+          detail: { replacedBy: outcome.deviceId, maxDevices: outcome.maxDevices },
+        })
+      }
+      await store.audit({ actorType: 'user', actorId: person.id, action: 'device.enrolled', target: outcome.deviceId, detail: { platform, hostname } })
+    }
+
+    sendJson(ctx.res, 200, { deviceId: outcome.deviceId })
   })
 
   router.post(API.leaveDevice, async (ctx) => {
@@ -488,25 +718,54 @@ export async function createApp(options: AppOptions): Promise<App> {
    * device key changes. The last two can change without a revision bump.
    */
   router.get(API.watch, async (ctx) => {
-    const { person, deviceId, protocol } = await device(ctx)
+    const { person, deviceId, sessionId, protocol } = await device(ctx)
     const deadline = Date.now() + 50_000
     let closed = false
     let previous: { revision: number; marketBucket: number; keyCreatedAt: number | null; fingerprint: string | undefined } | undefined
     ctx.res.on('close', () => { closed = true })
     for (;;) {
       if (shuttingDown) { if (!ctx.res.headersSent) sendJson(ctx.res, 503, { error: 'shutting_down' }); return }
-      const row = await db.get<{ revision: number; device_status: string | null; served_fingerprint: string | null; person_status: string | null; key_created_at: number | null }>(
-        `SELECT t.config_revision AS revision, d.status AS device_status, d.served_fingerprint,
-          u.status AS person_status, k.created_at AS key_created_at
+      const row = await db.get<{
+        revision: number
+        idle_timeout_enabled: number
+        idle_timeout_minutes: number
+        device_status: string | null
+        served_fingerprint: string | null
+        person_status: string | null
+        key_created_at: number | null
+        session_revoked: number | null
+        session_expires_at: number | null
+        session_created_at: number | null
+        session_last_active_at: number | null
+      }>(
+        `SELECT t.config_revision AS revision, t.idle_timeout_enabled, t.idle_timeout_minutes,
+          d.status AS device_status, d.served_fingerprint,
+          u.status AS person_status, k.created_at AS key_created_at,
+          s.revoked AS session_revoked, s.expires_at AS session_expires_at,
+          s.created_at AS session_created_at, s.last_active_at AS session_last_active_at
         FROM tenants t
         LEFT JOIN devices d ON d.id = $2 AND d.tenant_id = t.id
         LEFT JOIN users u ON u.id = $3 AND u.tenant_id = t.id
         LEFT JOIN device_keys k ON k.tenant_id = t.id AND k.device_id = d.id AND k.gateway = $4
+        LEFT JOIN sessions s ON s.id = $5 AND s.tenant_id = t.id
         WHERE t.id = $1`,
-        [store.tenantId, deviceId, person.id, config.gateway.kind])
+        [store.tenantId, deviceId, person.id, config.gateway.kind, sessionId])
       const revision = row?.revision ?? 0
+      const now = Date.now()
+      const idleEnabled = Number(row?.idle_timeout_enabled ?? 0) !== 0
+      const idleTimeoutMs = Math.max(15, Number(row?.idle_timeout_minutes ?? 120) || 120) * 60_000
+      const sessionIdleExpired = idleEnabled
+        && row?.session_created_at !== null && row?.session_created_at !== undefined
+        && now - Number(row.session_last_active_at ?? row.session_created_at) > idleTimeoutMs
+      const sessionValid = row?.session_revoked !== null && row?.session_revoked !== undefined
+        && Number(row.session_revoked) === 0
+        && Number(row.session_expires_at ?? 0) >= now
+        && !sessionIdleExpired
+      if (sessionIdleExpired && Number(row?.session_revoked ?? 1) === 0) {
+        await auth.checkClientSessionIdle(sessionId, now)
+      }
       let changed = true
-      if (row?.device_status === 'active' && row.person_status === 'active') {
+      if (row?.device_status === 'active' && row.person_status === 'active' && sessionValid) {
         const marketBucket = market.tokenBucket()
         const keyCreatedAt = row.key_created_at
         if (previous === undefined || previous.revision !== revision || previous.marketBucket !== marketBucket || previous.keyCreatedAt !== keyCreatedAt) {
@@ -522,6 +781,29 @@ export async function createApp(options: AppOptions): Promise<App> {
       await new Promise(resolve => setTimeout(resolve, 2_000))
       if (shuttingDown) continue
     }
+  })
+
+  router.post(API.activity, async (ctx) => {
+    await device(ctx, { touchActivity: true })
+    const tenant = await store.tenant()
+    sendJson(ctx.res, 200, {
+      ok: true,
+      idleTimeoutEnabled: tenant.idle_timeout_enabled !== 0,
+      idleTimeoutMinutes: tenant.idle_timeout_minutes,
+    })
+  })
+
+  router.post(API.changePassword, async (ctx) => {
+    const { person, sessionId, body: payload } = await device(ctx, { touchActivity: true })
+    const body = payload as { currentPassword?: unknown; newPassword?: unknown }
+    if (typeof body.currentPassword !== 'string' || typeof body.newPassword !== 'string') {
+      throw new HttpError(400, 'invalid_password_payload')
+    }
+    const revokedDevices = await auth.changeOwnPassword(person.id, body.currentPassword, body.newPassword, sessionId)
+    for (const revokedDeviceId of revokedDevices) {
+      await composer.revokeDeviceKey(revokedDeviceId)
+    }
+    sendJson(ctx.res, 200, { ok: true })
   })
 
   function sanitizeAgentRuntimeReport(raw: unknown): DeviceAgentRuntimeReport | undefined {
@@ -666,35 +948,39 @@ export async function createApp(options: AppOptions): Promise<App> {
     const lang = requestLang(req, url)
     setCookie(res, AUTH_AUDIENCE_COOKIE, 'console', { secure: secureCookies, maxAge: 600 })
     const flow = await auth.startFlow('console')
-    const methods = auth.signInMethods()
+    setCookie(res, AUTH_FLOW_COOKIE, sha256(flow.id), { secure: secureCookies, maxAge: 600 })
+    const tenant = await store.tenant()
+    const passwordLogin = tenant.password_login_enabled !== 0
+    const methods = auth.signInMethods(passwordLogin)
     const requestedIdp = url.searchParams.get('idp') ?? ''
-    if (requestedIdp !== '' && requestedIdp !== 'dev' && methods.some(method => method.id === requestedIdp)) {
+    if (requestedIdp !== '' && requestedIdp !== 'dev' && requestedIdp !== 'password' && methods.some(method => method.id === requestedIdp)) {
       redirect(res, await auth.redirectTo(requestedIdp, flow))
       return
     }
-    if (requestedIdp === '' && methods.length === 1 && methods[0] !== undefined && methods[0].id !== 'dev') {
+    if (requestedIdp === '' && methods.length === 1 && methods[0] !== undefined && methods[0].id !== 'dev' && methods[0].id !== 'password') {
       redirect(res, await auth.redirectTo(methods[0].id, flow))
       return
     }
-    sendHtml(res, 200, signInPage({ organization: (await store.tenant()).name, flowId: flow.id, methods, devLogin: config.devLogin, audience: 'console', lang, host: host() }))
+    sendHtml(res, 200, signInPage({ organization: tenant.name, flowId: flow.id, methods, devLogin: config.devLogin, passwordLogin, audience: 'console', lang, host: host() }))
   })
 
-  interface Admin { id: string; name: string; role: Role | 'bootstrap' }
-  async function optionalAdmin(ctx: Context): Promise<Admin | undefined> {
+  interface Admin { id: string; name: string; role: Role | 'bootstrap'; sessionId?: string; hasPassword?: boolean }
+  async function optionalAdmin(ctx: Context, touch = true): Promise<{ admin?: Admin; errorCode?: 'unauthorized' | 'session_idle_expired' }> {
     const cookie = cookies(ctx.req)[CONSOLE_COOKIE] ?? bearer(ctx.req) ?? ''
-    if (cookie === '') return undefined
+    if (cookie === '') return { errorCode: 'unauthorized' }
     if (cookie.startsWith('bootstrap:')) {
-      return (await auth.bootstrapValid(cookie.slice(10)))
-        ? { id: 'bootstrap', name: 'Bootstrap administrator', role: 'bootstrap' }
-        : undefined
+      const boot = await auth.authenticateBootstrap(cookie.slice(10), { touch })
+      if (boot.status === 'invalid') return { errorCode: boot.code }
+      return { admin: { id: 'bootstrap', name: 'Bootstrap administrator', role: 'bootstrap', hasPassword: false } }
     }
-    const person = await auth.consolePerson(cookie)
-    return person === undefined ? undefined : { id: person.id, name: person.name, role: person.role }
+    const found = await auth.authenticateConsole(cookie, { touch })
+    if (found.status === 'invalid') return { errorCode: found.code }
+    return { admin: { id: found.person.id, name: found.person.name, role: found.person.role, sessionId: found.sessionId, hasPassword: found.person.has_password } }
   }
 
   async function admin(ctx: Context, write = true): Promise<Admin> {
-    const current = await optionalAdmin(ctx)
-    if (current === undefined) throw new HttpError(401, 'unauthorized')
+    const { admin: current, errorCode } = await optionalAdmin(ctx, true)
+    if (current === undefined) throw new HttpError(401, errorCode ?? 'unauthorized')
     // Auditors read everything and change nothing; bootstrap and full admins may write.
     if (write && current.role !== 'admin' && current.role !== 'bootstrap') throw new HttpError(403, 'read_only')
     return current
@@ -704,10 +990,10 @@ export async function createApp(options: AppOptions): Promise<App> {
   // first-run setup is still open, so it can point a first-time operator at
   // the bootstrap token. Reveals one bit of setup state, never the token.
   router.get('/admin/api/bootstrap', async (ctx) => {
-    const [open, hasAdmin, tenant, current] = await Promise.all([
-      auth.bootstrapOpen(), hasActiveAdmin(), store.tenant(), optionalAdmin(ctx),
+    const [open, hasAdmin, tenant, { admin: current }] = await Promise.all([
+      auth.bootstrapOpen(), hasActiveAdmin(), store.tenant(), optionalAdmin(ctx, false),
     ])
-    sendJson(ctx.res, 200, { open, hasAdmin, authenticated: current !== undefined, organization: { name: tenant.name }, signIn: auth.signInMethods() })
+    sendJson(ctx.res, 200, { open, hasAdmin, authenticated: current !== undefined, organization: { name: tenant.name }, signIn: auth.signInMethods(tenant.password_login_enabled !== 0) })
   })
 
   router.post('/admin/api/session', async ({ req, res }) => {
@@ -731,7 +1017,35 @@ export async function createApp(options: AppOptions): Promise<App> {
   async function adminMe(me: Admin) {
     const tenant = await store.tenant()
     const branding = tenantBranding(tenant)
-    return { ...me, serverVersion: SERVER_VERSION, protocolVersion: PROTOCOL_VERSION, organization: { id: tenant.id, name: tenant.name, revision: tenant.config_revision, allowPersonal: tenant.allow_personal !== 0, ...branding !== undefined && { branding } }, gateway: config.gateway.kind, gatewayCredential: config.gateway.credential, ...config.gateway.kind === 'direct' && { gatewayUrl: config.publicUrl + PROXY_PREFIX, mcpGatewayUrl: config.publicUrl + MCP_PROXY_PREFIX, ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host } }, timeZone: config.timeZone, today: localDay(Date.now(), config.timeZone) }
+    return {
+      id: me.id,
+      name: me.name,
+      role: me.role,
+      hasPassword: me.hasPassword === true,
+      serverVersion: SERVER_VERSION,
+      protocolVersion: PROTOCOL_VERSION,
+      organization: {
+        id: tenant.id,
+        name: tenant.name,
+        revision: tenant.config_revision,
+        allowPersonal: tenant.allow_personal !== 0,
+        maxDevicesPerUser: tenant.max_devices_per_user,
+        deviceLimitPolicy: tenant.device_limit_policy,
+        idleTimeoutEnabled: tenant.idle_timeout_enabled !== 0,
+        idleTimeoutMinutes: tenant.idle_timeout_minutes,
+        passwordLoginEnabled: tenant.password_login_enabled !== 0,
+        ...branding !== undefined && { branding },
+      },
+      gateway: config.gateway.kind,
+      gatewayCredential: config.gateway.credential,
+      ...config.gateway.kind === 'direct' && {
+        gatewayUrl: config.publicUrl + PROXY_PREFIX,
+        mcpGatewayUrl: config.publicUrl + MCP_PROXY_PREFIX,
+        ...config.gateway.upstreamUrl !== undefined && { upstream: new URL(config.gateway.upstreamUrl).host },
+      },
+      timeZone: config.timeZone,
+      today: localDay(Date.now(), config.timeZone),
+    }
   }
 
   router.get('/admin/api/me', async (ctx) => {
@@ -756,18 +1070,37 @@ export async function createApp(options: AppOptions): Promise<App> {
       name?: unknown
       allowPersonal?: unknown
       branding?: { appName?: unknown; workbenchTitle?: unknown; logoSvg?: unknown }
+      maxDevicesPerUser?: unknown
+      deviceLimitPolicy?: unknown
+      idleTimeoutEnabled?: unknown
+      idleTimeoutMinutes?: unknown
+      passwordLoginEnabled?: unknown
     }
     const brandingPatch = body.branding !== undefined && typeof body.branding === 'object' && body.branding !== null && !Array.isArray(body.branding)
       ? body.branding
       : undefined
     if (body.branding !== undefined && brandingPatch === undefined) throw new HttpError(400, 'invalid_branding')
-    if (body.name === undefined && body.allowPersonal === undefined && brandingPatch === undefined) {
+    if (
+      body.name === undefined
+      && body.allowPersonal === undefined
+      && brandingPatch === undefined
+      && body.maxDevicesPerUser === undefined
+      && body.deviceLimitPolicy === undefined
+      && body.idleTimeoutEnabled === undefined
+      && body.idleTimeoutMinutes === undefined
+      && body.passwordLoginEnabled === undefined
+    ) {
       throw new HttpError(400, 'invalid_organization_name')
     }
     const updated = await store.updateTenant({
       ...body.name !== undefined && { name: body.name },
       ...body.allowPersonal !== undefined && { allowPersonal: body.allowPersonal },
       ...brandingPatch !== undefined && { branding: brandingPatch },
+      ...body.maxDevicesPerUser !== undefined && { maxDevicesPerUser: body.maxDevicesPerUser },
+      ...body.deviceLimitPolicy !== undefined && { deviceLimitPolicy: body.deviceLimitPolicy },
+      ...body.idleTimeoutEnabled !== undefined && { idleTimeoutEnabled: body.idleTimeoutEnabled },
+      ...body.idleTimeoutMinutes !== undefined && { idleTimeoutMinutes: body.idleTimeoutMinutes },
+      ...body.passwordLoginEnabled !== undefined && { passwordLoginEnabled: body.passwordLoginEnabled },
     })
     const allowPersonal = updated.allow_personal !== 0
     const branding = tenantBranding(updated)
@@ -776,15 +1109,43 @@ export async function createApp(options: AppOptions): Promise<App> {
       actorId: me.id,
       action: 'organization.updated',
       target: updated.id,
-      detail: { name: updated.name, allowPersonal, hasBranding: branding !== undefined },
+      detail: {
+        name: updated.name,
+        allowPersonal,
+        maxDevicesPerUser: updated.max_devices_per_user,
+        deviceLimitPolicy: updated.device_limit_policy,
+        idleTimeoutEnabled: updated.idle_timeout_enabled !== 0,
+        idleTimeoutMinutes: updated.idle_timeout_minutes,
+        passwordLoginEnabled: updated.password_login_enabled !== 0,
+        hasBranding: branding !== undefined,
+      },
     })
     sendJson(ctx.res, 200, {
       id: updated.id,
       name: updated.name,
       revision: updated.config_revision,
       allowPersonal,
+      maxDevicesPerUser: updated.max_devices_per_user,
+      deviceLimitPolicy: updated.device_limit_policy,
+      idleTimeoutEnabled: updated.idle_timeout_enabled !== 0,
+      idleTimeoutMinutes: updated.idle_timeout_minutes,
+      passwordLoginEnabled: updated.password_login_enabled !== 0,
       branding: branding ?? null,
     })
+  })
+
+  router.post('/admin/api/me/password', async (ctx) => {
+    const me = await admin(ctx, false)
+    if (me.role === 'bootstrap' || me.sessionId === undefined) throw new HttpError(400, 'password_not_set')
+    const body = await readJson(ctx.req) as { currentPassword?: unknown; newPassword?: unknown }
+    if (typeof body.currentPassword !== 'string' || typeof body.newPassword !== 'string') {
+      throw new HttpError(400, 'invalid_password_payload')
+    }
+    const revokedDevices = await auth.changeOwnPassword(me.id, body.currentPassword, body.newPassword, me.sessionId)
+    for (const revokedDeviceId of revokedDevices) {
+      await composer.revokeDeviceKey(revokedDeviceId)
+    }
+    sendJson(ctx.res, 200, { ok: true })
   })
 
   router.get('/admin/api/users', async (ctx) => { await admin(ctx, false); sendJson(ctx.res, 200, await store.users()) })
@@ -798,24 +1159,67 @@ export async function createApp(options: AppOptions): Promise<App> {
 
   router.post('/admin/api/users', async (ctx) => {
     const me = await admin(ctx)
-    const body = await readJson(ctx.req) as { name?: unknown; email?: unknown; role?: unknown; departmentId?: unknown; attributes?: unknown }
+    const body = await readJson(ctx.req) as { name?: unknown; email?: unknown; role?: unknown; departmentId?: unknown; attributes?: unknown; password?: unknown; mustChangePassword?: unknown }
     const role = (ROLES as readonly unknown[]).includes(body.role) ? body.role as Role : 'member'
     const name = str(body.name, 'name')
     // The e-mail is how sign-in finds this person: a mistyped one locks them out silently.
     const email = typeof body.email === 'string' && body.email.trim() !== '' ? body.email.trim().toLowerCase() : null
     if (email !== null && (email.length > 254 || !EMAIL.test(email))) throw new HttpError(400, 'invalid_email')
     if (email !== null && await store.userByEmail(email) !== undefined) throw new HttpError(409, 'email_taken')
+    let initialPasswordHash: string | undefined
+    if (body.password !== undefined && body.password !== '') {
+      if (email === null) throw new HttpError(400, 'email_required_for_password')
+      const strength = validatePasswordStrength(body.password)
+      if (!strength.ok) throw new HttpError(400, 'password_too_weak', 'Password must be 8–128 characters and include both letters and numbers.')
+      initialPasswordHash = await hashPassword(strength.value)
+    }
     const attributes = body.attributes !== undefined ? normalizeUserAttributes(body.attributes) : undefined
     const person = await store.createUser({
       name, email, role,
       departmentId: typeof body.departmentId === 'string' && body.departmentId !== '' ? body.departmentId : null,
       ...attributes !== undefined && { attributes },
+      ...initialPasswordHash !== undefined && { password: { hash: initialPasswordHash, mustChangePassword: body.mustChangePassword !== false } },
     })
     await store.audit({
       actorType: 'admin', actorId: me.id, action: 'user.created', target: person.id,
-      detail: { role, ...attributes !== undefined && Object.keys(attributes).length > 0 && { attributeKeys: Object.keys(attributes).sort() } },
+      detail: { role, ...initialPasswordHash !== undefined && { hasPassword: true }, ...attributes !== undefined && Object.keys(attributes).length > 0 && { attributeKeys: Object.keys(attributes).sort() } },
     })
     sendJson(ctx.res, 200, person)
+  })
+
+  router.post('/admin/api/users/:id/password', async (ctx) => {
+    const me = await admin(ctx)
+    const id = ctx.params['id'] ?? ''
+    const person = await store.user(id)
+    if (person === undefined) throw new HttpError(404, 'user_not_found')
+    if (person.email === null || person.email === '') throw new HttpError(400, 'email_required_for_password')
+    const body = await readJson(ctx.req) as { password?: unknown; mustChangePassword?: unknown }
+    const strength = validatePasswordStrength(body.password)
+    if (!strength.ok) throw new HttpError(400, 'password_too_weak', 'Password must be 8–128 characters and include both letters and numbers.')
+    const mustChange = body.mustChangePassword !== false
+    await store.setUserPassword(id, await hashPassword(strength.value), mustChange)
+    await auth.revokeUserSessions(id)
+    await composer.revokeGatewayKey(id)
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'user.password_reset', target: id, detail: { mustChangePassword: mustChange } })
+    sendJson(ctx.res, 200, (await store.user(id)) ?? person)
+  })
+
+  router.delete('/admin/api/users/:id/password', async (ctx) => {
+    const me = await admin(ctx)
+    const id = ctx.params['id'] ?? ''
+    const person = await store.user(id)
+    if (person === undefined) throw new HttpError(404, 'user_not_found')
+    await store.clearUserPassword(id)
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'user.password_cleared', target: id })
+    sendJson(ctx.res, 200, (await store.user(id)) ?? person)
+  })
+
+  router.post('/admin/api/users/:id/unlock', async (ctx) => {
+    const me = await admin(ctx)
+    const id = ctx.params['id'] ?? ''
+    await store.unlockUser(id)
+    await store.audit({ actorType: 'admin', actorId: me.id, action: 'user.unlocked', target: id })
+    sendJson(ctx.res, 200, (await store.user(id)) as User)
   })
 
   router.patch('/admin/api/users/:id', async (ctx) => {
@@ -1180,6 +1584,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const me = await admin(ctx)
     const id = ctx.params['id'] ?? ''
     if ((await db.run("UPDATE devices SET status = 'revoked' WHERE tenant_id = $1 AND id = $2", [store.tenantId, id])) === 0) throw new HttpError(404, 'device_not_found')
+    await auth.revokeDeviceSessions(id, 'device_revoked')
     // The device's gateway key stops working now, wherever a copy of it went.
     await composer.revokeDeviceKey(id)
     await store.audit({ actorType: 'admin', actorId: me.id, action: 'device.revoked', target: id })
@@ -1234,8 +1639,10 @@ export async function createApp(options: AppOptions): Promise<App> {
     await admin(ctx, false)
     const dirCfg = activeDirectoryConfig()
     const oidcCfg = activeOidcConfig()
+    const tenant = await store.tenant()
     sendJson(ctx.res, 200, {
-      signIn: auth.signInMethods().map(method => ({ ...method, ...method.id !== 'dev' && { callbackUrl: auth.callbackUrl(method.id) } })),
+      passwordLoginEnabled: tenant.password_login_enabled !== 0,
+      signIn: auth.signInMethods(tenant.password_login_enabled !== 0).map(method => ({ ...method, ...method.id !== 'dev' && method.id !== 'password' && { callbackUrl: auth.callbackUrl(method.id) } })),
       callbacks: {
         feishu: auth.callbackUrl('feishu'),
         dingtalk: auth.callbackUrl('dingtalk'),
@@ -1752,11 +2159,11 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   router.get(API.skills, async (ctx) => {
-    const { person } = await device(ctx)
+    const { person } = await device(ctx, { touchActivity: true })
     sendJson(ctx.res, 200, { skills: await market.skillsForClient(person.id) } satisfies SkillListResponse)
   })
   router.put(API.skills + '/:id/subscription', async (ctx) => {
-    const { person, deviceId, body: payload } = await device(ctx)
+    const { person, deviceId, body: payload } = await device(ctx, { touchActivity: true })
     const body = payload as { installed?: unknown }
     if (typeof body.installed !== 'boolean') throw new HttpError(400, 'invalid_installed')
     const id = ctx.params['id'] ?? ''
@@ -1768,11 +2175,11 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   router.get(API.mcp, async (ctx) => {
-    const { person } = await device(ctx)
+    const { person } = await device(ctx, { touchActivity: true })
     sendJson(ctx.res, 200, { mcps: await market.mcpsForClient(person.id) } satisfies McpListResponse)
   })
   router.put(API.mcp + '/:id/subscription', async (ctx) => {
-    const { person, deviceId, body: payload } = await device(ctx)
+    const { person, deviceId, body: payload } = await device(ctx, { touchActivity: true })
     const body = payload as { installed?: unknown }
     if (typeof body.installed !== 'boolean') throw new HttpError(400, 'invalid_installed')
     const id = ctx.params['id'] ?? ''
@@ -1784,7 +2191,7 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   router.get(API.quotas, async (ctx) => {
-    const { person } = await device(ctx)
+    const { person } = await device(ctx, { touchActivity: true })
     if (config.gateway.kind !== 'direct') {
       sendJson(ctx.res, 200, { timeZone: metering.timeZone, quotas: [] } satisfies QuotaListResponse)
       return
@@ -2523,8 +2930,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     sendJson(ctx.res, 200, { ok: true })
   })
 
-  installProxy(router, store, config, fetchImpl, metering)
-  installMcpProxy(router, store, config, fetchImpl, metering, market)
+  installProxy(router, store, config, fetchImpl, metering, auth)
+  installMcpProxy(router, store, config, fetchImpl, metering, market, auth)
 
   // ---------- console static files ----------
 
@@ -2564,7 +2971,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       if (error instanceof HttpError) {
         // Browser-facing sign-in steps answer with a page; APIs answer with JSON.
         const browserStep = (method === 'GET' && (url.pathname.startsWith('/v1/auth/') || url.pathname === '/admin/login'))
-          || (method === 'POST' && url.pathname === '/v1/auth/dev')
+          || (method === 'POST' && (url.pathname === '/v1/auth/dev' || url.pathname === '/v1/auth/password' || url.pathname === '/v1/auth/password/change'))
         if (browserStep) {
           const lang = requestLang(req, url)
           const zh = lang === 'zh'

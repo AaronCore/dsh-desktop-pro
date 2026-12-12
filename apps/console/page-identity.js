@@ -429,6 +429,7 @@ export async function render(ctx) {
   const directory = info.directory
   const configuredDir = info.configured?.directory ?? null
   const configuredOidc = info.configured?.oidc ?? null
+  const passwordLoginEnabled = info.passwordLoginEnabled === true
   const sourceName = directory ? SOURCE_LABEL[directory.source] ?? directory.source : ''
 
   const disconnectDirectory = async () => {
@@ -483,16 +484,52 @@ export async function render(ctx) {
     ],
   })
 
+  const hasOtherSso = Array.isArray(info.signIn) && info.signIn.some(m => m.id !== 'dev' && m.id !== 'password')
+  const passwordPanel = panel({
+    title: t('账号密码登录'),
+    description: t('允许成员使用邮箱与管理员分配的本地密码登录客户端与控制台，用于独立部署或作为企业 SSO 的兜底认证方式'),
+    actions: [
+      passwordLoginEnabled ? badge(t('已启用'), 'ok') : badge(t('未启用'), 'plain'),
+      writable && button(passwordLoginEnabled ? t('关闭账号密码登录') : t('启用账号密码登录'), {
+        kind: passwordLoginEnabled ? 'small' : 'small primary',
+        onclick: async (event) => {
+          const trigger = event.currentTarget
+          const next = !passwordLoginEnabled
+          if (!next) {
+            const confirmed = await confirmAction({
+              title: t('关闭账号密码登录？'),
+              text: hasOtherSso
+                ? t('关闭后成员将无法使用邮箱和密码登录客户端与控制台')
+                : t('当前未配置其他企业 SSO 登录方式，关闭账号密码登录后成员与管理员将无法通过常规方式登录。确定关闭吗？'),
+              confirmLabel: t('确定关闭'),
+            })
+            if (!confirmed) return
+          }
+          await busy(trigger, async () => {
+            const updated = await api('PATCH', '/admin/api/organization', { passwordLoginEnabled: next })
+            ctx.me.organization.passwordLoginEnabled = updated.passwordLoginEnabled
+            toast(next ? t('已启用账号密码登录') : t('已关闭账号密码登录'))
+            ctx.refresh()
+          })
+        },
+      }),
+    ].filter(Boolean),
+    body: [
+      callout('info', t('密码规则：不少于 8 位且须同时包含英文字母与数字；连续输错 5 次将自动锁定 15 分钟；初始密码首次登录须强制修改。目录同步成员默认不设本地密码，可在成员详情中按需开启。')),
+    ],
+  })
+
   const signIn = panel({
     title: t('当前生效的登录方式'),
     flush: true,
     body: table([
-      { label: t('方式'), cell: method => h('div', {}, h('div', { class: 'cell-title' }, method.labels?.[lang] ?? method.label), method.id === 'dev' && h('div', { class: 'cell-sub' }, t('免密评估登录，仅限内网试用'))) },
+      { label: t('方式'), cell: method => h('div', {}, h('div', { class: 'cell-title' }, method.labels?.[lang] ?? method.label), method.id === 'dev' && h('div', { class: 'cell-sub' }, t('免密评估登录，仅限内网试用')), method.id === 'password' && h('div', { class: 'cell-sub' }, t('邮箱 + 本地密码，连续输错 5 次锁定 15 分钟'))) },
       { label: t('回调地址'), cell: method => method.callbackUrl ? h('div', { class: 'title-line' }, h('code', { class: 'mono' }, method.callbackUrl), copyButton(method.callbackUrl)) : h('span', { class: 'faint' }, '—') },
       { label: t('适用范围'), className: 'wrap', cell: method => method.id === 'dev' ? t('成员列表中的任意邮箱')
-        : method.id === 'oidc' ? t('已关联账号或身份提供方已验证邮箱的成员')
-          : tf('来自{source}通讯录的成员', { source: SOURCE_LABEL[method.id] ?? method.id }) },
-    ], info.signIn, { emptyState: empty({ iconName: 'key', title: t('尚未配置登录方式'), text: t('请在上方接入飞书、钉钉、企业微信或 OIDC') }) }),
+        : method.id === 'password' ? t('已设置本地密码的在职成员（含按需设密的通讯录成员）')
+          : method.id === 'oidc' ? t('已关联账号或身份提供方已验证邮箱的成员')
+            : tf('来自{source}通讯录的成员', { source: SOURCE_LABEL[method.id] ?? method.id }) },
+    ], info.signIn, { emptyState: empty({ iconName: 'key', title: t('尚未配置登录方式'), text: t('请在上方接入飞书、钉钉、企业微信、OIDC 或启用账号密码登录') }) }),
   })
 
   const history = directory && panel({
@@ -514,6 +551,7 @@ export async function render(ctx) {
       { id: 'identity', label: t('登录与通讯录'), href: '#/identity' },
     ], 'identity'),
     imCards,
+    passwordPanel,
     syncPanel,
     signIn,
     history,

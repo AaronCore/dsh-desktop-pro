@@ -2,7 +2,7 @@
 import { lang, setLang, t, tf } from './i18n.js'
 import { api, ROLE_LABEL, setUnauthorizedHandler } from './api.js'
 import { sameDirtyScope } from './hash-scope.js'
-import { badge, button, callout, closeAllDialogs, confirmAction, h, icon, initials, orgDisplayName, setFieldError } from './ui.js'
+import { badge, button, callout, closeAllDialogs, confirmAction, field, h, icon, initials, openDialog, orgDisplayName, setFieldError, toast } from './ui.js'
 import * as overview from './page-overview.js'
 import * as members from './page-members.js'
 import * as profiles from './page-profiles.js'
@@ -117,6 +117,7 @@ function shell(crumbs, content) {
         h('div', { class: 'cell-sub' }, ROLE_LABEL[me.role] ?? me.role),
         me.serverVersion && h('div', { class: 'cell-sub mono' }, 'Console v' + me.serverVersion)),
       ctx.canWrite() && h('button', { role: 'menuitem', onclick: () => { dismissMenu(false); location.hash = '#/branding' } }, icon('branding'), t('品牌与个性化')),
+      me.hasPassword === true && h('button', { role: 'menuitem', onclick: () => { dismissMenu(false); changeOwnPasswordDialog() } }, icon('key'), t('修改密码')),
       h('a', { href: DOCS_ENTERPRISE_URL(), target: '_blank', rel: 'noreferrer', role: 'menuitem', onclick: () => dismissMenu(false) }, icon('book'), t('部署指南')),
       h('button', { role: 'menuitem', onclick: async () => { clearReturnHash(); await api('POST', '/admin/api/logout'); history.replaceState(null, '', location.pathname); location.reload() } }, icon('logout'), t('退出登录')))
     menuHost.replaceChildren(menu)
@@ -172,6 +173,59 @@ function displayName() {
   return me.role === 'bootstrap' ? t('初始管理员') : me.name
 }
 
+function changeOwnPasswordDialog() {
+  const currentError = h('div', { class: 'error', role: 'alert' })
+  const newError = h('div', { class: 'error', role: 'alert' })
+  const confirmError = h('div', { class: 'error', role: 'alert' })
+  const currentInput = h('input', { type: 'password', autocomplete: 'current-password', oninput: () => setFieldError(currentInput, currentError, '') })
+  const newInput = h('input', { type: 'password', autocomplete: 'new-password', oninput: () => setFieldError(newInput, newError, '') })
+  const confirmInput = h('input', { type: 'password', autocomplete: 'new-password', oninput: () => setFieldError(confirmInput, confirmError, '') })
+  return openDialog({
+    title: t('修改密码'),
+    isDirty: () => currentInput.value !== '' || newInput.value !== '' || confirmInput.value !== '',
+    build: (close) => {
+      const save = button(t('保存'), {
+        kind: 'primary',
+        onclick: async () => {
+          let firstInvalid = null
+          if (setFieldError(currentInput, currentError, currentInput.value === '' ? t('请输入当前密码') : '')) firstInvalid ??= currentInput
+          const next = newInput.value
+          const weak = next.length < 8 || next.length > 128 || !/[A-Za-z]/.test(next) || !/[0-9]/.test(next)
+          if (setFieldError(newInput, newError, weak ? t('密码须为 8–128 位，且同时包含英文字母与数字') : '')) firstInvalid ??= newInput
+          if (setFieldError(confirmInput, confirmError, confirmInput.value !== next ? t('两次输入的新密码不一致') : '')) firstInvalid ??= confirmInput
+          if (firstInvalid) { firstInvalid.focus(); return }
+          save.disabled = true
+          save.classList.add('busy')
+          try {
+            await api('POST', '/admin/api/me/password', { currentPassword: currentInput.value, newPassword: next })
+            toast(t('密码已更新'))
+            close(true)
+          } catch (error) {
+            if (error.code === 'invalid_current_password') {
+              setFieldError(currentInput, currentError, error.message)
+              currentInput.focus()
+            } else {
+              setFieldError(newInput, newError, error.message)
+              newInput.focus()
+            }
+          } finally {
+            save.disabled = false
+            save.classList.remove('busy')
+          }
+        },
+      })
+      return {
+        body: [
+          field(t('当前密码'), currentInput, null, currentError),
+          field(t('新密码'), newInput, t('密码须为 8–128 位，且同时包含英文字母与数字'), newError),
+          field(t('确认新密码'), confirmInput, null, confirmError),
+        ],
+        actions: [button(t('取消'), { onclick: () => close() }), save],
+      }
+    },
+  })
+}
+
 /** 中文 / English, remembered in this browser. Unsaved edits are guarded like any navigation. */
 function languageSwitch() {
   return h('div', { class: 'lang-switch', role: 'group', 'aria-label': 'Language' },
@@ -190,6 +244,7 @@ function languageSwitch() {
 const ctx = {
   canWrite: () => me?.role === 'admin' || me?.role === 'bootstrap',
   editOrganization: () => { location.hash = '#/branding' },
+  changeOwnPassword: () => changeOwnPasswordDialog(),
   async signOut(nextHref = location.pathname) {
     clearReturnHash()
     await api('POST', '/admin/api/logout')
@@ -267,6 +322,8 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('beforeunload', (event) => { if (dirty) event.preventDefault() })
 
 async function login(prefetchedInfo) {
+  dirty = false
+  dirtyScope = ''
   document.title = t('DSH Desktop Pro 控制台')
   closeAllDialogs({ includeLeaveGuard: true })
   rememberReturnHash()
@@ -282,7 +339,8 @@ async function login(prefetchedInfo) {
   const missingBootstrap = !setupOpen && info?.hasAdmin === false
   const orgName = info?.organization?.name ? orgDisplayName(info.organization.name) : ''
   const methods = Array.isArray(info?.signIn) ? info.signIn : []
-  const ssoMethods = methods.filter(method => method.id !== 'dev')
+  const ssoMethods = methods.filter(method => method.id !== 'dev' && method.id !== 'password')
+  const hasPasswordLogin = methods.some(method => method.id === 'password')
   const hasDevLogin = methods.some(method => method.id === 'dev')
 
   const buildSignInMethods = (primary) => {
@@ -294,14 +352,20 @@ async function login(prefetchedInfo) {
         href: '/admin/login?idp=' + encodeURIComponent(method.id),
       }, tf('使用{name}登录', { name })))
     }
-    if (hasDevLogin) {
+    if (hasPasswordLogin) {
       items.push(h('a', {
         class: 'btn wide' + (primary && ssoMethods.length === 0 ? ' primary' : ''),
-        href: ssoMethods.length > 0 ? '/admin/login?idp=dev' : '/admin/login',
+        href: '/admin/login?idp=password',
+      }, t('使用账号密码登录')))
+    }
+    if (hasDevLogin) {
+      items.push(h('a', {
+        class: 'btn wide' + (primary && ssoMethods.length === 0 && !hasPasswordLogin ? ' primary' : ''),
+        href: ssoMethods.length > 0 || hasPasswordLogin ? '/admin/login?idp=dev' : '/admin/login',
       }, t('使用评估邮箱登录'), badge(t('仅限试用'), 'warn plain')))
     } else if (info === null) {
       items.push(h('a', { class: 'btn wide' + (primary ? ' primary' : ''), href: '/admin/login' }, t('使用企业账号登录')))
-    } else if (ssoMethods.length === 0) {
+    } else if (ssoMethods.length === 0 && !hasPasswordLogin) {
       items.push(h('div', { class: 'login-note' }, t('尚未配置企业登录方式。完成初始化后，可在「成员与组织 → 登录与通讯录」中接入飞书、钉钉、企业微信或 OIDC')))
     }
     return h('div', { class: 'login-methods' }, items)
@@ -396,11 +460,13 @@ async function login(prefetchedInfo) {
 }
 
 document.title = t('DSH Desktop Pro 控制台')
-setUnauthorizedHandler(() => {
+setUnauthorizedHandler((_, code) => {
   if (me === null) return
   me = null
+  dirty = false
+  dirtyScope = ''
   routeVersion += 1
-  toast(t('登录状态已过期，请重新登录'), 'bad')
+  toast(code === 'session_idle_expired' ? t('长时间未活跃，登录状态已自动退出，请重新登录') : t('登录状态已过期，请重新登录'), 'bad')
   void login()
 })
 let initialBootstrap = null

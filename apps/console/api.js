@@ -17,7 +17,7 @@ export async function api(method, path, body) {
   let data = null
   try { data = text === '' ? null : JSON.parse(text) } catch { data = null }
   if (!response.ok) {
-    if (response.status === 401 && unauthorizedHandler) unauthorizedHandler(path)
+    if (response.status === 401 && unauthorizedHandler) unauthorizedHandler(path, data?.error)
     const known = data?.error ? KNOWN_ERRORS[data.error] : undefined
     const error = new Error(known ?? (data?.message && data.message !== data.error ? data.message : describeError(data?.error, response.status)))
     error.status = response.status
@@ -41,7 +41,7 @@ export async function apiBinary(method, path, body, contentType = 'application/g
   let data = null
   try { data = text === '' ? null : JSON.parse(text) } catch { data = null }
   if (!response.ok) {
-    if (response.status === 401 && unauthorizedHandler) unauthorizedHandler(path)
+    if (response.status === 401 && unauthorizedHandler) unauthorizedHandler(path, data?.error)
     const known = data?.error ? KNOWN_ERRORS[data.error] : undefined
     const error = new Error(known ?? (data?.message && data.message !== data.error ? data.message : describeError(data?.error, response.status)))
     error.status = response.status
@@ -78,6 +78,20 @@ const KNOWN_ERRORS = {
   client_release_no_assets: t('该版本尚未上传任何有效的安装包，无法发布'),
   client_release_is_published: t('当前正在发布的版本不能直接删除，请先取消发布或切换至其他版本'),
   client_release_published_empty: t('当前正在发布的版本至少需要保留一个平台安装包；如需停用请先取消发布'),
+  session_idle_expired: t('长时间未活跃，登录状态已自动退出，请重新登录'),
+  invalid_max_devices_per_user: t('单人最大设备数须为 0（不限）或 1–100 的整数'),
+  invalid_device_limit_policy: t('设备超限策略无效'),
+  invalid_idle_timeout_enabled: t('静默超时开关无效'),
+  invalid_idle_timeout_minutes: t('静默超时时长须为 15–1440 分钟的整数'),
+  invalid_password_login_enabled: t('账号密码登录开关无效'),
+  email_required_for_password: t('设置密码前请先为成员配置邮箱'),
+  password_too_weak: t('密码须为 8–128 位，且同时包含英文字母与数字'),
+  invalid_current_password: t('当前密码不正确'),
+  password_unchanged: t('新密码不能与当前密码相同'),
+  password_not_set: t('当前账号未设置本地密码'),
+  password_login_disabled: t('当前组织未启用账号密码登录'),
+  account_locked: t('连续输错密码次数过多，账号已暂时锁定'),
+  session_already_bound: t('当前会话已绑定其他活跃设备，请刷新后重试'),
 }
 
 function describeError(code, status) {
@@ -172,6 +186,7 @@ export const ROLE_LABEL = { member: lang === 'en' ? 'Member' : '成员', admin: 
  */
 export function deviceState(device) {
   if (device.status === 'left') return 'left'
+  if (device.status === 'evicted') return 'evicted'
   if (device.status !== 'active') return 'revoked'
   if (device.mode === 'personal') return 'personal'
   if (device.applied_result === 'failed' || device.applied_result === 'partial') return 'attention'
@@ -185,6 +200,7 @@ export const DEVICE_STATE = {
   pending: { label: t('等待同步'), tone: '', segment: 'seg-wait' },
   attention: { label: t('配置异常'), tone: 'bad', segment: 'seg-bad' },
   offline: { label: t('超过 3 天未上线'), tone: '', segment: 'seg-idle' },
+  evicted: { label: t('已下线'), tone: '', segment: '' },
   revoked: { label: t('已吊销'), tone: '', segment: '' },
   left: { label: t('已退出'), tone: '', segment: '' },
   personal: { label: t('个人模式'), tone: '', segment: 'seg-idle' },
@@ -279,6 +295,15 @@ const ACTIONS = {
   'client-release.published': t('发布了客户端版本'),
   'client-release.unpublished': t('取消发布了客户端版本'),
   'client-release.deleted': t('删除了客户端版本'),
+  'device.evicted': t('因达到设备上限自动下线旧设备'),
+  'device.enroll_refused': t('因达到设备上限拒绝新设备接入'),
+  'session.idle_expired': t('登录态静默超时退出'),
+  'login.locked': t('连续输错密码触发账号锁定'),
+  'user.password_changed': t('修改了登录密码'),
+  'user.password_change_failed': t('修改密码校验失败'),
+  'user.password_reset': t('重置了成员密码'),
+  'user.password_cleared': t('清除了成员本地密码'),
+  'user.unlocked': t('解除了成员登录锁定'),
 }
 
 export function actionLabel(action) {
@@ -286,9 +311,9 @@ export function actionLabel(action) {
 }
 
 export function actionTone(action) {
-  if (/refused|failed|revoked|denied|blocked|corrupted/.test(action)) return 'bad'
-  if (/partial/.test(action)) return 'warn'
-  if (/applied|succeeded|enrolled|issued/.test(action)) return 'ok'
+  if (/(^|[._-])(refused|failed|revoked|denied|blocked|corrupted|locked)($|[._-])/.test(action)) return 'bad'
+  if (/(^|[._-])(partial|evicted|idle_expired)($|[._-])/.test(action)) return 'warn'
+  if (/(^|[._-])(applied|succeeded|enrolled|issued|unlocked|unblocked)($|[._-])/.test(action)) return 'ok'
   return ''
 }
 
@@ -296,6 +321,7 @@ export function actionTone(action) {
 export const ACTION_GROUPS = [
   ['', t('全部事件')],
   ['login', t('登录')],
+  ['session', t('会话状态')],
   ['device', t('设备')],
   ['desired-state', t('配置同步')],
   ['profile', t('场景包')],

@@ -18,6 +18,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { renderIdentityHeaderValue } from './attributes.ts'
+import type { Auth } from './auth.ts'
 import type { ServerConfig } from './config.ts'
 import { readText, type Context, type Router } from './http.ts'
 import type { LibraryMcp, Market } from './market.ts'
@@ -230,7 +231,7 @@ async function streamUpstreamResponse(ctx: Context, upstream: Response): Promise
   return { tail, cut, type }
 }
 
-export function installMcpProxy(router: Router, store: Store, config: ServerConfig, fetchImpl: typeof fetch, metering: Metering, market: Market): void {
+export function installMcpProxy(router: Router, store: Store, config: ServerConfig, fetchImpl: typeof fetch, metering: Metering, market: Market, auth?: Auth): void {
   const gateway = config.gateway
   if (gateway.kind !== 'direct') return
 
@@ -271,7 +272,7 @@ export function installMcpProxy(router: Router, store: Store, config: ServerConf
 
   async function authorize(ctx: Context, recordRefusal: boolean): Promise<{ person: User; deviceId: string; item: LibraryMcp } | undefined> {
     const startedAt = Date.now()
-    const from = await authenticateDeviceKey(store, ctx)
+    const from = await authenticateDeviceKey(store, ctx, auth)
     if (from === undefined) {
       sendJsonError(ctx.res, 401, 'invalid_api_key', 'Invalid or revoked DSH gateway key')
       return undefined

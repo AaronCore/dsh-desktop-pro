@@ -24,6 +24,7 @@
 import { Readable } from 'node:stream'
 import type { ServerResponse } from 'node:http'
 import { mergeProfiles } from '@dsh-desktop-pro/protocol'
+import type { Auth } from './auth.ts'
 import type { ServerConfig } from './config.ts'
 import { sha256 } from './crypto.ts'
 import { bearer, readText, type Context, type Router } from './http.ts'
@@ -63,8 +64,8 @@ function formatResetZh(resetMs: number, timeZone: string): string {
   }
 }
 
-/** The person behind a device gateway key; undefined when the key, the device or the person is no longer active. */
-export async function authenticateDeviceKey(store: Store, ctx: Context): Promise<{ person: User; deviceId: string } | undefined> {
+/** The person behind a device gateway key; undefined when the key, the device, the person or its idle session is no longer active. */
+export async function authenticateDeviceKey(store: Store, ctx: Context, auth?: Auth): Promise<{ person: User; deviceId: string } | undefined> {
   const key = bearer(ctx.req) ?? String(ctx.req.headers['x-api-key'] ?? '')
   if (!key.startsWith('sk-dsh-')) return undefined
   const row = await store.db.get<{ user_id: string; device_id: string | null; device_status: string | null }>(
@@ -72,15 +73,17 @@ export async function authenticateDeviceKey(store: Store, ctx: Context): Promise
     [sha256(key), store.tenantId])
   if (row === undefined || row.device_id === null || row.device_status !== 'active') return undefined
   const found = await store.user(row.user_id)
-  return found?.status === 'active' ? { person: found, deviceId: row.device_id } : undefined
+  if (found?.status !== 'active') return undefined
+  if (auth !== undefined && await auth.touchDeviceSession(row.device_id, row.user_id) !== 'ok') return undefined
+  return { person: found, deviceId: row.device_id }
 }
 
-export function installProxy(router: Router, store: Store, config: ServerConfig, fetchImpl: typeof fetch, metering: Metering): void {
+export function installProxy(router: Router, store: Store, config: ServerConfig, fetchImpl: typeof fetch, metering: Metering, auth?: Auth): void {
   const gateway = config.gateway
   if (gateway.kind !== 'direct') return
 
   /** The person behind a device key; nobody when the key, the device or the person is no longer good. */
-  const caller = (ctx: Context) => authenticateDeviceKey(store, ctx)
+  const caller = (ctx: Context) => authenticateDeviceKey(store, ctx, auth)
 
   /** Requests each person has in flight. */
   const inFlight = new Map<string, number>()

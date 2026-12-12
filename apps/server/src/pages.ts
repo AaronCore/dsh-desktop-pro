@@ -70,6 +70,7 @@ const STYLE = ':root{color-scheme:light dark;--dsw-font-family:-apple-system,Bli
   + 'input::placeholder{color:var(--dsw-alias-label-tertiary)}'
   + '@media(pointer:coarse){input{font-size:16px}}'
   + '.help{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}'
+  + '.alert-error{margin-top:16px;padding:10px 12px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-state-warn-label);font-size:12px;line-height:18px}'
   + '.empty{margin-top:20px;padding:12px 14px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary);text-align:center}'
   + 'footer{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:16px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);text-align:center}footer svg{width:13px;height:13px;flex:none}'
 
@@ -86,28 +87,40 @@ export interface SignInPageOptions {
   flowId: string
   methods: Array<{ id: string; label: string; labels?: { zh: string; en: string } }>
   devLogin: boolean
+  passwordLogin: boolean
   /** `client` for DSH Desktop Pro, `console` for the management console. */
   audience: 'client' | 'console'
   lang: PageLanguage
   host: string
+  errorMessage?: string
+  emailValue?: string
 }
 
-/** Choosing how to sign in: the company SSO first, the evaluation login below it. */
+/** Choosing how to sign in: the company SSO first, then password login, and evaluation login below. */
 export function signInPage(options: SignInPageOptions): string {
   const zh = options.lang === 'zh'
   const t = (chinese: string, english: string): string => zh ? chinese : english
-  const sso = options.methods.filter(method => method.id !== 'dev')
+  const sso = options.methods.filter(method => method.id !== 'dev' && method.id !== 'password')
   const buttons = sso.map(method => '<a class="button" href="/v1/auth/start/' + escapeHtml(method.id) + '?flow=' + encodeURIComponent(options.flowId) + '">'
     + escapeHtml(t('使用' + (method.labels?.zh ?? method.label) + '登录', 'Continue with ' + (method.labels?.en ?? method.label))) + '</a>').join('')
+  const errorBox = options.errorMessage ? '<div class="alert-error" role="alert">' + escapeHtml(options.errorMessage) + '</div>' : ''
+  const passwordForm = options.passwordLogin
+    ? (sso.length > 0 ? '<div class="or">' + t('或', 'or') + '</div>' : '<div style="height:20px"></div>')
+      + '<div class="dev-head">' + t('账号密码登录', 'Sign in with password') + '</div>'
+      + '<form method="post" action="/v1/auth/password"><input type="hidden" name="flow" value="' + escapeHtml(options.flowId) + '">'
+      + '<input name="email" type="email" required value="' + escapeHtml(options.emailValue ?? '') + '" placeholder="name@example.com" autocomplete="email" aria-label="' + t('邮箱', 'Email') + '"' + (options.emailValue ? '' : ' autofocus') + '>'
+      + '<input name="password" type="password" required placeholder="' + t('密码', 'Password') + '" autocomplete="current-password" aria-label="' + t('密码', 'Password') + '"' + (options.emailValue ? ' autofocus' : '') + '>'
+      + '<button type="submit">' + t('登录', 'Sign in') + '</button></form>'
+    : ''
   const dev = options.devLogin
-    ? (sso.length > 0 ? '<div class="or">' + t('或', 'or') + '</div>' : '<div style="height:24px"></div>')
+    ? (sso.length > 0 || options.passwordLogin ? '<div class="or">' + t('或', 'or') + '</div>' : '<div style="height:24px"></div>')
       + '<div class="dev-head">' + t('评估登录', 'Evaluation sign-in') + '</div>'
       + '<form method="post" action="/v1/auth/dev"><input type="hidden" name="flow" value="' + escapeHtml(options.flowId) + '">'
-      + '<input name="email" type="email" required placeholder="name@example.com" autocomplete="email" aria-label="' + t('邮箱', 'Email') + '" autofocus>'
-      + '<button type="submit"' + (sso.length > 0 ? ' class="secondary"' : '') + '>' + t('继续', 'Continue') + '</button>'
+      + '<input name="email" type="email" required placeholder="name@example.com" autocomplete="email" aria-label="' + t('邮箱', 'Email') + '"' + (!options.passwordLogin && sso.length === 0 ? ' autofocus' : '') + '>'
+      + '<button type="submit"' + (sso.length > 0 || options.passwordLogin ? ' class="secondary"' : '') + '>' + t('继续', 'Continue') + '</button>'
       + '<p class="help">' + t('评估入口，正式使用前请接入企业 SSO 并关闭', 'Evaluation sign-in. Connect company SSO and disable before production use.') + '</p></form>'
     : ''
-  const none = sso.length === 0 && !options.devLogin
+  const none = sso.length === 0 && !options.passwordLogin && !options.devLogin
     ? '<p class="empty">' + t('暂未配置登录方式，请联系 IT 管理员', 'No sign-in method configured. Contact your IT administrator.') + '</p>'
     : ''
   const forConsole = options.audience === 'console'
@@ -124,7 +137,35 @@ export function signInPage(options: SignInPageOptions): string {
   return page(options.lang, heading,
     '<div class="identity">' + MARK + '</div>'
     + '<h1>' + escapeHtml(heading) + '</h1><p class="lead">' + escapeHtml(lead) + '</p>'
-    + (buttons !== '' ? '<div class="methods">' + buttons + '</div>' : '') + dev + none + back,
+    + errorBox
+    + (buttons !== '' ? '<div class="methods">' + buttons + '</div>' : '') + passwordForm + dev + none + back,
+    options.host)
+}
+
+export interface ChangePasswordPageOptions {
+  flowId: string
+  email: string
+  lang: PageLanguage
+  host: string
+  errorMessage?: string
+}
+
+export function changePasswordPage(options: ChangePasswordPageOptions): string {
+  const zh = options.lang === 'zh'
+  const t = (chinese: string, english: string): string => zh ? chinese : english
+  const heading = t('修改初始密码', 'Change initial password')
+  const lead = t('首次使用密码登录须设置新密码（' + options.email + '）', 'Set a new password before continuing (' + options.email + ')')
+  const errorBox = options.errorMessage ? '<div class="alert-error" role="alert">' + escapeHtml(options.errorMessage) + '</div>' : ''
+  const form = '<form method="post" action="/v1/auth/password/change" style="margin-top:20px">'
+    + '<input type="hidden" name="flow" value="' + escapeHtml(options.flowId) + '">'
+    + '<input name="new_password" type="password" required minlength="8" maxlength="128" placeholder="' + t('新密码（至少 8 位，含字母和数字）', 'New password (8+ chars, letters & numbers)') + '" autocomplete="new-password" aria-label="' + t('新密码', 'New password') + '" autofocus>'
+    + '<input name="confirm_password" type="password" required minlength="8" maxlength="128" placeholder="' + t('确认新密码', 'Confirm new password') + '" autocomplete="new-password" aria-label="' + t('确认新密码', 'Confirm new password') + '">'
+    + '<p class="help">' + t('密码需 8–128 位，且同时包含英文字母与数字。', 'Password must be 8–128 characters and contain both letters and numbers.') + '</p>'
+    + '<button type="submit">' + t('保存并继续登录', 'Save and continue') + '</button></form>'
+  return page(options.lang, heading,
+    '<div class="identity">' + MARK + '</div>'
+    + '<h1>' + escapeHtml(heading) + '</h1><p class="lead">' + escapeHtml(lead) + '</p>'
+    + errorBox + form,
     options.host)
 }
 

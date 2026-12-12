@@ -339,6 +339,32 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'CREATE INDEX IF NOT EXISTS client_release_assets_sha256 ON client_release_assets (tenant_id, sha256)',
     ],
   },
+  {
+    id: 20,
+    statements: [
+      // Device concurrency limit, idle session timeout, and password authentication policy per tenant.
+      'ALTER TABLE tenants ADD COLUMN max_devices_per_user INTEGER NOT NULL DEFAULT 1',
+      "ALTER TABLE tenants ADD COLUMN device_limit_policy TEXT NOT NULL DEFAULT 'kick_oldest'",
+      'ALTER TABLE tenants ADD COLUMN idle_timeout_enabled INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE tenants ADD COLUMN idle_timeout_minutes INTEGER NOT NULL DEFAULT 120',
+      'ALTER TABLE tenants ADD COLUMN password_login_enabled INTEGER NOT NULL DEFAULT 0',
+      // Session-to-device binding, idle activity tracking, and explicit revocation reason.
+      'ALTER TABLE sessions ADD COLUMN device_id TEXT',
+      'ALTER TABLE sessions ADD COLUMN last_active_at BIGINT',
+      'ALTER TABLE sessions ADD COLUMN revoked_reason TEXT',
+      'UPDATE sessions SET last_active_at = created_at WHERE last_active_at IS NULL',
+      'CREATE INDEX IF NOT EXISTS sessions_device ON sessions (tenant_id, device_id)',
+      'CREATE INDEX IF NOT EXISTS devices_user ON devices (tenant_id, user_id, status)',
+      // Local password credentials, forced initial password change, and brute-force lockout state.
+      'ALTER TABLE users ADD COLUMN password_hash TEXT',
+      'ALTER TABLE users ADD COLUMN password_updated_at BIGINT',
+      'ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE users ADD COLUMN locked_until BIGINT',
+      // Pending user for forced initial password change inside an active login flow.
+      'ALTER TABLE login_flows ADD COLUMN pending_user_id TEXT',
+    ],
+  },
 ]
 
 export async function migrate(db: Db): Promise<void> {

@@ -14,6 +14,7 @@ import { newId, type Sealer } from './crypto.ts'
 import { retryTransaction, type Db, type Param } from './db.ts'
 import { HttpError } from './http.ts'
 import { hasMaskedMcpSecrets, restoreMaskedMcpSecrets } from './mcp-credentials.ts'
+import { LOCKOUT_DURATION_MS, MAX_FAILED_LOGIN_ATTEMPTS } from './password.ts'
 
 export type Role = 'member' | 'admin' | 'auditor'
 export const ROLES: readonly Role[] = ['member', 'admin', 'auditor']
@@ -31,19 +32,63 @@ export interface User {
   disabled_by: 'admin' | 'sync' | null
   /** Extended user attributes (e.g. employee_id from OIDC claims or admin CSV/edit). */
   attributes: Record<string, string>
+  has_password: boolean
+  must_change_password: boolean
+  password_updated_at: number | null
+  locked_until: number | null
 }
 
-interface UserRow extends Omit<User, 'attributes'> {
+interface UserRow {
+  id: string
+  name: string
+  email: string | null
+  role: Role
+  status: 'active' | 'disabled'
+  department_id: string | null
+  source: string | null
+  disabled_by: 'admin' | 'sync' | null
   attributes: string | null
+  password_hash: string | null
+  password_updated_at: number | null
+  must_change_password: number
+  locked_until: number | null
+}
+
+export interface UserAuthRecord {
+  user: User
+  password_hash: string | null
+  must_change_password: number
+  failed_login_attempts: number
+  locked_until: number | null
 }
 
 function toUser(row: UserRow): User {
-  return { ...row, attributes: parseStoredAttributes(row.attributes) }
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    role: row.role,
+    status: row.status,
+    department_id: row.department_id,
+    source: row.source,
+    disabled_by: row.disabled_by,
+    attributes: parseStoredAttributes(row.attributes),
+    has_password: row.password_hash !== null && row.password_hash !== '',
+    must_change_password: Number(row.must_change_password ?? 0) !== 0,
+    password_updated_at: row.password_updated_at === null || row.password_updated_at === undefined ? null : Number(row.password_updated_at),
+    locked_until: row.locked_until === null || row.locked_until === undefined ? null : Number(row.locked_until),
+  }
 }
 
 export interface Department { id: string; parent_id: string | null; name: string; external_id: string | null; source: string | null }
 
-const USER_COLUMNS = 'id, name, email, role, status, department_id, source, disabled_by, attributes'
+const USER_COLUMNS = 'id, name, email, role, status, department_id, source, disabled_by, attributes, password_hash, password_updated_at, must_change_password, locked_until'
+
+export const DEVICE_LIMIT_POLICIES = ['kick_oldest', 'reject'] as const
+export type DeviceLimitPolicy = typeof DEVICE_LIMIT_POLICIES[number]
+export const MIN_IDLE_TIMEOUT_MINUTES = 15
+export const MAX_IDLE_TIMEOUT_MINUTES = 1440
+export const MAX_DEVICES_PER_USER_CAP = 100
 
 export const CLIENT_UPDATE_MODES = ['official', 'hosted'] as const
 export type ClientUpdateMode = typeof CLIENT_UPDATE_MODES[number]
@@ -69,6 +114,36 @@ export interface TenantRecord {
   client_update_auto_check: number | null
   client_update_force: number
   client_update_min_version: string | null
+  max_devices_per_user: number
+  device_limit_policy: DeviceLimitPolicy
+  idle_timeout_enabled: number
+  idle_timeout_minutes: number
+  password_login_enabled: number
+}
+
+const TENANT_COLUMNS = 'id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg, plugin_registry, plugin_fallback_registries, client_update_mode, client_update_auto_check, client_update_force, client_update_min_version, max_devices_per_user, device_limit_policy, idle_timeout_enabled, idle_timeout_minutes, password_login_enabled'
+
+function normalizeTenant(row: TenantRecord): TenantRecord {
+  const policy: DeviceLimitPolicy = row.device_limit_policy === 'reject' ? 'reject' : 'kick_oldest'
+  return {
+    ...row,
+    config_revision: Number(row.config_revision),
+    allow_personal: Number(row.allow_personal ?? 1),
+    brand_name: row.brand_name ?? null,
+    workbench_title: row.workbench_title ?? null,
+    brand_logo_svg: row.brand_logo_svg ?? null,
+    plugin_registry: row.plugin_registry ?? null,
+    plugin_fallback_registries: row.plugin_fallback_registries ?? null,
+    client_update_mode: row.client_update_mode ?? null,
+    client_update_auto_check: row.client_update_auto_check === null || row.client_update_auto_check === undefined ? null : Number(row.client_update_auto_check),
+    client_update_force: Number(row.client_update_force ?? 0),
+    client_update_min_version: row.client_update_min_version ?? null,
+    max_devices_per_user: Math.max(0, Number(row.max_devices_per_user ?? 1)),
+    device_limit_policy: policy,
+    idle_timeout_enabled: Number(row.idle_timeout_enabled ?? 0),
+    idle_timeout_minutes: Math.max(MIN_IDLE_TIMEOUT_MINUTES, Math.min(MAX_IDLE_TIMEOUT_MINUTES, Number(row.idle_timeout_minutes ?? 120) || 120)),
+    password_login_enabled: Number(row.password_login_enabled ?? 0),
+  }
 }
 
 export function tenantClientUpdatePolicy(
@@ -154,11 +229,14 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     await inner.run('UPDATE tenants SET config_revision = config_revision + 1 WHERE id = $1', [tenantId])
   }
 
-  async function ensureTenant(name: string): Promise<void> {
+  async function ensureTenant(name: string, options?: { passwordLoginEnabled?: boolean }): Promise<void> {
     await db.transaction(async (tx) => {
       const existing = await tx.get<{ id: string; name: string }>('SELECT id, name FROM tenants WHERE id = $1', [tenantId])
       if (existing === undefined) {
-        await tx.run('INSERT INTO tenants (id, name, config_revision, created_at) VALUES ($1, $2, 1, $3)', [tenantId, name, Date.now()])
+        await tx.run(
+          'INSERT INTO tenants (id, name, config_revision, password_login_enabled, created_at) VALUES ($1, $2, 1, $3, $4)',
+          [tenantId, name, options?.passwordLoginEnabled === true ? 1 : 0, Date.now()],
+        )
       } else if (existing.name === 'My Organisation' && name !== 'My Organisation') {
         await tx.run('UPDATE tenants SET name = $1 WHERE id = $2', [name, tenantId])
       }
@@ -178,6 +256,11 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     pluginRegistry?: unknown
     pluginFallbackRegistries?: unknown
     clientUpdatePolicy?: { mode?: unknown; autoCheck?: unknown; force?: unknown; minVersion?: unknown }
+    maxDevicesPerUser?: unknown
+    deviceLimitPolicy?: unknown
+    idleTimeoutEnabled?: unknown
+    idleTimeoutMinutes?: unknown
+    passwordLoginEnabled?: unknown
   }): Promise<TenantRecord> {
     const updates: string[] = []
     const params: Param[] = []
@@ -284,17 +367,49 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
         updates.push('client_update_min_version = $' + String(params.length))
       }
     }
+    if (patch.maxDevicesPerUser !== undefined) {
+      if (typeof patch.maxDevicesPerUser !== 'number' || !Number.isInteger(patch.maxDevicesPerUser) || patch.maxDevicesPerUser < 0 || patch.maxDevicesPerUser > MAX_DEVICES_PER_USER_CAP) {
+        throw new HttpError(400, 'invalid_max_devices_per_user')
+      }
+      params.push(patch.maxDevicesPerUser)
+      updates.push('max_devices_per_user = $' + String(params.length))
+    }
+    if (patch.deviceLimitPolicy !== undefined) {
+      if (typeof patch.deviceLimitPolicy !== 'string' || !(DEVICE_LIMIT_POLICIES as readonly string[]).includes(patch.deviceLimitPolicy)) {
+        throw new HttpError(400, 'invalid_device_limit_policy')
+      }
+      params.push(patch.deviceLimitPolicy)
+      updates.push('device_limit_policy = $' + String(params.length))
+    }
+    if (patch.idleTimeoutEnabled !== undefined) {
+      if (typeof patch.idleTimeoutEnabled !== 'boolean') throw new HttpError(400, 'invalid_idle_timeout_enabled')
+      params.push(patch.idleTimeoutEnabled ? 1 : 0)
+      updates.push('idle_timeout_enabled = $' + String(params.length))
+    }
+    if (patch.idleTimeoutMinutes !== undefined) {
+      if (typeof patch.idleTimeoutMinutes !== 'number' || !Number.isInteger(patch.idleTimeoutMinutes)
+        || patch.idleTimeoutMinutes < MIN_IDLE_TIMEOUT_MINUTES || patch.idleTimeoutMinutes > MAX_IDLE_TIMEOUT_MINUTES) {
+        throw new HttpError(400, 'invalid_idle_timeout_minutes')
+      }
+      params.push(patch.idleTimeoutMinutes)
+      updates.push('idle_timeout_minutes = $' + String(params.length))
+    }
+    if (patch.passwordLoginEnabled !== undefined) {
+      if (typeof patch.passwordLoginEnabled !== 'boolean') throw new HttpError(400, 'invalid_password_login_enabled')
+      params.push(patch.passwordLoginEnabled ? 1 : 0)
+      updates.push('password_login_enabled = $' + String(params.length))
+    }
     return retryTransaction(db, async (tx) => {
       if (updates.length > 0) {
         const txParams = [...params, tenantId]
         await tx.run('UPDATE tenants SET ' + updates.join(', ') + ', config_revision = config_revision + 1 WHERE id = $' + String(txParams.length), txParams)
       }
       const updated = await tx.get<TenantRecord>(
-        'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg, plugin_registry, plugin_fallback_registries, client_update_mode, client_update_auto_check, client_update_force, client_update_min_version FROM tenants WHERE id = $1',
+        'SELECT ' + TENANT_COLUMNS + ' FROM tenants WHERE id = $1',
         [tenantId],
       )
       if (updated === undefined) throw new Error('tenant missing')
-      return updated
+      return normalizeTenant(updated)
     })
   }
 
@@ -305,23 +420,11 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   async function tenant(): Promise<TenantRecord> {
     const row = await db.get<TenantRecord>(
-      'SELECT id, name, config_revision, allow_personal, brand_name, workbench_title, brand_logo_svg, plugin_registry, plugin_fallback_registries, client_update_mode, client_update_auto_check, client_update_force, client_update_min_version FROM tenants WHERE id = $1',
+      'SELECT ' + TENANT_COLUMNS + ' FROM tenants WHERE id = $1',
       [tenantId],
     )
     if (row === undefined) throw new Error('tenant missing')
-    return {
-      ...row,
-      allow_personal: Number(row.allow_personal ?? 1),
-      brand_name: row.brand_name ?? null,
-      workbench_title: row.workbench_title ?? null,
-      brand_logo_svg: row.brand_logo_svg ?? null,
-      plugin_registry: row.plugin_registry ?? null,
-      plugin_fallback_registries: row.plugin_fallback_registries ?? null,
-      client_update_mode: row.client_update_mode ?? null,
-      client_update_auto_check: row.client_update_auto_check === null || row.client_update_auto_check === undefined ? null : Number(row.client_update_auto_check),
-      client_update_force: Number(row.client_update_force ?? 0),
-      client_update_min_version: row.client_update_min_version ?? null,
-    }
+    return normalizeTenant(row)
   }
 
   async function signingKey(): Promise<{ record: PublicKeyRecord; privateKeyPem: string }> {
@@ -377,6 +480,72 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     return row === undefined ? undefined : toUser(row)
   }
 
+  async function userAuthRecord(id: string): Promise<UserAuthRecord | undefined> {
+    const row = await db.get<UserRow & { failed_login_attempts: number }>('SELECT ' + USER_COLUMNS + ', failed_login_attempts FROM users WHERE tenant_id = $1 AND id = $2', [tenantId, id])
+    if (row === undefined) return undefined
+    return {
+      user: toUser(row),
+      password_hash: row.password_hash ?? null,
+      must_change_password: Number(row.must_change_password ?? 0),
+      failed_login_attempts: Number(row.failed_login_attempts ?? 0),
+      locked_until: row.locked_until === null || row.locked_until === undefined ? null : Number(row.locked_until),
+    }
+  }
+
+  async function userAuthRecordByEmail(email: string): Promise<UserAuthRecord | undefined> {
+    const row = await db.get<UserRow & { failed_login_attempts: number }>('SELECT ' + USER_COLUMNS + ', failed_login_attempts FROM users WHERE tenant_id = $1 AND email = $2', [tenantId, email.toLowerCase()])
+    if (row === undefined) return undefined
+    return {
+      user: toUser(row),
+      password_hash: row.password_hash ?? null,
+      must_change_password: Number(row.must_change_password ?? 0),
+      failed_login_attempts: Number(row.failed_login_attempts ?? 0),
+      locked_until: row.locked_until === null || row.locked_until === undefined ? null : Number(row.locked_until),
+    }
+  }
+
+  async function setUserPassword(userId: string, passwordHash: string, mustChangePassword: boolean): Promise<void> {
+    const now = Date.now()
+    const updated = await db.run(
+      'UPDATE users SET password_hash = $1, password_updated_at = $2, must_change_password = $3, failed_login_attempts = 0, locked_until = NULL, updated_at = $2 WHERE tenant_id = $4 AND id = $5',
+      [passwordHash, now, mustChangePassword ? 1 : 0, tenantId, userId],
+    )
+    if (updated === 0) throw new HttpError(404, 'user_not_found')
+  }
+
+  async function clearUserPassword(userId: string): Promise<void> {
+    const now = Date.now()
+    const updated = await db.run(
+      'UPDATE users SET password_hash = NULL, password_updated_at = NULL, must_change_password = 0, failed_login_attempts = 0, locked_until = NULL, updated_at = $1 WHERE tenant_id = $2 AND id = $3',
+      [now, tenantId, userId],
+    )
+    if (updated === 0) throw new HttpError(404, 'user_not_found')
+  }
+
+  async function recordPasswordFailure(userId: string, now: number): Promise<{ attempts: number; lockedUntil: number | null; newlyLocked: boolean }> {
+    return retryTransaction(db, async (tx) => {
+      const row = await tx.get<{ failed_login_attempts: number; locked_until: number | null }>(
+        'SELECT failed_login_attempts, locked_until FROM users WHERE tenant_id = $1 AND id = $2',
+        [tenantId, userId],
+      )
+      if (row === undefined) return { attempts: 0, lockedUntil: null, newlyLocked: false }
+      const currentLock = row.locked_until === null || row.locked_until === undefined ? null : Number(row.locked_until)
+      if (currentLock !== null && currentLock > now) {
+        return { attempts: Number(row.failed_login_attempts ?? 0), lockedUntil: currentLock, newlyLocked: false }
+      }
+      const baseAttempts = currentLock !== null && currentLock <= now ? 0 : Number(row.failed_login_attempts ?? 0)
+      const attempts = baseAttempts + 1
+      const lockedUntil = attempts >= MAX_FAILED_LOGIN_ATTEMPTS ? now + LOCKOUT_DURATION_MS : null
+      await tx.run('UPDATE users SET failed_login_attempts = $1, locked_until = $2 WHERE tenant_id = $3 AND id = $4', [attempts, lockedUntil, tenantId, userId])
+      return { attempts, lockedUntil, newlyLocked: lockedUntil !== null }
+    })
+  }
+
+  async function unlockUser(userId: string): Promise<void> {
+    const updated = await db.run('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE tenant_id = $1 AND id = $2', [tenantId, userId])
+    if (updated === 0) throw new HttpError(404, 'user_not_found')
+  }
+
   async function userByIdentity(provider: string, subject: string): Promise<User | undefined> {
     const link = await db.get<{ user_id: string }>('SELECT user_id FROM external_identities WHERE tenant_id = $1 AND provider = $2 AND subject = $3', [tenantId, provider, subject])
     return link === undefined ? undefined : user(link.user_id)
@@ -408,12 +577,25 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
     }
   }
 
-  async function createUser(input: { name: string; email?: string | null; role?: Role; departmentId?: string | null; attributes?: Record<string, string> }): Promise<User> {
+  async function createUser(input: {
+    name: string
+    email?: string | null
+    role?: Role
+    departmentId?: string | null
+    attributes?: Record<string, string>
+    password?: { hash: string; mustChangePassword: boolean }
+  }): Promise<User> {
     const id = newId('usr')
     const now = Date.now()
     const attributes = input.attributes === undefined ? {} : normalizeUserAttributes(input.attributes)
-    await db.run('INSERT INTO users (id, tenant_id, name, email, role, status, department_id, attributes, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
-      [id, tenantId, input.name, input.email?.toLowerCase() ?? null, input.role ?? 'member', 'active', input.departmentId ?? null, JSON.stringify(attributes), now, now])
+    await db.run(
+      'INSERT INTO users (id, tenant_id, name, email, role, status, department_id, attributes, password_hash, password_updated_at, must_change_password, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)',
+      [
+        id, tenantId, input.name, input.email?.toLowerCase() ?? null, input.role ?? 'member', 'active', input.departmentId ?? null,
+        JSON.stringify(attributes), input.password?.hash ?? null, input.password !== undefined ? now : null,
+        input.password?.mustChangePassword === true ? 1 : 0, now,
+      ],
+    )
     await bumpRevision()
     return (await user(id)) as User
   }
@@ -774,7 +956,8 @@ export function createStore(db: Db, tenantId: string, sealer: Sealer) {
 
   return {
     db, tenantId, audit, bumpRevision, ensureTenant, updateTenant, updateTenantName, tenant, signingKey, publicKeys,
-    users, usersByIds, user, userByEmail, userByIdentity, userByAttribute, hasIdentity, attributeKeys, linkIdentity, createUser, updateUser, syncUserAttributes, recoverAdmin,
+    users, usersByIds, user, userByEmail, userAuthRecord, userAuthRecordByEmail, setUserPassword, clearUserPassword, recordPasswordFailure, unlockUser,
+    userByIdentity, userByAttribute, hasIdentity, attributeKeys, linkIdentity, createUser, updateUser, syncUserAttributes, recoverAdmin,
     departments, createDepartment, departmentByPath, departmentPath,
     profiles, profile, profileVersions, createProfile, updateProfile, archiveProfile, restoreProfile, bindings, bind, unbind, replaceBindings, profilesFor,
   }

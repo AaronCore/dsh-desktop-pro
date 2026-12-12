@@ -1,6 +1,6 @@
 import { lang, t, tf } from './i18n.js'
 import { api } from './api.js'
-import { busy, button, callout, copyButton, h, icon, pageHead, panel, tabs, toast } from './ui.js'
+import { busy, button, callout, copyButton, h, icon, pageHead, panel, setFieldError, tabs, toast } from './ui.js'
 
 const PLATFORMS = {
   macos: {
@@ -57,6 +57,42 @@ export async function renderDistribution(ctx) {
     ctx.me.organization.revision = updated.revision
     toast(allowPersonal ? t('已允许员工切换至个人模式') : t('已禁止切换个人模式，在线设备将自动同步'))
     ctx.refresh()
+  })
+  let savingSecurity = false
+  const updateOrgSecurity = async (patch, node, message) => {
+    if (savingSecurity) return
+    savingSecurity = true
+    try {
+      await busy(node, async () => {
+        const updated = await api('PATCH', '/admin/api/organization', patch)
+        ctx.me.organization.maxDevicesPerUser = updated.maxDevicesPerUser
+        ctx.me.organization.deviceLimitPolicy = updated.deviceLimitPolicy
+        ctx.me.organization.idleTimeoutEnabled = updated.idleTimeoutEnabled
+        ctx.me.organization.idleTimeoutMinutes = updated.idleTimeoutMinutes
+        ctx.me.organization.revision = updated.revision
+        toast(message)
+        ctx.refresh()
+      })
+    } finally {
+      savingSecurity = false
+    }
+  }
+
+  const maxDevices = ctx.me.organization.maxDevicesPerUser ?? 1
+  const limitPolicy = ctx.me.organization.deviceLimitPolicy ?? 'kick_oldest'
+  const idleEnabled = ctx.me.organization.idleTimeoutEnabled === true
+  const idleMinutes = ctx.me.organization.idleTimeoutMinutes ?? 120
+  const customDeviceError = h('div', { class: 'error', role: 'alert' })
+  const customDeviceInput = h('input', {
+    type: 'number', min: 1, max: 100, value: maxDevices > 0 ? String(maxDevices) : '5', style: 'width:96px',
+    'aria-label': t('单人同时在线设备上限'),
+    oninput: () => setFieldError(customDeviceInput, customDeviceError, ''),
+  })
+  const customIdleError = h('div', { class: 'error', role: 'alert' })
+  const customIdleInput = h('input', {
+    type: 'number', min: 15, max: 1440, value: String(idleMinutes), style: 'width:110px',
+    'aria-label': t('静默超时时长（分钟）'),
+    oninput: () => setFieldError(customIdleInput, customIdleError, ''),
   })
   const chosen = PLATFORMS[platform] ?? PLATFORMS.macos
   const command = chosen.command('enrollment.json')
@@ -144,6 +180,119 @@ export async function renderDistribution(ctx) {
     }),
   ]
 
+  const securityPanels = [
+    panel({
+      title: t('设备数量管控'),
+      description: t('限制同一成员同时可保持登录并接入组织的设备数量'),
+      body: [
+        h('div', { class: 'field' },
+          h('div', { class: 'label' }, t('单人同时在线设备上限')),
+          writable
+            ? h('div', { class: 'filters' },
+              h('div', { class: 'segmented small', role: 'group', 'aria-label': t('单人同时在线设备上限') }, [
+                [1, t('单设备（默认）')],
+                [2, t('2 台')],
+                [3, t('3 台')],
+                [0, t('不限制')],
+              ].map(([limit, label]) => button(label, {
+                kind: maxDevices === limit ? 'active' : '',
+                pressed: maxDevices === limit,
+                onclick: (event) => maxDevices !== limit && updateOrgSecurity({ maxDevicesPerUser: limit }, event.currentTarget, limit === 0 ? t('已设为不限制设备数量') : tf('已设为最多 {n} 台设备', { n: limit })),
+              }))),
+              h('div', { class: 'title-line' },
+                customDeviceInput,
+                button(t('自定义台数'), {
+                  kind: 'small',
+                  onclick: (event) => {
+                    const val = Number(customDeviceInput.value)
+                    if (!Number.isInteger(val) || val < 1 || val > 100) {
+                      setFieldError(customDeviceInput, customDeviceError, t('请输入 1–100 的整数'))
+                      customDeviceInput.focus()
+                      return
+                    }
+                    setFieldError(customDeviceInput, customDeviceError, '')
+                    if (val === maxDevices) {
+                      toast(t('当前配置已是该数值'))
+                      return
+                    }
+                    return updateOrgSecurity({ maxDevicesPerUser: val }, event.currentTarget, tf('已设为最多 {n} 台设备', { n: val }))
+                  },
+                })))
+            : h('p', { class: 'muted' }, maxDevices === 0 ? t('不限制') : tf('{n} 台', { n: maxDevices })),
+          customDeviceError),
+        maxDevices > 0 && h('div', { class: 'field' },
+          h('div', { class: 'label' }, t('超出设备上限时的处理方式')),
+          writable
+            ? h('div', { class: 'filters' },
+              h('div', { class: 'segmented small', role: 'group', 'aria-label': t('超限策略') }, [
+                ['kick_oldest', t('踢出最旧设备（推荐）')],
+                ['reject', t('拒绝新设备登录')],
+              ].map(([policy, label]) => button(label, {
+                kind: limitPolicy === policy ? 'active' : '',
+                pressed: limitPolicy === policy,
+                onclick: (event) => limitPolicy !== policy && updateOrgSecurity({ deviceLimitPolicy: policy }, event.currentTarget, t('已更新设备超限策略')),
+              }))))
+            : h('p', { class: 'muted' }, limitPolicy === 'reject' ? t('拒绝新设备登录') : t('踢出最旧设备（推荐）'))),
+        callout('info', maxDevices === 0
+          ? t('当前不限制同一成员同时在线的设备数量')
+          : limitPolicy === 'reject'
+            ? tf('当前限制每名成员最多 {n} 台在线设备，超出后新设备将被拒绝接入，需先解绑或退出旧设备', { n: maxDevices })
+            : tf('当前限制每名成员最多 {n} 台在线设备，新设备登录时将自动下线最早活跃的旧设备', { n: maxDevices })),
+      ].filter(Boolean),
+    }),
+    panel({
+      title: t('静默超时退出'),
+      description: t('成员持续无操作、锁屏且无模型或 MCP 调用达到设定时长后，自动失效登录会话并要求重新登录'),
+      body: [
+        writable
+          ? h('div', { class: 'filters' },
+            h('div', { class: 'segmented small', role: 'group', 'aria-label': t('静默超时开关') }, [
+              button(t('关闭（保持在线）'), { kind: !idleEnabled ? 'active' : '', pressed: !idleEnabled, onclick: (event) => idleEnabled && updateOrgSecurity({ idleTimeoutEnabled: false }, event.currentTarget, t('已关闭静默超时退出')) }),
+              button(t('开启静默超时'), { kind: idleEnabled ? 'active' : '', pressed: idleEnabled, onclick: (event) => !idleEnabled && updateOrgSecurity({ idleTimeoutEnabled: true }, event.currentTarget, t('已开启静默超时退出')) }),
+            ]))
+          : h('p', { class: 'muted' }, idleEnabled ? t('已开启静默超时') : t('关闭（保持在线）')),
+        idleEnabled && h('div', { class: 'field' },
+          h('div', { class: 'label' }, t('静默超时时长（分钟）')),
+          writable
+            ? h('div', { class: 'filters' },
+              h('div', { class: 'segmented small', role: 'group', 'aria-label': t('静默超时时长') }, [
+                [30, t('30 分钟')],
+                [60, t('1 小时')],
+                [120, t('2 小时（推荐）')],
+                [480, t('8 小时')],
+              ].map(([mins, label]) => button(label, {
+                kind: idleMinutes === mins ? 'active' : '',
+                pressed: idleMinutes === mins,
+                onclick: (event) => idleMinutes !== mins && updateOrgSecurity({ idleTimeoutMinutes: mins }, event.currentTarget, tf('已将静默超时设为 {n} 分钟', { n: mins })),
+              }))),
+              h('div', { class: 'title-line' },
+                customIdleInput,
+                button(t('保存时长'), {
+                  kind: 'small',
+                  onclick: (event) => {
+                    const val = Number(customIdleInput.value)
+                    if (!Number.isInteger(val) || val < 15 || val > 1440) {
+                      setFieldError(customIdleInput, customIdleError, t('请输入 15–1440 的整数分钟数'))
+                      customIdleInput.focus()
+                      return
+                    }
+                    setFieldError(customIdleInput, customIdleError, '')
+                    if (val === idleMinutes) {
+                      toast(t('当前配置已是该数值'))
+                      return
+                    }
+                    return updateOrgSecurity({ idleTimeoutMinutes: val }, event.currentTarget, tf('已将静默超时设为 {n} 分钟', { n: val }))
+                  },
+                })))
+            : h('p', { class: 'muted' }, tf('{n} 分钟', { n: idleMinutes })),
+          customIdleError),
+        callout('info', idleEnabled
+          ? tf('已开启静默超时：客户端与控制台在无操作且无业务请求超过 {n} 分钟后将自动退出登录，后台轮询不会续期', { n: idleMinutes })
+          : t('当前未开启静默超时退出，登录态在有效期内持续保持在线')),
+      ].filter(Boolean),
+    }),
+  ]
+
   ctx.render([{ label: t('设备与接入') }], [
     pageHead({
       title: t('设备与接入'),
@@ -155,5 +304,6 @@ export async function renderDistribution(ctx) {
     ], 'distribution'),
     modeSwitch,
     ...(mode === 'mdm' ? mdmView : selfView),
+    ...securityPanels,
   ])
 }

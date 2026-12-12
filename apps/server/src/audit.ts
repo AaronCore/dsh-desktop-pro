@@ -111,7 +111,7 @@ export async function queryAudit(db: Db, tenantId: string, query: AuditQuery): P
   const clauses = ['tenant_id = $1']
   const params: Array<string | number> = [tenantId]
   const add = (sql: string, value: string | number): void => { params.push(value); clauses.push(sql.replace('?', '$' + String(params.length))) }
-  if (query.action !== undefined && query.action !== '') add('action LIKE ?', query.action.replace(/[%_]/g, '') + '%')
+  if (query.action !== undefined && query.action !== '') add("action LIKE ? ESCAPE '!'", query.action.replace(/[!%_]/g, '!$&') + '%')
   if (query.actorId !== undefined && query.actorId !== '') add('actor_id = ?', query.actorId)
   if (query.since !== undefined) add('at >= ?', query.since)
   if (query.until !== undefined) add('at <= ?', query.until)

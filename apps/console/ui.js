@@ -94,8 +94,16 @@ export function orgDisplayName(name) {
 export const badge = (text, tone = '') => h('span', { class: 'badge ' + tone }, text)
 export const initials = (name) => (name ?? '?').trim().slice(0, 1).toUpperCase()
 
-export function button(label, { kind = '', iconName, onclick, disabled, title, type = 'button' } = {}) {
-  return h('button', { class: 'btn ' + kind, type, onclick, disabled, title, 'aria-label': title }, iconName && icon(iconName), label)
+export function button(label, { kind = '', iconName, onclick, disabled, title, type = 'button', pressed } = {}) {
+  return h('button', {
+    class: 'btn ' + kind,
+    type,
+    onclick,
+    disabled,
+    title,
+    'aria-label': title,
+    ...(pressed !== undefined && { 'aria-pressed': pressed ? 'true' : 'false' }),
+  }, iconName && icon(iconName), label)
 }
 
 export function pageHead({ title, actions = [], badges = [] }) {

@@ -81,6 +81,7 @@ export interface ServerConfig {
   /** Console access before any administrator exists; rotate after first use. */
   bootstrapToken?: string
   devLogin: boolean
+  passwordLogin: boolean
   oidc?: OidcConfig
   /** Create a member on first sign-in instead of requiring an import. */
   autoProvision: boolean
@@ -205,6 +206,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     databaseUrl,
     tenant: { id: tenantId, name: env['DSH_TENANT_NAME'] ?? 'My Organisation' },
     devLogin: flag(env['DSH_DEV_LOGIN']),
+    passwordLogin: flag(env['DSH_PASSWORD_LOGIN']),
     autoProvision: flag(env['DSH_AUTO_PROVISION']),
     gateway,
     accessTokenSeconds: Number(env['DSH_ACCESS_TOKEN_SECONDS'] ?? 3600),
@@ -254,6 +256,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     }
   }
   if (env['DSH_CONSOLE_DIR'] !== undefined) config.consoleDir = env['DSH_CONSOLE_DIR']
-  if (!config.devLogin && config.oidc === undefined && config.directory === undefined) throw new Error('configure a sign-in: DSH_DIRECTORY (feishu, dingtalk, wecom), OIDC_ISSUER, or DSH_DEV_LOGIN=1 for evaluation')
+  if (!config.devLogin && !config.passwordLogin && config.oidc === undefined && config.directory === undefined) throw new Error('configure a sign-in: DSH_DIRECTORY (feishu, dingtalk, wecom), OIDC_ISSUER, DSH_PASSWORD_LOGIN=1, or DSH_DEV_LOGIN=1 for evaluation')
   return config
 }

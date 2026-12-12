@@ -139,6 +139,8 @@ const enterprise = createEnterpriseController({
   runPluginCommand: runProfilePluginCommand,
   dshVersion: () => bundledDshVersion() ?? undefined,
   agentRuntimeReport: () => agentRuntime.toStatusReport(),
+  systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+  isSystemLocked: () => powerMonitor.getSystemIdleState(60) === 'locked',
   onStatusChanged: () => {
     const nextMode = enterprise.pythonMode()
     const nextSig = JSON.stringify({
@@ -1135,6 +1137,7 @@ const macFolderAccess = createMacFolderAccessController({
 /** Create the client window immediately; the official Web UI replaces its loading surface when ready. */
 function createWindow(): void {
   mainWindow = createMainWindow()
+  mainWindow.on('focus', () => { enterprise.noteUserActivity() })
 }
 
 function onMainWindowClosed(): void { mainWindow = null; mainSurface = 'page' }
@@ -2931,7 +2934,10 @@ if (!gotLock) {
     // After the locale watcher: the notice's wording follows the Web UI's
     // language setting, and this is the first point where that is settled.
     updateController.scheduleLegacyBundleNotice()
-    powerMonitor.on('resume', () => { scheduleWindowHealthCheck('system resume', 3_000); void enterprise.checkNow() })
+    powerMonitor.on('lock-screen', () => { enterprise.setScreenLocked(true) })
+    powerMonitor.on('unlock-screen', () => { enterprise.setScreenLocked(false); void enterprise.checkNow() })
+    powerMonitor.on('suspend', () => { enterprise.setSuspended(true) })
+    powerMonitor.on('resume', () => { enterprise.setSuspended(false); scheduleWindowHealthCheck('system resume', 3_000); void enterprise.checkNow() })
     windowHealthTimer = setInterval(() => { void recoverBlankWindow('periodic health check') }, WINDOW_HEALTH_INTERVAL_MS)
     windowHealthTimer.unref()
     updateController.schedulePeriodicAutoUpdateChecks()

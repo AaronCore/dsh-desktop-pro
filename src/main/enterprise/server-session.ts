@@ -104,6 +104,24 @@ function retiredMessage(chinese: ChinesePreference, detail: string): string {
     'Your account or this device was retired by an administrator. Contact your administrator/IT.'), detail)
 }
 
+function idleExpiredMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '长时间未活跃，登录状态已自动失效。请重新登录；如果仍然失败，请联系管理员/IT。',
+    'Your sign-in expired due to inactivity. Sign in again; if it still fails, contact your administrator/IT.'), detail)
+}
+
+function deviceEvictedMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '你的账号已在其他设备登录，当前设备已下线。请重新登录；如果仍然失败，请联系管理员/IT。',
+    'Your account signed in on another device, so this device was signed out. Sign in again; if it still fails, contact your administrator/IT.'), detail)
+}
+
+function deviceLimitMessage(chinese: ChinesePreference, detail: string): string {
+  return withDetail(zh(chinese,
+    '已达到企业允许的最大同时在线设备数限制。请先在旧设备退出登录，或联系管理员/IT 在控制台解绑设备后重试。',
+    'You have reached the maximum number of active devices allowed by your organisation. Sign out from an older device or ask your administrator/IT to revoke a device.'), detail)
+}
+
 function desiredStateRejectedMessage(chinese: ChinesePreference, detail: string): string {
   return withDetail(zh(chinese,
     '企业配置没有通过安全校验，客户端没有应用它。请联系管理员/IT 检查服务端配置。',
@@ -261,6 +279,7 @@ export class ServerSession {
   private accessToken: string | undefined
   private accessExpiresAt = 0
   private signInInFlight: Promise<void> | undefined
+  private activitySupported = true
 
   constructor(options: ServerSessionOptions) {
     this.options = options
@@ -337,12 +356,15 @@ export class ServerSession {
     // redirect arriving after a timeout) gets the final page at once instead of
     // a progress stream nothing would ever finish.
     let settled: boolean | undefined
-    const finishCallback = (ok: boolean): void => {
+    let settledDetail: string | undefined
+    const finishCallback = (ok: boolean, detailOverride?: string): void => {
       // Token exchange and device enrolment happen after the redirect. The
       // response stays open so the browser cannot claim success before both have finished.
       if (settled !== undefined) return
       settled = ok
-      const script = callbackFinishScript(ok, ok ? copy.done : copy.failed, ok ? copy.doneDetail ?? '' : copy.failedDetail ?? '')
+      settledDetail = detailOverride
+      const detail = ok ? (copy.doneDetail ?? '') : (detailOverride ?? copy.failedDetail ?? '')
+      const script = callbackFinishScript(ok, ok ? copy.done : copy.failed, detail)
       for (const response of callbackResponses) {
         if (!response.destroyed && !response.writableEnded) response.end(script)
       }
@@ -390,7 +412,7 @@ export class ServerSession {
             return
           }
           if (settled !== undefined) {
-            res.end(CALLBACK_HTML(settled, settled ? copy.done : copy.failed, settled ? copy.doneDetail ?? '' : copy.failedDetail ?? '', copy.lang))
+            res.end(CALLBACK_HTML(settled, settled ? copy.done : copy.failed, settled ? copy.doneDetail ?? '' : (settledDetail ?? copy.failedDetail ?? ''), copy.lang))
             return
           }
           res.write(CALLBACK_PROGRESS_HTML(copy.working ?? 'Finishing sign-in…', copy.workingDetail ?? '', copy.lang))
@@ -434,7 +456,7 @@ export class ServerSession {
     } catch (error) {
       // A timeout or cancellation after the browser already received the
       // progress page must not leave it spinning: settle it as failed.
-      finishCallback(false)
+      finishCallback(false, error instanceof SessionError ? error.message : undefined)
       throw error
     } finally {
       server?.close()
@@ -453,13 +475,16 @@ export class ServerSession {
     } catch (error) {
       throw new SessionError('network', unreachableMessage(this.options.chinese, 'cannot reach ' + this.server + ': ' + errorDetail(error)))
     }
-    if (response.status === 403) {
+    if (response.status === 401 || response.status === 403) {
       const reason = await response.json().catch(() => ({})) as { error?: string }
-      if (reason.error === 'user_disabled') throw new SessionError('device-revoked', retiredMessage(this.options.chinese, 'user_disabled'))
-    }
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
-      await drainResponse(response)
+      if (reason.error === 'user_disabled' || reason.error === 'device_revoked') throw new SessionError('device-revoked', retiredMessage(this.options.chinese, reason.error))
+      if (reason.error === 'session_idle_expired') throw new SessionError('sign-in-required', idleExpiredMessage(this.options.chinese, reason.error))
+      if (reason.error === 'device_evicted') throw new SessionError('sign-in-required', deviceEvictedMessage(this.options.chinese, reason.error))
       throw new SessionError('sign-in-required', signInRefusedMessage(this.options.chinese, 'the server refused the sign-in (HTTP ' + String(response.status) + ')'))
+    }
+    if (response.status === 400) {
+      await drainResponse(response)
+      throw new SessionError('sign-in-required', signInRefusedMessage(this.options.chinese, 'the server refused the sign-in (HTTP 400)'))
     }
     if (!response.ok) {
       await drainResponse(response)
@@ -511,9 +536,9 @@ export class ServerSession {
 
   private async ensureEnrolled(): Promise<void> {
     const { record } = this.device()
-    if (record.deviceId !== undefined) return
     const body = {
       publicKey: record.publicKey,
+      ...record.deviceId !== undefined && { deviceId: record.deviceId },
       platform: this.options.platform ?? process.platform,
       arch: this.options.arch ?? process.arch,
       clientVersion: this.options.clientVersion,
@@ -522,7 +547,9 @@ export class ServerSession {
     const response = await this.call('POST', API.devices, body, { proof: false })
     const enrolled = await response.json().catch(() => undefined) as Partial<EnrollResponse> | undefined
     if (enrolled === undefined || typeof enrolled.deviceId !== 'string') throw new SessionError('invalid-response', malformedServerMessage(this.options.chinese, 'enrollment returned no device id'))
-    writePrivate(this.deviceFile, JSON.stringify({ ...record, deviceId: enrolled.deviceId }, undefined, 2) + '\n')
+    if (enrolled.deviceId !== record.deviceId) {
+      writePrivate(this.deviceFile, JSON.stringify({ ...record, deviceId: enrolled.deviceId }, undefined, 2) + '\n')
+    }
   }
 
   /** One authenticated API call, refreshing the access token once on a 401. */
@@ -551,20 +578,31 @@ export class ServerSession {
       } catch (error) {
         throw new SessionError('network', unreachableMessage(this.options.chinese, 'cannot reach ' + this.server + ': ' + errorDetail(error)))
       }
-      if (response.status === 401 && attempt === 0) {
-        await drainResponse(response)
-        this.accessToken = undefined
-        this.accessExpiresAt = 0
-        continue
-      }
       if (response.status === 401) {
-        await drainResponse(response)
+        const reason = await response.json().catch(() => ({})) as { error?: string }
+        if (reason.error === 'session_idle_expired') {
+          this.forgetSession()
+          throw new SessionError('sign-in-required', idleExpiredMessage(this.options.chinese, reason.error))
+        }
+        if (reason.error === 'device_evicted') {
+          this.forgetSession()
+          throw new SessionError('sign-in-required', deviceEvictedMessage(this.options.chinese, reason.error))
+        }
+        if (attempt === 0) {
+          this.accessToken = undefined
+          this.accessExpiresAt = 0
+          continue
+        }
         this.forgetSession()
         throw new SessionError('sign-in-required', signInAgainMessage(this.options.chinese, 'the session is no longer valid'))
       }
       if (response.status === 403) {
         const reason = await response.json().catch(() => ({})) as { error?: string }
         if (reason.error === 'device_revoked' || reason.error === 'user_disabled') throw new SessionError('device-revoked', retiredMessage(this.options.chinese, reason.error))
+        if (reason.error === 'device_limit_reached') {
+          this.forgetSession()
+          throw new SessionError('sign-in-required', deviceLimitMessage(this.options.chinese, reason.error))
+        }
         throw new SessionError('sign-in-required', accessRefusedMessage(this.options.chinese, 'forbidden: ' + String(reason.error ?? 'unknown')))
       }
       if (!response.ok) {
@@ -635,6 +673,21 @@ export class ServerSession {
     const response = await this.call('GET', API.watch, undefined, { query: '?revision=' + String(revision), timeoutMs: 90_000 })
     const body = await response.json().catch(() => ({})) as Partial<WatchResponse>
     return { revision: typeof body.revision === 'number' ? body.revision : revision, changed: body.changed === true }
+  }
+
+  /** Report active user presence so the server's idle-session timer stays fresh. */
+  async reportActivity(): Promise<void> {
+    if (!this.activitySupported) return
+    try {
+      const response = await this.call('POST', API.activity)
+      await drainResponse(response)
+    } catch (error) {
+      if (error instanceof SessionError && error.kind === 'network' && /HTTP 404\b/.test(error.message)) {
+        this.activitySupported = false
+        return
+      }
+      throw error
+    }
   }
 
   /** The organisation's skill library and which of its skills this person has. */

@@ -67,6 +67,12 @@ export interface EnterpriseOptions {
   offlineRetryBaseMs?: number
   offlineRetryMaxMs?: number
   pluginRetryBaseMs?: number
+  /** Query OS user-idle duration (seconds) for session idle-timeout heartbeats. */
+  systemIdleSeconds?: () => number
+  /** Query whether the OS session is currently locked. */
+  isSystemLocked?: () => boolean
+  /** Override periodic activity heartbeat interval in tests. */
+  activityIntervalMs?: number
   /** Notifies the host shell when organisation status, policy, or branding changes. */
   onStatusChanged?: () => void
   log(line: string): void
@@ -237,8 +243,29 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   let offlineFailures = 0
   let offlineRetryTimer: NodeJS.Timeout | undefined
   let lastCheckedAt: number | undefined
+  const ACTIVITY_CHECK_INTERVAL_MS = 60_000
+  const ACTIVITY_REPORT_INTERVAL_MS = 5 * 60_000
+  const SYSTEM_IDLE_ACTIVE_THRESHOLD_S = 120
   let pollTimer: NodeJS.Timeout | undefined
+  let activityTimer: NodeJS.Timeout | undefined
   let pollTick: (() => Promise<SyncOutcome>) | undefined
+  let screenLocked = false
+  let suspended = false
+  let lastInteractionAt = 0
+  let lastActivityReportedAt = 0
+
+  function noteUserActivity(): void {
+    lastInteractionAt = Date.now()
+  }
+
+  function setScreenLocked(locked: boolean): void {
+    screenLocked = locked
+    if (!locked) lastInteractionAt = Date.now()
+  }
+
+  function setSuspended(value: boolean): void {
+    suspended = value
+  }
   let stopped = false
   let lastReportedAgentRuntimeJson = ''
   let reportingAgentRuntime = false
@@ -425,13 +452,18 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     const personalAllowed = isPersonalAllowed()
     const gate = { organization, server: source.enrollment.server, personalAllowed }
     const notice = readRetiredNotice()
-    const signIn: Readiness = { kind: 'sign-in', ...gate, ...notice !== undefined && { reason: notice.reason, reasonKind: notice.kind } }
-    if (!interactive && !existsSync(join(root, LOCAL_SESSION_FILE))) return signIn
+    let signInReason = notice?.reason
+    let signInReasonKind = notice?.kind
+    if (!interactive && !existsSync(join(root, LOCAL_SESSION_FILE))) {
+      return { kind: 'sign-in', ...gate, ...signInReason !== undefined && { reason: signInReason, reasonKind: signInReasonKind } }
+    }
     const current = await openServerSession()
     if (current === undefined) return { kind: 'ready' }
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!current.isSignedIn()) {
-        if (!interactive) return signIn
+        if (!interactive) {
+          return { kind: 'sign-in', ...gate, ...signInReason !== undefined && { reason: signInReason, reasonKind: signInReasonKind } }
+        }
         try {
           await current.signIn(signal)
           options.focusApp?.()
@@ -452,7 +484,11 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         return { kind: 'ready' }
       } catch (error) {
         if (!(error instanceof SessionError)) throw error
-        if (error.kind === 'sign-in-required') continue
+        if (error.kind === 'sign-in-required') {
+          signInReason = error.message
+          signInReasonKind = 'sign-in-required'
+          continue
+        }
         if (error.kind === 'device-revoked') {
           await wipe('the server revoked this device', { reason: error.message, kind: 'retired' })
           return { kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: error.message }
@@ -470,7 +506,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         }
       }
     }
-    return { kind: 'sign-in', ...gate }
+    return { kind: 'sign-in', ...gate, ...signInReason !== undefined && { reason: signInReason, reasonKind: signInReasonKind } }
   }
 
   /** The launcher request for a managed spawn, or undefined in personal mode. */
@@ -624,17 +660,46 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     if (source.kind !== 'server' || !active() || pollTimer !== undefined) return
     const { enrollment } = source
     let activeTick: Promise<SyncOutcome> | undefined
+    let retired = false
+    let retiringPromise: Promise<void> | undefined
+    let reportingActivity = false
+
+    const retireOnce = async (run: () => Promise<void>): Promise<void> => {
+      if (retiringPromise !== undefined) {
+        await retiringPromise
+        return
+      }
+      if (retired) return
+      retiringPromise = (async () => {
+        retired = true
+        await run()
+      })()
+      await retiringPromise
+    }
+
+    const handleTerminalSessionError = (error: SessionError): Promise<void> => retireOnce(async () => {
+      if (error.kind === 'device-revoked') {
+        await wipe('the server revoked this device', { reason: error.message, kind: 'retired' })
+        onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: error.message })
+      } else {
+        writeRetiredNotice(error.message, 'sign-in-required')
+        onRetired({ kind: 'sign-in', organization: organizationName() ?? enrollment.organization.name, server: enrollment.server, personalAllowed: isPersonalAllowed(), reason: error.message, reasonKind: 'sign-in-required' })
+      }
+    })
+
     const runTick = async (): Promise<SyncOutcome> => {
       const current = serverSession()
-      if (current === undefined || !current.isSignedIn()) return 'unavailable'
+      if (current === undefined || !current.isSignedIn() || retired) return 'unavailable'
       try {
         const state = await current.fetchDesiredState()
         backOnline()
         lastCheckedAt = Date.now()
         if (state.wipe === true) {
-          const reason = zh('你的账号或这台设备已被管理员停用，请联系 IT。', 'Your account or this device has been disabled by your administrator. Please contact IT.')
-          await wipe('the server retired this device', { reason, kind: 'retired' })
-          onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason })
+          await retireOnce(async () => {
+            const reason = zh('你的账号或这台设备已被管理员停用，请联系 IT。', 'Your account or this device has been disabled by your administrator. Please contact IT.')
+            await wipe('the server retired this device', { reason, kind: 'retired' })
+            onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason })
+          })
           return 'applied'
         }
         const outcome = accept(state, 'server')
@@ -653,12 +718,8 @@ export function createEnterpriseController(options: EnterpriseOptions) {
         }
         return 'unchanged'
       } catch (error) {
-        if (error instanceof SessionError && error.kind === 'device-revoked') {
-          await wipe('the server revoked this device', { reason: error.message, kind: 'retired' })
-          onRetired({ kind: 'blocked', title: zh('此设备已停用', 'This device was retired'), reason: error.message })
-        } else if (error instanceof SessionError && error.kind === 'sign-in-required') {
-          writeRetiredNotice(error.message, 'sign-in-required')
-          onRetired({ kind: 'sign-in', organization: organizationName() ?? enrollment.organization.name, server: enrollment.server, personalAllowed: isPersonalAllowed(), reason: error.message, reasonKind: 'sign-in-required' })
+        if (error instanceof SessionError && (error.kind === 'device-revoked' || error.kind === 'sign-in-required')) {
+          await handleTerminalSessionError(error)
         } else {
           wentOffline(error)
           options.log('[enterprise] refresh failed: ' + (error instanceof Error ? error.message : String(error)))
@@ -673,7 +734,35 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     pollTick = tick
     pollTimer = setInterval(() => { void tick() }, options.pollIntervalMs ?? POLL_INTERVAL_MS)
     pollTimer.unref()
-    void watchLoop(tick)
+    const activityInterval = options.activityIntervalMs ?? ACTIVITY_REPORT_INTERVAL_MS
+    const checkPeriod = Math.min(ACTIVITY_CHECK_INTERVAL_MS, activityInterval)
+    activityTimer = setInterval(() => {
+      void (async () => {
+        if (stopped || retired || screenLocked || suspended || reportingActivity) return
+        const current = serverSession()
+        if (current === undefined || !current.isSignedIn()) return
+        const now = Date.now()
+        if (now - lastActivityReportedAt < activityInterval) return
+        reportingActivity = true
+        try {
+          if (options.isSystemLocked?.() === true) return
+          const idleSeconds = options.systemIdleSeconds?.()
+          const systemActive = idleSeconds !== undefined && idleSeconds < SYSTEM_IDLE_ACTIVE_THRESHOLD_S
+          const interactedRecently = lastInteractionAt > lastActivityReportedAt
+          if (!systemActive && !interactedRecently) return
+          await current.reportActivity()
+          lastActivityReportedAt = Date.now()
+        } catch (error) {
+          if (error instanceof SessionError && (error.kind === 'device-revoked' || error.kind === 'sign-in-required')) {
+            await handleTerminalSessionError(error)
+          }
+        } finally {
+          reportingActivity = false
+        }
+      })()
+    }, checkPeriod)
+    activityTimer.unref()
+    void watchLoop(tick, handleTerminalSessionError)
   }
 
   /**
@@ -682,7 +771,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
    * retired), and the client fetches at once. The five-minute timer above
    * stays as the fallback when the long poll cannot get through.
    */
-  async function watchLoop(tick: () => Promise<SyncOutcome>): Promise<void> {
+  async function watchLoop(tick: () => Promise<SyncOutcome>, onTerminalError: (error: SessionError) => Promise<void>): Promise<void> {
     let failures = 0
     while (!stopped) {
       const current = serverSession()
@@ -715,7 +804,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       } catch (error) {
         failures += 1
         if (error instanceof SessionError && (error.kind === 'device-revoked' || error.kind === 'sign-in-required')) {
-          await tick()
+          await onTerminalError(error)
           return
         }
         const unsupportedWatch = error instanceof SessionError && /HTTP 404\b/.test(error.message)
@@ -1056,10 +1145,12 @@ export function createEnterpriseController(options: EnterpriseOptions) {
   return {
     get source() { return source },
     reloadManagedSource, active, dshHome, prepare, launchRequest, afterRuntimeReady, startPolling, checkNow,
+    noteUserActivity, setScreenLocked, setSuspended,
     overlaySettings, status, diagnostics, signOut, joinOrganisation, companySkills, setCompanySkill, companyMcps, setCompanyMcp, companyQuotas, managedUpdates, agentRuntimePolicy, pythonMode, reportAgentRuntimeChange, personalOption, choosePersonal, beforeLaunch,
     stop: () => {
       stopped = true
       if (pollTimer !== undefined) clearInterval(pollTimer)
+      if (activityTimer !== undefined) clearInterval(activityTimer)
       if (offlineRetryTimer !== undefined) clearTimeout(offlineRetryTimer)
     },
   }
