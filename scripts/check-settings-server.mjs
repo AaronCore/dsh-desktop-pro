@@ -35,7 +35,13 @@ try {
     scheduleQuitAfterWindowsInstall: () => { throw new Error('unexpected quit') },
     settingsPageScript: () => '/* settings fixture */',
     settingsPageHtml: () => '<title>settings fixture</title>',
-    loadSettings: () => ({ connectionMode: 'smart' }),
+    loadSettings: () => ({
+      connectionMode: 'smart',
+      networkProxyMode: 'custom',
+      networkProxyUrl: 'http://alice:secret@127.0.0.1:7890',
+      pluginRegistryMode: 'custom',
+      pluginRegistryUrl: 'https://bob:token@npm.corp.local/registry?token=abc',
+    }),
     configuredLocalWebPort: () => 3080,
     requestServerUrlSave: save('server'),
     requestSmartRuntimesSave: save('runtimes'),
@@ -127,7 +133,16 @@ try {
   assert.equal(splitStatus, 200)
   assert.equal(calls.at(-1).value, '中文', 'UTF-8 survives a chunk boundary inside a character')
   assert.equal((await request('desktop/dsh-data-mode', { dshDataMode: 'isolated' })).status, 200)
-  assert.deepEqual(await (await request('desktop/settings')).json(), { connectionMode: 'smart', localWebPort: 3080 })
+  assert.deepEqual(await (await request('desktop/settings')).json(), {
+    connectionMode: 'smart',
+    networkProxyMode: 'custom',
+    networkProxyUrl: 'http://127.0.0.1:7890',
+    pluginRegistryMode: 'custom',
+    pluginRegistryUrl: 'https://npm.corp.local/registry/',
+    localWebPort: 3080,
+  })
+  assert.equal((await request('desktop/network-proxy', { networkProxy: { mode: 'direct' } })).status, 501)
+  assert.equal((await request('desktop/plugin-registry', { pluginRegistry: { mode: 'auto' } })).status, 501)
   assert.deepEqual((await (await request('desktop/enterprise/skills')).json()).skills, [{ id: 'weekly', installed: true }])
   assert.equal((await request('desktop/enterprise/skills', { skill: { id: 'weekly', installed: false } })).status, 200)
   assert.deepEqual(calls.at(-1), { name: 'skill', value: { id: 'weekly', installed: false } })

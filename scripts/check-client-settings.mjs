@@ -91,6 +91,23 @@ try {
   assert.equal(store.loadSettings().agentPythonSource, 'auto')
   assert.equal(store.loadSettings().agentRuntimeAutoImportDisabled, undefined)
 
+  // Outbound network proxy & personal plugin registry settings persist and unset cleanly.
+  store.patchSettings({
+    networkProxyMode: 'custom',
+    networkProxyUrl: 'http://127.0.0.1:7890/',
+    pluginRegistryMode: 'custom',
+    pluginRegistryUrl: 'https://npm.example.com',
+  })
+  assert.equal(store.loadSettings().networkProxyMode, 'custom')
+  assert.equal(store.loadSettings().networkProxyUrl, 'http://127.0.0.1:7890')
+  assert.equal(store.loadSettings().pluginRegistryMode, 'custom')
+  assert.equal(store.loadSettings().pluginRegistryUrl, 'https://npm.example.com/')
+  store.patchSettings({ networkProxyMode: 'system', pluginRegistryMode: 'auto' }, ['networkProxyUrl', 'pluginRegistryUrl'])
+  assert.equal(store.loadSettings().networkProxyMode, 'system')
+  assert.equal(store.loadSettings().networkProxyUrl, undefined)
+  assert.equal(store.loadSettings().pluginRegistryMode, 'auto')
+  assert.equal(store.loadSettings().pluginRegistryUrl, undefined)
+
   // FIX-034: managed discover notice is wired into settings observer.
   const noticeSource = readFileSync('src/main/preload/managed-discover-notice.ts', 'utf8')
   assert.ok(noticeSource.includes('由公司统一管理') && noticeSource.includes('managed by your organisation'))

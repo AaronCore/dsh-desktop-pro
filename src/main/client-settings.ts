@@ -4,6 +4,14 @@ import { validateSmartRuntimes, type SmartRuntimeId } from './smart-runtimes.ts'
 import { normalizeLocalWebPort } from './local-web-port.ts'
 import { normalizeDshDataMode, normalizePluginPackageName, type DshDataMode } from './data-home.ts'
 import { PROTECTED_FOLDERS, type ProtectedFolder } from './mac-folder-access.ts'
+import {
+  normalizeDesktopProxyMode,
+  normalizeDesktopProxyUrl,
+  normalizePluginRegistryMode,
+  normalizePluginRegistryUrl,
+  type DesktopPluginRegistryMode,
+  type DesktopProxyMode,
+} from './runtime-network.ts'
 
 export interface ClientSettings {
   /** A reusable fixed Web UI origin. Empty/absent means Smart mode only. */
@@ -59,6 +67,14 @@ export interface ClientSettings {
   agentPythonSource?: 'auto' | 'bundled'
   /** Personal mode: disable automatic background import of the built-in Agent runtime pack. */
   agentRuntimeAutoImportDisabled?: boolean
+  /** Outbound proxy policy injected into managed runtime children. */
+  networkProxyMode?: DesktopProxyMode
+  /** Custom HTTP(S) proxy URL when networkProxyMode === 'custom'. */
+  networkProxyUrl?: string
+  /** Personal mode default npm registry policy for plugin installations. */
+  pluginRegistryMode?: DesktopPluginRegistryMode
+  /** Custom npm registry URL when pluginRegistryMode === 'custom'. */
+  pluginRegistryUrl?: string
 }
 
 /** Decide whether launch should pause on the personal / organisation mode chooser. */
@@ -199,6 +215,20 @@ export function createClientSettingsStore(home: string) {
     }
     if (!skip.has('agentRuntimeAutoImportDisabled') && typeof merged.agentRuntimeAutoImportDisabled === 'boolean') {
       next.agentRuntimeAutoImportDisabled = merged.agentRuntimeAutoImportDisabled
+    }
+    if (!skip.has('networkProxyMode') && merged.networkProxyMode !== undefined) {
+      next.networkProxyMode = normalizeDesktopProxyMode(merged.networkProxyMode)
+    }
+    if (!skip.has('networkProxyUrl')) {
+      const proxyUrl = normalizeDesktopProxyUrl(merged.networkProxyUrl)
+      if (proxyUrl !== undefined) next.networkProxyUrl = proxyUrl
+    }
+    if (!skip.has('pluginRegistryMode') && merged.pluginRegistryMode !== undefined) {
+      next.pluginRegistryMode = normalizePluginRegistryMode(merged.pluginRegistryMode)
+    }
+    if (!skip.has('pluginRegistryUrl')) {
+      const registryUrl = normalizePluginRegistryUrl(merged.pluginRegistryUrl)
+      if (registryUrl !== undefined) next.pluginRegistryUrl = registryUrl
     }
     saveSettings(next)
   }

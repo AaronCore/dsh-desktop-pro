@@ -11,6 +11,20 @@ import {
   workbenchPluginEntryPath,
   writeWorkbenchOverlayPatch,
 } from './workbench-plugin.ts'
+import {
+  buildPluginManagerOverlayConfig,
+  normalizeDesktopProxyMode,
+  normalizeDesktopProxyUrl,
+  normalizePluginRegistryMode,
+  normalizePluginRegistryUrl,
+  parseElectronProxyResult,
+  readExistingPluginManagerPatchConfig,
+  readUserNpmRegistry,
+  redactPluginRegistryUrlForDisplay,
+  redactProxyUrlForDisplay,
+  runtimeNetworkEnv,
+  writeRuntimeNetworkOverlayPatch,
+} from './runtime-network.ts'
 import { brandWindowTitle, createMainWindowFactory, type MainSurface } from './main-window.ts'
 import { buildApplicationMenu, buildDockMenu, buildLinuxApplicationMenu, buildTrayMenu } from './native-menus.ts'
 import { createPluginRecoveryController } from './plugin-recovery-controller.ts'
@@ -204,6 +218,18 @@ const agentRuntime = createAgentRuntimeController({
   log: line => { console.log(line) },
 })
 
+let resolvedSystemProxy: string | undefined
+
+function currentRuntimeNetworkEnv(): Record<string, string | undefined> {
+  const stored = loadStoredSettings()
+  return runtimeNetworkEnv({
+    proxyMode: normalizeDesktopProxyMode(stored.networkProxyMode),
+    proxyUrl: stored.networkProxyUrl,
+    systemProxy: resolvedSystemProxy,
+    baseEnv: process.env,
+  })
+}
+
 /** Saved settings, with the organisation's fixed choices laid over them. */
 function loadSettings(): ClientSettings {
   return enterprise.overlaySettings(loadStoredSettings())
@@ -301,6 +327,7 @@ function runProfilePluginCommand(args: string[], target?: { dshHome?: string }):
     const child = spawn(command.command, [...command.args, ...args], {
       cwd: home,
       env: agentEnv({
+        ...currentRuntimeNetworkEnv(),
         DSH_HOME: home,
         DSH_DESKTOP_RUNTIME_ENTRY: command.entry,
         [PNPM_ENTRY_VARIABLE]: pnpm,
@@ -631,6 +658,8 @@ const settingsServer = createSettingsServer({
   requestSmartRuntimesSave,
   requestLocalWebPortSave,
   requestDshDataModeSave,
+  requestNetworkProxySave,
+  requestPluginRegistrySave,
   switchConnectionMode,
   settingsPageHtml,
   setAgentPythonSource: setAgentPythonSourceAction,
@@ -1644,6 +1673,11 @@ function getStatusJson(includeLocalDetail = true): Record<string, unknown> {
     localWebPort: configuredLocalWebPort(),
     dshDataMode: activeDshDataMode ?? selectedDshDataMode(settings),
     dshDataModeSelectable: dshDataModeSelectable(),
+    networkProxyMode: normalizeDesktopProxyMode(settings.networkProxyMode),
+    ...includeLocalDetail && { networkProxyUrl: redactProxyUrlForDisplay(settings.networkProxyUrl) ?? '' },
+    ...includeLocalDetail && { resolvedSystemProxy: redactProxyUrlForDisplay(resolvedSystemProxy) ?? '' },
+    pluginRegistryMode: normalizePluginRegistryMode(settings.pluginRegistryMode),
+    ...includeLocalDetail && { pluginRegistryUrl: redactPluginRegistryUrlForDisplay(settings.pluginRegistryUrl) ?? '' },
     dshDataFallbackReason: settings.dshDataFallbackReason,
     dshDataFallbackPlugin: normalizePluginPackageName(settings.dshDataFallbackPlugin),
     dshDataFallbackPlugins: pluginRecovery.compatibilityFallbackPlugins(settings),
@@ -1997,6 +2031,121 @@ function requestDshDataModeSave(value: unknown): { saved: boolean; dshDataMode: 
   return settingsCommands.requestDshDataModeSave(value)
 }
 
+async function refreshSystemProxy(): Promise<void> {
+  try {
+    const raw = await Promise.race([
+      session.defaultSession.resolveProxy('https://github.com'),
+      new Promise<string>(resolve => { setTimeout(() => { resolve('DIRECT') }, 2_000) }),
+    ])
+    resolvedSystemProxy = parseElectronProxyResult(raw)
+  } catch {
+    resolvedSystemProxy = undefined
+  }
+}
+
+async function requestNetworkProxySave(value: unknown): Promise<{
+  saved: boolean
+  networkProxyMode?: string
+  networkProxyUrl?: string
+  resolvedSystemProxy?: string
+  applied?: boolean
+  error?: string
+}> {
+  const chinese = localeChinese()
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return { saved: false, error: chinese ? '无效的网络代理配置' : 'Invalid network proxy setting' }
+  }
+  const rawMode = (value as { mode?: unknown }).mode
+  if (rawMode !== 'system' && rawMode !== 'direct' && rawMode !== 'custom') {
+    return { saved: false, error: chinese ? '未知的代理模式' : 'Unknown proxy mode' }
+  }
+  const before = loadStoredSettings()
+  const prevMode = normalizeDesktopProxyMode(before.networkProxyMode)
+  const prevUrl = normalizeDesktopProxyUrl(before.networkProxyUrl)
+  const prevSystemProxy = resolvedSystemProxy
+
+  const mode = normalizeDesktopProxyMode(rawMode)
+  let nextUrl: string | undefined
+  if (mode === 'custom') {
+    const url = normalizeDesktopProxyUrl((value as { url?: unknown }).url)
+    if (url === undefined) {
+      return {
+        saved: false,
+        error: chinese
+          ? '请输入有效的 HTTP 或 HTTPS 代理地址（如 http://127.0.0.1:7890）'
+          : 'Enter a valid HTTP or HTTPS proxy URL (e.g. http://127.0.0.1:7890)',
+      }
+    }
+    nextUrl = url
+    patchSettings({ networkProxyMode: 'custom', networkProxyUrl: url })
+  } else {
+    patchSettings({ networkProxyMode: mode }, ['networkProxyUrl'])
+    if (mode === 'system') await refreshSystemProxy()
+  }
+  const changed = mode !== prevMode
+    || (mode === 'custom' && nextUrl !== prevUrl)
+    || (mode === 'system' && resolvedSystemProxy !== prevSystemProxy)
+  const applied = changed && !usesConfiguredServer(loadSettings())
+  if (applied) applySmartLocalRuntimeChange()
+  const updated = loadStoredSettings()
+  return {
+    saved: true,
+    networkProxyMode: normalizeDesktopProxyMode(updated.networkProxyMode),
+    networkProxyUrl: redactProxyUrlForDisplay(updated.networkProxyUrl) ?? '',
+    resolvedSystemProxy: redactProxyUrlForDisplay(resolvedSystemProxy) ?? '',
+    applied,
+  }
+}
+
+function requestPluginRegistrySave(value: unknown): {
+  saved: boolean
+  pluginRegistryMode?: string
+  pluginRegistryUrl?: string
+  applied?: boolean
+  error?: string
+} {
+  if (enterprise.active()) return { saved: false, error: managedRefusal() }
+  const chinese = localeChinese()
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return { saved: false, error: chinese ? '无效的安装源配置' : 'Invalid plugin registry setting' }
+  }
+  const rawMode = (value as { mode?: unknown }).mode
+  if (rawMode !== 'auto' && rawMode !== 'npmmirror' && rawMode !== 'official' && rawMode !== 'custom') {
+    return { saved: false, error: chinese ? '未知的安装源模式' : 'Unknown registry mode' }
+  }
+  const before = loadStoredSettings()
+  const prevMode = normalizePluginRegistryMode(before.pluginRegistryMode)
+  const prevUrl = normalizePluginRegistryUrl(before.pluginRegistryUrl)
+
+  const mode = normalizePluginRegistryMode(rawMode)
+  let nextUrl: string | undefined
+  if (mode === 'custom') {
+    const url = normalizePluginRegistryUrl((value as { url?: unknown }).url)
+    if (url === undefined) {
+      return {
+        saved: false,
+        error: chinese
+          ? '请输入有效的 HTTP 或 HTTPS 安装源地址'
+          : 'Enter a valid HTTP or HTTPS registry URL',
+      }
+    }
+    nextUrl = url
+    patchSettings({ pluginRegistryMode: 'custom', pluginRegistryUrl: url })
+  } else {
+    patchSettings({ pluginRegistryMode: mode }, ['pluginRegistryUrl'])
+  }
+  const changed = mode !== prevMode || (mode === 'custom' && nextUrl !== prevUrl)
+  const applied = changed && !usesConfiguredServer(loadSettings())
+  if (applied) applySmartLocalRuntimeChange()
+  const updated = loadStoredSettings()
+  return {
+    saved: true,
+    pluginRegistryMode: normalizePluginRegistryMode(updated.pluginRegistryMode),
+    pluginRegistryUrl: redactPluginRegistryUrlForDisplay(updated.pluginRegistryUrl) ?? '',
+    applied,
+  }
+}
+
 function requestServerUrlSave(serverUrl: unknown, remoteCaller: boolean): Promise<{ saved: boolean; mode?: "smart" | "connect"; error?: string; }> {
   if (enterprise.active()) return Promise.resolve({ saved: false, error: managedRefusal() })
   return settingsCommands.requestServerUrlSave(serverUrl, remoteCaller).then(result => {
@@ -2192,9 +2341,31 @@ function boot(): void {
           }
         }
       }
+      const stored = loadStoredSettings()
+      if (runtimeSupportsWorkbenchPatch(version) && !enterprise.active()) {
+        try {
+          const dshHome = childHome()
+          const profileDir = join(dshHome, 'profiles', 'web')
+          const pmConfig = buildPluginManagerOverlayConfig({
+            enterpriseActive: false,
+            chinese: localeChinese(),
+            registryMode: normalizePluginRegistryMode(stored.pluginRegistryMode),
+            registryUrl: stored.pluginRegistryUrl,
+            userNpmRegistry: readUserNpmRegistry(homedir(), profileDir, process.env),
+            existingConfig: readExistingPluginManagerPatchConfig(profileDir, dshHome),
+          })
+          if (pmConfig !== undefined) {
+            overlayPatches.push(writeRuntimeNetworkOverlayPatch(clientHome(), pmConfig))
+          }
+        } catch (error) {
+          console.warn('[desktop] failed to write runtime network overlay patch: ' + (error instanceof Error ? error.message : String(error)))
+        }
+      }
+      const networkEnv = currentRuntimeNetworkEnv()
       return {
         args: webSpawnArgs(localWebSpawnPort(), runtimeSupportsNoOpen(version), overlayPatches),
         env: agentEnv({
+          ...networkEnv,
           DSH_HOME: childHome(),
           [PRESET_SUBSCRIPTION_VARIABLE]: presetSubscription,
           [MARKET_BOOT_VARIABLE]: marketBoot,
@@ -2923,6 +3094,7 @@ if (!gotLock) {
     createWindow()
     startupWindowOpened = true
     const guiPathReady = restoreMacGuiPath()
+    const systemProxyReady = refreshSystemProxy()
     desktopUpdater = updateController.createDesktopUpdater()
     desktopUpdater.onChange(updateController.broadcastUpdateState)
     await settingsServer.start()
@@ -2942,7 +3114,7 @@ if (!gotLock) {
     windowHealthTimer.unref()
     updateController.schedulePeriodicAutoUpdateChecks()
     registerDesktopIpc()
-    await guiPathReady
+    await Promise.all([guiPathReady, systemProxyReady])
     boot()
     app.on('activate', showMainWindow)
   }).catch((error: unknown) => {

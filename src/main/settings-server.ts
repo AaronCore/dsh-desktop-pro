@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { DesktopUpdater, UpdateState } from './updater.ts'
 import type { ClientSettings } from './client-settings.ts'
+import { redactPluginRegistryUrlForDisplay, redactProxyUrlForDisplay } from './runtime-network.ts'
 
 type SaveResult = { saved: boolean; error?: string }
 
@@ -37,6 +38,8 @@ export interface SettingsServerOptions {
   requestSmartRuntimesSave: (value: unknown) => Promise<SaveResult>
   requestLocalWebPortSave: (value: unknown, remoteCaller: boolean) => Promise<SaveResult>
   requestDshDataModeSave: (value: unknown) => SaveResult
+  requestNetworkProxySave?: (value: unknown) => Promise<SaveResult & Record<string, unknown>> | (SaveResult & Record<string, unknown>)
+  requestPluginRegistrySave?: (value: unknown) => Promise<SaveResult & Record<string, unknown>> | (SaveResult & Record<string, unknown>)
   switchConnectionMode: () => Promise<{ switched: boolean; error?: string }>
   setAgentPythonSource?: (value: unknown) => SaveResult | Promise<SaveResult>
   importAgentRuntimeZip?: () => Promise<{ ok: boolean; version?: string; activated?: boolean; error?: string; cancelled?: boolean }>
@@ -247,8 +250,19 @@ export function createSettingsServer(options: SettingsServerOptions) {
           readSettingsBody(req, res, 'serverUrl', value => requestServerUrlSave(value, false), 500)
           return
         }
+        const safe: ClientSettings = { ...loadSettings() }
+        if (safe.networkProxyUrl !== undefined) {
+          const redactedProxy = redactProxyUrlForDisplay(safe.networkProxyUrl)
+          if (redactedProxy === undefined) Reflect.deleteProperty(safe, 'networkProxyUrl')
+          else safe.networkProxyUrl = redactedProxy
+        }
+        if (safe.pluginRegistryUrl !== undefined) {
+          const redactedRegistry = redactPluginRegistryUrlForDisplay(safe.pluginRegistryUrl)
+          if (redactedRegistry === undefined) Reflect.deleteProperty(safe, 'pluginRegistryUrl')
+          else safe.pluginRegistryUrl = redactedRegistry
+        }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache' })
-        res.end(JSON.stringify({ ...loadSettings(), localWebPort: configuredLocalWebPort() }))
+        res.end(JSON.stringify({ ...safe, localWebPort: configuredLocalWebPort() }))
         return
       }
       if (pathname === '/desktop/smart-runtimes' && req.method === 'POST') {
@@ -261,6 +275,22 @@ export function createSettingsServer(options: SettingsServerOptions) {
       }
       if (pathname === '/desktop/dsh-data-mode' && req.method === 'POST') {
         readSettingsBody(req, res, 'dshDataMode', requestDshDataModeSave)
+        return
+      }
+      if (pathname === '/desktop/network-proxy' && req.method === 'POST') {
+        if (options.requestNetworkProxySave === undefined) {
+          writeJson(res, 501, { saved: false, error: 'network proxy setting not configured' })
+          return
+        }
+        readSettingsBody(req, res, 'networkProxy', options.requestNetworkProxySave)
+        return
+      }
+      if (pathname === '/desktop/plugin-registry' && req.method === 'POST') {
+        if (options.requestPluginRegistrySave === undefined) {
+          writeJson(res, 501, { saved: false, error: 'plugin registry setting not configured' })
+          return
+        }
+        readSettingsBody(req, res, 'pluginRegistry', options.requestPluginRegistrySave)
         return
       }
       if (pathname === '/desktop/agent-runtime/source' && req.method === 'POST') {
